@@ -1,0 +1,26 @@
+單簧管練習室（Windows PC 與 iPad 共用）
+
+開啟練習室
+1. 登入這台 Windows PC，工作排程器的 CueScore Player 會自動啟動，通知區會顯示 C 圖示。
+2. PC 開啟 http://127.0.0.1:3000/（預設連接埠為 3000；若有調整請改用實際連接埠）；使用期間請保持 PC 開機且不要睡眠。
+3. 同 Wi-Fi 的 iPad 使用 PC 畫面顯示的區網網址（預設連接埠 :3000）；第一次輸入 PC 曲庫畫面的六位配對碼。
+4. Tailscale 裝置使用 PC 的 Tailscale IP 或完整 MagicDNS 名稱加連接埠（預設 :3000）；驗證通過免配對。
+5. 連不上時請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器檢查 CueScore Player 及 Tailscale Windows 服務。
+
+新增與播放
+1. 點「＋ 新增樂譜」，選 Clarinet 3 的 PDF 及起迄頁；原始譜只留在這台 PC。
+2. 辨識一次處理一首，其他曲目等待中；可取消等待或辨識。
+3. 辨識結果是草稿；播放畫面可隨時切換「真實樂譜」與「辨識樂譜」，方便對照原譜與目前辨識內容。
+4. 曲庫與播放器右上角都可標記每首歌的練習狀態（練習中、待練、不練了），方便整理常練與暫停曲目。
+5. 總譜伴奏需手動匯入相同版本的 MusicXML（.musicxml、.xml、.mxl），並選出 Clarinet 3 聲部。
+6. YouTube 僅儲存連結與配對，需要網路；PDF 不會上傳到 YouTube。
+
+停止服務
+「停止練習室服務」會中斷所有裝置，不是只關閉目前分頁。
+要恢復，請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器選 CueScore Player 並按「執行」。
+PowerShell 也可執行 Start-ScheduledTask 'CueScore Player'。
+
+資料
+曲庫位於 C:\CueScore\單簧管練習室\library，後續維護來源位於 C:\CueScore\source。
+原始 PDF、曲庫、YouTube 設定與配對憑證不會因程式更新而被清除。
+授權 AGPL-3.0-only，無擔保；完整來源可從曲庫頁尾下載。

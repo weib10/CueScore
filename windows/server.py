@@ -1,0 +1,2816 @@
+#!/usr/bin/env python3
+"""Local Clarinet Practice Room server.
+
+Serves the iPad UI, stores a shared song library, renders score pages, and
+creates a reviewable MusicXML draft with the locally installed homr.
+
+homr reads one rendered page at a time and produces notably better pitch and
+rhythm than Audiveris on these parts, but it writes no tempo and restarts the
+measure numbering on every page, so ``run_homr`` stitches the pages together
+and derives the measure rectangles from homr's own staff boxes.
+Private-network devices pair once before reading or changing the library;
+connections verified by the local Tailscale daemon do not need pairing.
+"""
+
+from __future__ import annotations
+
+import cgi
+import concurrent.futures
+import functools
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import math
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+
+ROOT = Path(os.environ.get("CLARINET_ROOT", str(Path(__file__).resolve().parent))).resolve()
+SITE = ROOT / "public-site"
+LIBRARY = ROOT / "library"
+BIN = ROOT / "bin"
+BUILD_INFO_FILE = ROOT / "build-info.json"
+AUDIVERIS = Path(os.environ.get("CLARINET_AUDIVERIS", str(ROOT / "tools" / "Audiveris.exe")))
+PRACTICE_STATUSES = ("practicing", "todo", "archived")
+DEFAULT_PRACTICE_STATUS = "todo"
+SONG_STATUSES = ("queued", "rendering", "recognizing", "review", "confirmed", "cancelled", "error")
+COMPLETED_STATUS_TEXT = "辨識完成，可對照原譜與辨識譜試聽"
+HOST = os.environ.get("CLARINET_HOST", "0.0.0.0")
+PORT = int(os.environ.get("CLARINET_PORT", "3000"))
+MAX_UPLOAD = 250 * 1024 * 1024
+MAX_MUSICXML_UPLOAD = 50 * 1024 * 1024
+MAX_AUTO_BACKGROUND_PAGES = 12
+MAX_BACKGROUND_OMR_SECONDS = 6 * 60
+MAX_HOMR_PAGE_SECONDS = 10 * 60
+MAX_HOMR_START_SECONDS = 20
+ATOMIC_WRITE_LOCK = threading.RLock()
+OMR_LOCK = threading.Lock()
+HOMR_PREFLIGHT_LOCK = threading.Lock()
+PROCESSING_JOBS_LOCK = threading.Lock()
+PROCESSING_JOBS: dict[str, "ProcessingJob"] = {}
+# Serialize complete read/modify/write operations, not just file replacement.
+MANIFEST_LOCK = threading.RLock()
+YOUTUBE_LOCK = threading.RLock()
+RECOGNITION_SLOT = threading.Semaphore(1)
+YOUTUBE_LIBRARY_FILE = ROOT / "youtube-library.json"
+MAX_JSON_UPLOAD = 256 * 1024
+YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+YOUTUBE_PLAYLIST_ID = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
+ACCESS_TOKEN_FILE = ROOT / "access-control.json"
+ACCESS_COOKIE_NAME = "clarinet_session"
+PAIRING_CODE = f"{secrets.randbelow(1_000_000):06d}"
+PAIRING_WINDOW_SECONDS = 5 * 60
+MAX_PAIRING_FAILURES = 5
+ACCESS_TOKEN_LOCK = threading.Lock()
+PAIRING_FAILURES_LOCK = threading.Lock()
+PAIRING_FAILURES: dict[str, list[float]] = {}
+_ACCESS_TOKEN: str | None = None
+TAILSCALE_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+TAILSCALE_CLI_CANDIDATES = (str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"),)
+
+
+class ProcessingCancelled(RuntimeError):
+    pass
+
+
+class ProcessingJob:
+    def __init__(self, song_id: str) -> None:
+        self.song_id = song_id
+        self.cancelled = threading.Event()
+        self.thread: threading.Thread | None = None
+        self._process: subprocess.Popen[str] | None = None
+        self._lock = threading.Lock()
+
+    def attach_process(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            self._process = process
+            should_stop = self.cancelled.is_set()
+        if should_stop and process.poll() is None:
+            process.terminate()
+
+    def detach_process(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            if self._process is process:
+                self._process = None
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        with self._lock:
+            process = self._process
+        if process is not None and process.poll() is None:
+            process.terminate()
+
+
+def ensure_shared_output_mode(path: Path) -> None:
+    """Accept already-shared generated files owned by another PC account."""
+    try:
+        os.chmod(path, 0o664)
+    except PermissionError:
+        if path.stat().st_mode & 0o664 != 0o664:
+            raise
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def app_version() -> str:
+    try:
+        value = json.loads(BUILD_INFO_FILE.read_text(encoding="utf-8"))
+        version = str(value.get("version") or "").strip()
+        return version[:100] or "unknown"
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return "unknown"
+
+
+def atomic_json(path: Path, value: dict[str, Any]) -> None:
+    with ATOMIC_WRITE_LOCK:
+        _atomic_json_once(path, value)
+
+
+def _atomic_json_once(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # This server handles API requests concurrently.  A predictable
+    # ``.tmp`` name lets two requests replace or remove one another's file.
+    # A sibling with a unique name keeps each JSON replacement atomic.
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
+        os.chmod(path, 0o664)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def empty_youtube_library() -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "playlist": None,
+        "playlistVideoIds": [],
+        "standaloneVideoIds": [],
+        "videos": {},
+    }
+
+
+def valid_video_id(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text if YOUTUBE_VIDEO_ID.fullmatch(text) else None
+
+
+def is_youtube_auto_mix(playlist_id: str) -> bool:
+    """Return whether YouTube generated the playlist as a dynamic radio/mix.
+
+    IDs beginning with RD are account-dependent, can change order, and may ask
+    an embedded player to sign in even while the surrounding browser is signed
+    in.  They are therefore not stable practice-room playlists.
+    """
+    return playlist_id.startswith("RD")
+
+
+def normalize_youtube_library(value: Any) -> dict[str, Any]:
+    result = empty_youtube_library()
+    if not isinstance(value, dict):
+        return result
+    auto_mix = False
+    playlist = value.get("playlist")
+    if isinstance(playlist, dict):
+        playlist_id = str(playlist.get("playlistId") or "").strip()
+        if YOUTUBE_PLAYLIST_ID.fullmatch(playlist_id):
+            auto_mix = is_youtube_auto_mix(playlist_id)
+            if not auto_mix:
+                result["playlist"] = {
+                    "playlistId": playlist_id,
+                    "url": f"https://www.youtube.com/playlist?list={playlist_id}",
+                }
+    for key in ("playlistVideoIds", "standaloneVideoIds"):
+        items = value.get(key)
+        if isinstance(items, list):
+            result[key] = list(dict.fromkeys(filter(None, (valid_video_id(item) for item in items))))[:500]
+    videos = value.get("videos")
+    if isinstance(videos, dict):
+        for raw_id, raw_video in videos.items():
+            video_id = valid_video_id(raw_id)
+            if not video_id or not isinstance(raw_video, dict):
+                continue
+            song_id = str(raw_video.get("songId") or "").strip() or None
+            if song_id and not (LIBRARY / song_id / "manifest.json").is_file():
+                song_id = None
+            title = " ".join(str(raw_video.get("title") or "").split())[:160]
+            segments: list[dict[str, Any]] = []
+            raw_segments = raw_video.get("segments")
+            if isinstance(raw_segments, list):
+                for segment in raw_segments[:100]:
+                    if not isinstance(segment, dict):
+                        continue
+                    try:
+                        start = float(segment.get("startSeconds"))
+                        end = float(segment.get("endSeconds"))
+                    except (TypeError, ValueError):
+                        continue
+                    segment_id = str(segment.get("id") or "").strip()
+                    score_start = str(segment.get("scoreStartOccurrenceId") or "").strip()
+                    score_end = str(segment.get("scoreEndOccurrenceId") or "").strip()
+                    if not segment_id or not score_start or not score_end or start < 0 or end <= start:
+                        continue
+                    segments.append({
+                        "id": segment_id[:80],
+                        "name": (" ".join(str(segment.get("name") or "練習片段").split()) or "練習片段")[:80],
+                        "startSeconds": round(start, 3),
+                        "endSeconds": round(end, 3),
+                        "scoreStartOccurrenceId": score_start[:100],
+                        "scoreEndOccurrenceId": score_end[:100],
+                        "confirmed": bool(segment.get("confirmed", True)),
+                        "updatedAt": str(segment.get("updatedAt") or now_iso()),
+                    })
+            result["videos"][video_id] = {
+                "videoId": video_id,
+                "songId": song_id,
+                "title": title,
+                # Some videos are private, removed, or otherwise cannot be
+                # looked up through YouTube's public title endpoint.  Keep
+                # that outcome so clients can explain it without showing an
+                # opaque video ID or repeating the failed request forever.
+                "titleUnavailable": bool(raw_video.get("titleUnavailable")) and not bool(title),
+                "segments": segments,
+                "updatedAt": str(raw_video.get("updatedAt") or now_iso()),
+            }
+    if auto_mix:
+        # Migrate previously saved RD… mixes to ordinary videos.  This keeps
+        # every pairing and segment while avoiding an embed-only sign-in gate.
+        result["standaloneVideoIds"] = list(dict.fromkeys([
+            *result["standaloneVideoIds"],
+            *result["playlistVideoIds"],
+            *result["videos"].keys(),
+        ]))[:500]
+        result["playlistVideoIds"] = []
+    return result
+
+
+def load_youtube_library() -> dict[str, Any]:
+    if not YOUTUBE_LIBRARY_FILE.is_file():
+        return empty_youtube_library()
+    try:
+        return normalize_youtube_library(json.loads(YOUTUBE_LIBRARY_FILE.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return empty_youtube_library()
+
+
+def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
+    normalized = normalize_youtube_library(value)
+    atomic_json(YOUTUBE_LIBRARY_FILE, normalized)
+    return normalized
+
+
+def parse_youtube_url(value: str) -> dict[str, str | None]:
+    raw = value.strip()
+    if not raw:
+        raise ValueError("請貼上 YouTube 影片或播放清單連結")
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}:
+        raise ValueError("目前只接受 YouTube 影片或播放清單連結")
+    query = urllib.parse.parse_qs(parsed.query)
+    playlist_id = str(query.get("list", [""])[0]).strip()
+    video_id = str(query.get("v", [""])[0]).strip()
+    path_parts = [part for part in parsed.path.split("/") if part]
+    if host == "youtu.be" and path_parts:
+        video_id = path_parts[0]
+    elif path_parts and path_parts[0] in {"embed", "shorts", "live"} and len(path_parts) > 1:
+        video_id = path_parts[1]
+    if playlist_id:
+        if not YOUTUBE_PLAYLIST_ID.fullmatch(playlist_id):
+            raise ValueError("YouTube 播放清單代碼格式不正確")
+        selected = valid_video_id(video_id)
+        if is_youtube_auto_mix(playlist_id):
+            if selected:
+                return {"kind": "video", "playlistId": None, "videoId": selected}
+            raise ValueError("YouTube 自動合輯會隨帳號變動；請貼單支影片或自己建立的播放清單連結")
+        return {"kind": "playlist", "playlistId": playlist_id, "videoId": selected}
+    selected = valid_video_id(video_id)
+    if not selected:
+        raise ValueError("找不到有效的 YouTube 影片代碼")
+    return {"kind": "video", "playlistId": None, "videoId": selected}
+
+
+def ensure_youtube_video(library: dict[str, Any], video_id: str) -> dict[str, Any]:
+    videos = library.setdefault("videos", {})
+    video = videos.get(video_id)
+    if not isinstance(video, dict):
+        video = {
+            "videoId": video_id,
+            "songId": None,
+            "title": "",
+            "titleUnavailable": False,
+            "segments": [],
+            "updatedAt": now_iso(),
+        }
+        videos[video_id] = video
+    return video
+
+
+def synchronized(lock):
+    def decorate(function):
+        @functools.wraps(function)
+        def invoke(*args, **kwargs):
+            with lock:
+                return function(*args, **kwargs)
+        return invoke
+    return decorate
+
+
+@synchronized(YOUTUBE_LOCK)
+def configure_youtube_url(url: str, song_id: str | None = None) -> dict[str, Any]:
+    """Store a YouTube source without guessing which score it belongs to.
+
+    ``song_id`` remains accepted while older browser tabs are open, but is
+    intentionally ignored.  A source link only makes a video available; the
+    person must explicitly confirm the video-to-score pairing later.
+    """
+    del song_id
+    source = parse_youtube_url(url)
+    library = load_youtube_library()
+    if source["kind"] == "playlist":
+        playlist_id = str(source["playlistId"])
+        library["playlist"] = {
+            "playlistId": playlist_id,
+            "url": f"https://www.youtube.com/playlist?list={playlist_id}",
+        }
+        # Video IDs are specific to the previous playlist.  Leave any saved
+        # pairings intact in ``videos`` but do not present stale, unpaired
+        # choices while the new list is loading.
+        library["playlistVideoIds"] = []
+    video_id = source.get("videoId")
+    if video_id:
+        ensure_youtube_video(library, video_id)
+        if source["kind"] == "video" and video_id not in library["standaloneVideoIds"]:
+            library["standaloneVideoIds"].append(video_id)
+    return save_youtube_library(library)
+
+
+def sync_youtube_playlist(
+    library: dict[str, Any],
+    raw_video_ids: Any,
+    raw_titles: Any = None,
+) -> None:
+    """Persist the IDs returned by the embedded player and its current title."""
+    if not library.get("playlist"):
+        raise ValueError("尚未設定 YouTube 播放清單")
+    if not isinstance(raw_video_ids, list):
+        raise ValueError("播放清單內容格式不正確")
+    video_ids = list(dict.fromkeys(filter(None, (valid_video_id(item) for item in raw_video_ids))))[:500]
+    if not video_ids:
+        raise ValueError("播放清單裡找不到可用影片")
+    titles = raw_titles if isinstance(raw_titles, dict) else {}
+    library["playlistVideoIds"] = video_ids
+    for video_id in video_ids:
+        video = ensure_youtube_video(library, video_id)
+        title = " ".join(str(titles.get(video_id) or "").split())[:160]
+        if title:
+            video["title"] = title
+            video["titleUnavailable"] = False
+        video["updatedAt"] = now_iso()
+
+
+def _fetch_youtube_oembed_status(video_id: str) -> tuple[str, bool]:
+    """Fetch one public video title; return (title, permanent_unavailable)."""
+    url = "https://www.youtube.com/oembed?" + urllib.parse.urlencode({
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "format": "json",
+    })
+    request = urllib.request.Request(url, headers={"User-Agent": "ClarinetPracticeRoom/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            value = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        return "", error.code in (401, 403, 404)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return "", False
+    if not isinstance(value, dict):
+        return "", False
+    return " ".join(str(value.get("title") or "").split())[:160], False
+
+
+def fetch_youtube_oembed_title(video_id: str) -> str:
+    """Fetch one public video title without needing a YouTube Data API key."""
+    title, _ = _fetch_youtube_oembed_status(video_id)
+    return title
+
+
+_DEFAULT_OEMBED_FETCH = fetch_youtube_oembed_title
+
+
+def resolve_youtube_titles(
+    library: dict[str, Any],
+    *,
+    fetch_title: Any = None,
+) -> int:
+    """Populate missing video labels concurrently, keeping existing names."""
+    lookup = fetch_youtube_oembed_title if fetch_title is None else fetch_title
+    use_status_lookup = lookup is _DEFAULT_OEMBED_FETCH
+    video_ids: list[str] = []
+    seen: set[str] = set()
+    for key in ("playlistVideoIds", "standaloneVideoIds"):
+        raw_ids = library.get(key)
+        if not isinstance(raw_ids, list):
+            continue
+        for raw_id in raw_ids:
+            video_id = valid_video_id(raw_id)
+            if not video_id or video_id in seen:
+                continue
+            seen.add(video_id)
+            video = ensure_youtube_video(library, video_id)
+            if not str(video.get("title") or "").strip() and not bool(video.get("titleUnavailable")):
+                video_ids.append(video_id)
+    if not video_ids:
+        return 0
+
+    def resolve_one(video_id: str) -> tuple[str, str, bool]:
+        try:
+            if use_status_lookup:
+                title, permanent_unavailable = _fetch_youtube_oembed_status(video_id)
+                return video_id, title, permanent_unavailable
+            title = " ".join(str(lookup(video_id) or "").split())[:160]
+            return video_id, title, not bool(title)
+        except Exception:
+            return video_id, "", False
+
+    resolved = 0
+    # Bounded concurrency avoids holding the UI for a long serial sequence
+    # while respecting YouTube's public endpoint.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(video_ids))) as executor:
+        for video_id, title, permanent_unavailable in executor.map(resolve_one, video_ids):
+            video = ensure_youtube_video(library, video_id)
+            if not title:
+                if permanent_unavailable:
+                    video["titleUnavailable"] = True
+                    video["updatedAt"] = now_iso()
+                continue
+            video["title"] = title
+            video["titleUnavailable"] = False
+            video["updatedAt"] = now_iso()
+            resolved += 1
+    return resolved
+
+
+def bind_youtube_video(
+    library: dict[str, Any],
+    video_id: str,
+    song_id: str,
+    title: str = "",
+    *,
+    replace_existing: bool = False,
+) -> bool:
+    """Attach one explicitly chosen video to a score.
+
+    A playlist is only a source: its individual videos must be chosen by a
+    person.  Moving a video between scores invalidates its score occurrence
+    IDs, so require confirmation and drop those old segment settings.
+    """
+    video = ensure_youtube_video(library, video_id)
+    previous_song_id = str(video.get("songId") or "").strip()
+    replacing = bool(previous_song_id and previous_song_id != song_id)
+    if replacing and not replace_existing:
+        raise ValueError("這支影片已配對另一首樂譜；請確認後才可更換")
+    if replacing:
+        video["segments"] = []
+    video["songId"] = song_id
+    clean_title = " ".join(title.split())[:160]
+    if clean_title:
+        video["title"] = clean_title
+    video["updatedAt"] = now_iso()
+    if video_id not in library["playlistVideoIds"] and video_id not in library["standaloneVideoIds"]:
+        library["standaloneVideoIds"].append(video_id)
+    return replacing
+
+
+def unbind_youtube_video(
+    library: dict[str, Any],
+    video_id: str,
+    song_id: str | None = None,
+) -> bool:
+    """Clear the score pairing and segments for one known YouTube video."""
+    videos = library.get("videos")
+    if not isinstance(videos, dict) or video_id not in videos or not isinstance(videos[video_id], dict):
+        raise KeyError(video_id)
+    video = videos[video_id]
+    current_song_id = str(video.get("songId") or "").strip() or None
+    if song_id and current_song_id and current_song_id != song_id:
+        raise ValueError("這支影片已配對到其他樂譜，請重新整理後再操作")
+    changed = current_song_id is not None or bool(video.get("segments"))
+    video["songId"] = None
+    video["segments"] = []
+    video["updatedAt"] = now_iso()
+    return changed
+
+
+def load_manifest(project: Path) -> dict[str, Any]:
+    return json.loads((project / "manifest.json").read_text(encoding="utf-8"))
+
+
+def normalize_practice_status(value: Any) -> str:
+    return value if isinstance(value, str) and value in PRACTICE_STATUSES else DEFAULT_PRACTICE_STATUS
+
+
+def _nullable_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _normalize_bpm(value: Any) -> int | float:
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        if math.isfinite(value) and value > 0:
+            return value
+    elif isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+            if math.isfinite(parsed) and parsed > 0:
+                return int(parsed) if parsed.is_integer() else parsed
+        except ValueError:
+            pass
+    return 76
+
+
+def normalize_manifest(project: Path, raw: Any) -> dict[str, Any]:
+    """Return a read-only normalized song manifest without mutating disk files."""
+    manifest: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    for key in (
+        "totalPdf",
+        "totalMusicXml",
+        "musicXml",
+        "measureMap",
+        "clarinetPartId",
+        "error",
+        "backgroundStatus",
+    ):
+        manifest[key] = _nullable_str(manifest.get(key))
+
+    manifest["id"] = project.name
+    raw_title = manifest.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    manifest["title"] = title or project.name
+
+    raw_created = manifest.get("createdAt")
+    manifest["createdAt"] = raw_created.strip() if isinstance(raw_created, str) else ""
+
+    music_xml = manifest["musicXml"]
+    raw_status = manifest.get("status")
+    if isinstance(raw_status, str) and raw_status in SONG_STATUSES:
+        status = raw_status
+    else:
+        status = "review" if music_xml else "error"
+    manifest["status"] = status
+    manifest["practiceStatus"] = normalize_practice_status(manifest.get("practiceStatus"))
+    manifest["bpm"] = _normalize_bpm(manifest.get("bpm"))
+
+    part_pdf = _nullable_str(manifest.get("partPdf")) or _nullable_str(manifest.get("pdf"))
+    if not part_pdf:
+        if (project / "clarinet3-original.pdf").is_file():
+            part_pdf = "clarinet3-original.pdf"
+        else:
+            total_pdf = manifest["totalPdf"]
+            part_pdf = next(
+                (
+                    candidate.name
+                    for candidate in sorted(project.glob("*.pdf"))
+                    if candidate.is_file() and candidate.name != total_pdf
+                ),
+                "",
+            )
+    manifest["partPdf"] = part_pdf
+
+    raw_pages = manifest.get("pageUrls")
+    page_urls = (
+        [item.strip() for item in raw_pages if isinstance(item, str) and item.strip()]
+        if isinstance(raw_pages, list)
+        else []
+    )
+    if not page_urls:
+        disk_pages = ordered_page_files(project / "pages")
+        if disk_pages:
+            page_urls = [f"pages/{path.name}" for path in disk_pages]
+    manifest["pageUrls"] = page_urls
+
+    raw_parts = manifest.get("detectedParts")
+    manifest["detectedParts"] = (
+        [dict(part) for part in raw_parts if isinstance(part, dict)]
+        if isinstance(raw_parts, list)
+        else []
+    )
+
+    manifest["hasBackgroundDraft"] = bool(manifest.get("hasBackgroundDraft", False))
+    manifest["backgroundProcessing"] = bool(manifest.get("backgroundProcessing", False))
+    manifest["backgroundNeedsSource"] = bool(manifest.get("backgroundNeedsSource", False))
+    manifest["legacyBackgroundEnabled"] = bool(manifest["totalMusicXml"])
+
+    raw_status_text = manifest.get("statusText")
+    status_text = raw_status_text.strip() if isinstance(raw_status_text, str) else ""
+    if status == "recognizing":
+        manifest["statusText"] = recognition_status_text(project, manifest)
+    elif status in {"review", "confirmed"}:
+        # Legacy manifests may carry obsolete MuseScore/confirmation messages
+        # or claim approval after edits; normalize the displayed text on read
+        # without rewriting the stored library file.
+        manifest["statusText"] = COMPLETED_STATUS_TEXT
+    elif status_text:
+        manifest["statusText"] = status_text
+    elif status == "queued":
+        manifest["statusText"] = "等待本機處理…"
+    elif status == "rendering":
+        manifest["statusText"] = "正在準備原始譜面…"
+    elif status == "cancelled":
+        manifest["statusText"] = "辨識已取消，可重新辨識或刪除"
+    else:
+        manifest["statusText"] = manifest["error"] or "處理失敗"
+    return manifest
+
+
+@synchronized(MANIFEST_LOCK)
+def save_manifest(project: Path, **updates: Any) -> dict[str, Any]:
+    manifest = load_manifest(project)
+    manifest.update(updates)
+    manifest["updatedAt"] = now_iso()
+    atomic_json(project / "manifest.json", manifest)
+    return manifest
+
+
+@synchronized(MANIFEST_LOCK)
+def update_practice_status(project: Path, practice_status: str) -> dict[str, Any]:
+    if practice_status not in PRACTICE_STATUSES:
+        raise ValueError("不支援的練習狀態")
+    return save_manifest(project, practiceStatus=practice_status)
+
+
+def local_ipv4_addresses() -> list[str]:
+    """Query current non-loopback IPv4 addresses dynamically, preferring primary route."""
+    candidates: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            candidates.append(probe.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        candidates.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for address in candidates:
+        parsed = _client_ip(address)
+        if (
+            not isinstance(parsed, ipaddress.IPv4Address)
+            or parsed.is_loopback
+            or parsed.is_link_local
+            or parsed.is_unspecified
+            or parsed.is_multicast
+        ):
+            continue
+        text = str(parsed)
+        if text not in seen:
+            seen.add(text)
+            ordered.append(text)
+    return ordered
+
+
+def ipad_access_url(port: int | None = None) -> str | None:
+    resolved_port = PORT if port is None else port
+    addresses = local_ipv4_addresses()
+    if not addresses:
+        return None
+    return f"http://{addresses[0]}:{resolved_port}/"
+
+
+_LOCAL_ADDRESSES_CACHE: tuple[float, set[str]] | None = None
+_LOCAL_ADDRESSES_LOCK = threading.Lock()
+_LOCAL_ADDRESSES_TTL_SECONDS = 15.0
+
+
+def local_addresses() -> set[str]:
+    global _LOCAL_ADDRESSES_CACHE
+    now = time.monotonic()
+    with _LOCAL_ADDRESSES_LOCK:
+        if _LOCAL_ADDRESSES_CACHE is not None and now - _LOCAL_ADDRESSES_CACHE[0] < _LOCAL_ADDRESSES_TTL_SECONDS:
+            return set(_LOCAL_ADDRESSES_CACHE[1])
+    result = {"127.0.0.1", "::1"}
+    try:
+        result.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            result.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    with _LOCAL_ADDRESSES_LOCK:
+        _LOCAL_ADDRESSES_CACHE = (now, set(result))
+    return result
+
+
+def _client_ip(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        parsed = ipaddress.ip_address(address)
+        if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped:
+            return parsed.ipv4_mapped
+        return parsed
+    except ValueError:
+        return None
+
+
+def is_this_host_client(address: str) -> bool:
+    parsed = _client_ip(address)
+    return bool(parsed and parsed.is_loopback) or address in local_addresses()
+
+
+def is_tailscale_address(address: str) -> bool:
+    parsed = _client_ip(address)
+    return bool(parsed and any(parsed in network for network in TAILSCALE_NETWORKS))
+
+
+def tailscale_json(*arguments: str) -> dict[str, Any]:
+    """Query the local daemon via its CLI; never read credentials ourselves.
+
+    Missing, stopped, inaccessible, or incompatible clients fail closed. Do not
+    log the response (which includes identity information) or CLI diagnostics.
+    """
+    executable = next((path for path in TAILSCALE_CLI_CANDIDATES if os.access(path, os.X_OK)), None)
+    if not executable:
+        return {}
+    command = [executable]
+    try:
+        result = subprocess.run(
+            [*command, *arguments], capture_output=True, text=True,
+            timeout=2, check=True,
+        )
+        value = json.loads(result.stdout)
+        return value if isinstance(value, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def verified_tailscale_hosts(client_address: str, local_address: str) -> frozenset[str]:
+    """Verify both socket endpoints, returning only this node's exact hosts.
+
+    A CGNAT/ULA source alone is not authentication. The accepted socket must
+    target this PC's active Tailscale IP, and WhoIs must resolve the source to
+    an unexpired node of this tailnet holding that exact host address. This is for
+    direct tailnet connections, not Serve/Funnel or other reverse proxies.
+    Tailnet ACLs/grants control which peers can reach the listening port.
+    """
+    if not is_tailscale_address(client_address) or not is_tailscale_address(local_address):
+        return frozenset()
+    client_ip = _client_ip(client_address)
+    local_ip = _client_ip(local_address)
+    status = tailscale_json("status", "--json", "--peers=false")
+    own_node = status.get("Self")
+    own_addresses = status.get("TailscaleIPs")
+    if (
+        status.get("BackendState") != "Running"
+        or not isinstance(own_node, dict) or own_node.get("Expired", False) is not False
+        or not isinstance(own_addresses, list)
+    ):
+        return frozenset()
+    own_ips = {_client_ip(address) for address in own_addresses if isinstance(address, str)}
+    if local_ip not in own_ips:
+        return frozenset()
+
+    identity = tailscale_json("whois", "--json", str(client_ip))
+    node = identity.get("Node")
+    # WhoIs answers only for nodes in this PC's current netmap, which the
+    # coordination server builds from the tailnet's approved, unexpired
+    # devices; an address outside it replies "peer not found" and fails closed.
+    # MachineAuthorized is serialized for our own node but omitted for peers,
+    # so its absence is the ordinary reply and only an explicit false means the
+    # tailnet owner has withheld approval.
+    if (
+        not isinstance(node, dict) or node.get("MachineAuthorized", True) is not True
+        or node.get("Expired", False) is not False
+        or not isinstance(node.get("Addresses"), list)
+    ):
+        return frozenset()
+    try:
+        addresses = [ipaddress.ip_network(address) for address in node["Addresses"]]
+    except (TypeError, ValueError):
+        return frozenset()
+    if not any(network.num_addresses == 1 and client_ip == network.network_address for network in addresses):
+        return frozenset()
+    hosts = {str(address) for address in own_ips if address is not None}
+    dns_name = own_node.get("DNSName")
+    if isinstance(dns_name, str) and dns_name.rstrip(".").lower().endswith(".ts.net"):
+        hosts.add(dns_name.rstrip(".").lower())
+    return frozenset(hosts)
+
+
+def is_private_network_client(address: str) -> bool:
+    parsed = _client_ip(address)
+    if parsed is None:
+        return False
+    return is_this_host_client(address) or (
+        not is_tailscale_address(address) and (parsed.is_private or parsed.is_link_local)
+    )
+
+
+def request_host_is_private(host_header: str | None, tailscale_hosts: frozenset[str] = frozenset()) -> bool:
+    """Reject public/DNS-rebinding hostnames before serving private content."""
+
+    try:
+        hostname = urllib.parse.urlsplit(f"//{host_header or ''}").hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    lowered = hostname.rstrip(".").lower()
+    if lowered in tailscale_hosts:
+        return True
+    if lowered == "localhost" or lowered.endswith(".local"):
+        return True
+    parsed = _client_ip(lowered)
+    if parsed and is_tailscale_address(str(parsed)):
+        return str(parsed) in tailscale_hosts
+    return bool(parsed and (parsed.is_loopback or parsed.is_private or parsed.is_link_local))
+
+
+def request_origin_is_safe(
+    origin: str | None, host_header: str | None, tailscale_hosts: frozenset[str] = frozenset(),
+) -> bool:
+    """Allow native clients or a browser posting back to the exact local host."""
+
+    if not request_host_is_private(host_header, tailscale_hosts):
+        return False
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"}
+        and parsed.netloc.lower() == str(host_header).lower()
+        and parsed.path in {"", "/"}
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def library_access_token() -> str:
+    """Load or create the long-lived token used by paired home devices."""
+
+    global _ACCESS_TOKEN
+    with ACCESS_TOKEN_LOCK:
+        if _ACCESS_TOKEN:
+            return _ACCESS_TOKEN
+        try:
+            value = json.loads(ACCESS_TOKEN_FILE.read_text(encoding="utf-8"))
+            token = str(value.get("token") or "")
+            if len(token) >= 32:
+                try:
+                    os.chmod(ACCESS_TOKEN_FILE, 0o660)
+                except OSError:
+                    pass
+                _ACCESS_TOKEN = token
+                return token
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+        token = secrets.token_urlsafe(32)
+        atomic_json(ACCESS_TOKEN_FILE, {"schemaVersion": 1, "token": token})
+        os.chmod(ACCESS_TOKEN_FILE, 0o660)
+        _ACCESS_TOKEN = token
+        return token
+
+
+def cookie_access_token(cookie_header: str | None) -> str | None:
+    if not cookie_header:
+        return None
+    try:
+        cookies = SimpleCookie()
+        cookies.load(cookie_header)
+        morsel = cookies.get(ACCESS_COOKIE_NAME)
+        return morsel.value if morsel else None
+    except Exception:
+        return None
+
+
+def client_has_library_access(
+    address: str, cookie_header: str | None = None, *, tailscale_verified: bool = False,
+) -> bool:
+    if is_this_host_client(address) or tailscale_verified:
+        return True
+    if not is_private_network_client(address):
+        return False
+    supplied = cookie_access_token(cookie_header)
+    return bool(supplied and hmac.compare_digest(supplied, library_access_token()))
+
+
+def pairing_code_is_valid(address: str, supplied: Any, now: float | None = None) -> bool:
+    """Validate a short code with a small per-device brute-force budget."""
+
+    if not is_private_network_client(address):
+        return False
+    timestamp = time.monotonic() if now is None else now
+    with PAIRING_FAILURES_LOCK:
+        recent = [
+            attempt for attempt in PAIRING_FAILURES.get(address, [])
+            if timestamp - attempt < PAIRING_WINDOW_SECONDS
+        ]
+        if len(recent) >= MAX_PAIRING_FAILURES:
+            PAIRING_FAILURES[address] = recent
+            return False
+        valid = hmac.compare_digest(str(supplied or "").strip(), PAIRING_CODE)
+        if valid:
+            PAIRING_FAILURES.pop(address, None)
+            return True
+        recent.append(timestamp)
+        PAIRING_FAILURES[address] = recent
+        return False
+
+
+def access_cookie_header() -> str:
+    return (
+        f"{ACCESS_COOKIE_NAME}={library_access_token()}; Path=/; "
+        "Max-Age=31536000; HttpOnly; SameSite=Strict"
+    )
+
+
+def safe_song_id(pdf_bytes: bytes) -> str:
+    return hashlib.sha256(pdf_bytes).hexdigest()[:16]
+
+
+def safe_title(value: str, fallback: str) -> str:
+    cleaned = " ".join(value.replace("\x00", "").split()).strip()
+    return (cleaned or fallback)[:120]
+
+
+def ensure_pdf(data: bytes) -> None:
+    if not data.startswith(b"%PDF-"):
+        raise ValueError("選取的檔案不是有效的 PDF")
+    if len(data) > MAX_UPLOAD:
+        raise ValueError("PDF 超過 250 MB，請先壓縮後再試")
+
+
+def parse_page_range(first_value: Any, last_value: Any, page_count: int) -> tuple[int, int]:
+    try:
+        first_page = int(str(first_value).strip())
+        last_page = int(str(last_value).strip())
+    except (TypeError, ValueError) as error:
+        raise ValueError("請選擇 Clarinet 3 的起始頁與結束頁") from error
+    if first_page < 1 or last_page < first_page or last_page > page_count:
+        raise ValueError(f"頁碼範圍必須介於 1 到 {page_count} 之間")
+    return first_page, last_page
+
+
+def extract_pdf_pages(source: Path, target: Path, first_page: int, last_page: int) -> None:
+    raise RuntimeError("請使用 run-windows.py 啟動 PDF 處理服務")
+
+
+def store_selected_part_pdf(
+    pdf_bytes: bytes,
+    destination: Path,
+    first_value: Any,
+    last_value: Any,
+) -> int:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    uploaded = destination.with_name(f".{destination.name}.{token}.uploading.pdf")
+    selected = destination.with_name(f".{destination.name}.{token}.selected.pdf")
+    try:
+        uploaded.write_bytes(pdf_bytes)
+        page_count = pdf_page_count(uploaded)
+        first_page, last_page = parse_page_range(first_value, last_value, page_count)
+        if first_page == 1 and last_page == page_count:
+            uploaded.replace(destination)
+        else:
+            extract_pdf_pages(uploaded, selected, first_page, last_page)
+            selected.replace(destination)
+        ensure_shared_output_mode(destination)
+        return page_count
+    finally:
+        uploaded.unlink(missing_ok=True)
+        selected.unlink(missing_ok=True)
+
+
+def ordered_page_files(pages_dir: Path) -> list[Path]:
+    """Return rendered pages in page order.
+
+    The renderer names pages ``page-1.png`` without padding, so a plain sort
+    puts page 10 before page 2 and scrambles both the displayed score and the
+    recognition order.
+    """
+    def page_number(path: Path) -> tuple[int, str]:
+        match = re.search(r"page-(\d+)", path.name)
+        return (int(match.group(1)) if match else 0, path.name)
+
+    return sorted(pages_dir.glob("page-*.png"), key=page_number)
+
+
+def render_pdf(pdf_path: Path, pages_dir: Path) -> list[str]:
+    raise RuntimeError("請使用 run-windows.py 啟動 PDF 處理服務")
+
+
+def pdf_page_count(pdf_path: Path) -> int:
+    raise RuntimeError("請使用 run-windows.py 啟動 PDF 處理服務")
+
+
+def extract_musicxml(mxl_path: Path, output_path: Path) -> None:
+    with zipfile.ZipFile(mxl_path) as archive:
+        candidate: str | None = None
+        try:
+            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            for element in container.iter():
+                if element.tag.rsplit("}", 1)[-1] == "rootfile":
+                    candidate = element.attrib.get("full-path")
+                    if candidate:
+                        break
+        except (KeyError, ET.ParseError):
+            pass
+        if not candidate:
+            candidate = next(
+                (name for name in archive.namelist() if name.lower().endswith((".xml", ".musicxml")) and not name.startswith("META-INF/")),
+                None,
+            )
+        if not candidate:
+            raise RuntimeError("Audiveris 沒有產生 MusicXML")
+        output_path.write_bytes(archive.read(candidate))
+        ensure_shared_output_mode(output_path)
+
+
+def merge_musicxml_exports(mxl_paths: list[Path], output_path: Path) -> None:
+    """Write every sequential Audiveris movement as one playable score.
+
+    Audiveris can split a single instrumental PDF into several ``.mvtN.mxl``
+    exports when it mistakes an indented system for a new movement. Selecting
+    only the newest export makes the audio start on a later PDF page while the
+    player still displays page one. The movement suffix is the source order,
+    so concatenate measures for matching parts in that order.
+    """
+    if not mxl_paths:
+        raise RuntimeError("Audiveris 沒有產生 MusicXML")
+    if len(mxl_paths) == 1:
+        extract_musicxml(mxl_paths[0], output_path)
+        return
+
+    roots = [ET.fromstring(uploaded_musicxml(path.read_bytes(), path.name)) for path in mxl_paths]
+    merged = roots[0]
+    merged_parts = {
+        part.attrib.get("id", ""): part
+        for part in merged
+        if _local_name(part) == "part"
+    }
+    for movement in roots[1:]:
+        movement_parts = {
+            part.attrib.get("id", ""): part
+            for part in movement
+            if _local_name(part) == "part"
+        }
+        if movement_parts.keys() != merged_parts.keys():
+            raise RuntimeError("Audiveris 將樂譜切成了不一致的聲部，請匯入 MusicXML 修正")
+        for part_id, movement_part in movement_parts.items():
+            for measure in movement_part:
+                if _local_name(measure) == "measure":
+                    merged_parts[part_id].append(measure)
+
+    ET.ElementTree(merged).write(output_path, encoding="utf-8", xml_declaration=True)
+    ensure_shared_output_mode(output_path)
+
+
+def ordered_mxl_exports(output_dir: Path) -> list[Path]:
+    candidates = list(output_dir.glob("*.mxl"))
+    movements: list[tuple[int, Path]] = []
+    for candidate in candidates:
+        match = re.search(r"\.mvt(\d+)\.mxl$", candidate.name, re.IGNORECASE)
+        if match:
+            movements.append((int(match.group(1)), candidate))
+    if movements:
+        return [path for _, path in sorted(movements, key=lambda item: item[0])]
+    return sorted(candidates, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
+def uploaded_musicxml(data: bytes, filename: str) -> bytes:
+    """Return validated, uncompressed score-partwise MusicXML bytes."""
+    if not data or len(data) > MAX_MUSICXML_UPLOAD:
+        raise ValueError("MusicXML 檔案為空或超過 50 MB")
+    payload = data
+    if data.startswith(b"PK\x03\x04") or filename.lower().endswith(".mxl"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                def read_member(name: str) -> bytes:
+                    member = archive.getinfo(name)
+                    if member.file_size > MAX_MUSICXML_UPLOAD:
+                        raise ValueError("MusicXML 解壓後超過 50 MB")
+                    with archive.open(member) as handle:
+                        content = handle.read(MAX_MUSICXML_UPLOAD + 1)
+                    if len(content) > MAX_MUSICXML_UPLOAD:
+                        raise ValueError("MusicXML 解壓後超過 50 MB")
+                    return content
+
+                candidate: str | None = None
+                try:
+                    container = ET.fromstring(read_member("META-INF/container.xml"))
+                    for element in container.iter():
+                        if element.tag.rsplit("}", 1)[-1] == "rootfile":
+                            candidate = element.attrib.get("full-path")
+                            if candidate:
+                                break
+                except (KeyError, ET.ParseError):
+                    pass
+                if not candidate:
+                    candidate = next(
+                        (
+                            name for name in archive.namelist()
+                            if name.lower().endswith((".xml", ".musicxml"))
+                            and not name.startswith("META-INF/")
+                        ),
+                        None,
+                    )
+                if not candidate:
+                    raise ValueError("壓縮檔裡找不到 MusicXML")
+                payload = read_member(candidate)
+        except (OSError, KeyError, zipfile.BadZipFile) as error:
+            raise ValueError("MXL 壓縮檔無法讀取") from error
+    try:
+        root = ET.fromstring(payload)
+    except ET.ParseError as error:
+        raise ValueError("MusicXML 格式損壞") from error
+    if root.tag.rsplit("}", 1)[-1] != "score-partwise":
+        raise ValueError("目前只支援 score-partwise MusicXML")
+    return payload
+
+
+def _local_name(element: ET.Element) -> str:
+    return element.tag.rsplit("}", 1)[-1]
+
+
+def _child(element: ET.Element | None, name: str) -> ET.Element | None:
+    if element is None:
+        return None
+    return next((item for item in element if _local_name(item) == name), None)
+
+
+def _child_text(element: ET.Element | None, name: str, fallback: str = "") -> str:
+    item = _child(element, name)
+    return (item.text or "").strip() if item is not None else fallback
+
+
+def extract_measure_map(omr_path: Path, output_path: Path) -> str:
+    """Extract source-pixel measure rectangles from an Audiveris project."""
+    pages: list[dict[str, Any]] = []
+    measures: list[dict[str, Any]] = []
+    sequence_index = 0
+    with zipfile.ZipFile(omr_path) as archive:
+        sheet_names = sorted(
+            (
+                name for name in archive.namelist()
+                if re.fullmatch(r"sheet#\d+/sheet#\d+\.xml", name)
+            ),
+            key=lambda name: int(re.search(r"sheet#(\d+)", name).group(1)),  # type: ignore[union-attr]
+        )
+        for page_index, sheet_name in enumerate(sheet_names):
+            root = ET.fromstring(archive.read(sheet_name))
+            picture = _child(root, "picture")
+            width = int(float(picture.attrib.get("width", "1"))) if picture is not None else 1
+            height = int(float(picture.attrib.get("height", "1"))) if picture is not None else 1
+            scale = _child(root, "scale")
+            interline = _child(scale, "interline")
+            interline_size = float(interline.attrib.get("main", "16")) if interline is not None else 16.0
+            pages.append({"pageIndex": page_index, "width": width, "height": height})
+            # One physical PDF sheet can contain several internal Audiveris
+            # pages when an indented system is mistaken for a new movement.
+            # They all use the same source image and therefore the same UI
+            # pageIndex, but every internal page contributes measure stacks.
+            for page in (item for item in root if _local_name(item) == "page"):
+                for system in (item for item in page if _local_name(item) == "system"):
+                    staff_points: list[tuple[float, float]] = []
+                    for part in (item for item in system if _local_name(item) == "part"):
+                        for staff in (item for item in part if _local_name(item) == "staff"):
+                            lines = _child(staff, "lines")
+                            if lines is None:
+                                continue
+                            for line in (item for item in lines if _local_name(item) == "line"):
+                                for point in (item for item in line if _local_name(item) == "point"):
+                                    if "x" in point.attrib and "y" in point.attrib:
+                                        staff_points.append((float(point.attrib["x"]), float(point.attrib["y"])))
+                    stacks = [
+                        item for item in system
+                        if _local_name(item) == "stack"
+                        and item.attrib.get("special") != "CAUTIONARY"
+                    ]
+                    if not staff_points or not stacks:
+                        continue
+                    top = max(0.0, min(point[1] for point in staff_points) - interline_size * 3.0)
+                    bottom = min(float(height), max(point[1] for point in staff_points) + interline_size * 3.0)
+                    for stack in stacks:
+                        left = max(0.0, float(stack.attrib.get("left", "0")))
+                        right = min(float(width), float(stack.attrib.get("right", str(width))))
+                        if right <= left:
+                            continue
+                        measures.append({
+                            "pageIndex": page_index,
+                            "sequenceIndex": sequence_index,
+                            "rect": {
+                                "x": left / width,
+                                "y": top / height,
+                                "width": (right - left) / width,
+                                "height": max(1.0, bottom - top) / height,
+                            },
+                        })
+                        sequence_index += 1
+    if not measures:
+        raise RuntimeError("辨識檔裡找不到小節座標")
+    atomic_json(output_path, {
+        "schemaVersion": 1,
+        "source": "audiveris-original-pixels",
+        "pages": pages,
+        "measures": measures,
+    })
+    return output_path.name
+
+
+def extract_score_parts(music_xml_path: Path) -> list[dict[str, Any]]:
+    root = ET.parse(music_xml_path).getroot()
+    parts: list[dict[str, Any]] = []
+    for score_part in (item for item in root.iter() if _local_name(item) == "score-part"):
+        part_id = score_part.attrib.get("id", f"part-{len(parts) + 1}")
+        name = _child_text(score_part, "part-name", f"聲部 {len(parts) + 1}")
+        abbreviation = _child_text(score_part, "part-abbreviation") or None
+        instrument = next((item for item in score_part.iter() if _local_name(item) == "instrument-name"), None)
+        midi = next((item for item in score_part.iter() if _local_name(item) == "midi-instrument"), None)
+        instrument_name = (instrument.text or "").strip() if instrument is not None else None
+        midi_program_text = _child_text(midi, "midi-program")
+        midi_channel_text = _child_text(midi, "midi-channel")
+        parts.append({
+            "id": part_id,
+            "name": name,
+            "abbreviation": abbreviation,
+            "instrumentName": instrument_name,
+            "midiProgram": int(midi_program_text) if midi_program_text.isdigit() else None,
+            "midiChannel": int(midi_channel_text) if midi_channel_text.isdigit() else None,
+        })
+    return parts
+
+
+def likely_clarinet_three(parts: list[dict[str, Any]]) -> str | None:
+    patterns = (
+        r"(?:3rd|third|3)\s*(?:b[♭b]\s*)?(?:cl(?:arinet)?|klarinette)",
+        r"(?:cl(?:arinet)?|klarinette)\s*(?:in\s*b[♭b]\s*)?(?:3rd|third|3)",
+        r"單簧管\s*(?:第\s*)?3",
+    )
+    for part in parts:
+        value = " ".join(str(part.get(key) or "") for key in ("name", "abbreviation", "instrumentName")).lower()
+        if any(re.search(pattern, value) for pattern in patterns):
+            return str(part["id"])
+    return None
+
+
+def store_background_musicxml(project: Path, payload: bytes) -> dict[str, Any]:
+    output_path = project / "total-score.musicxml"
+    temporary = project / "total-score.musicxml.uploading"
+    temporary.write_bytes(payload)
+    try:
+        detected_parts = extract_score_parts(temporary)
+        if not detected_parts:
+            raise ValueError("MusicXML 裡找不到任何聲部")
+        temporary.replace(output_path)
+        ensure_shared_output_mode(output_path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    clarinet_part_id = likely_clarinet_three(detected_parts)
+    if clarinet_part_id:
+        status = f"已加入總譜：{max(0, len(detected_parts) - 1)} 個其他分部"
+    else:
+        status = f"已匯入總譜 MusicXML：{len(detected_parts)} 個聲部；請選擇哪一軌是 Clarinet 3"
+    return {
+        "totalMusicXml": output_path.name,
+        "hasBackgroundDraft": True,
+        "detectedParts": detected_parts,
+        "clarinetPartId": clarinet_part_id,
+        "backgroundNeedsSource": False,
+        "backgroundProcessing": False,
+        "backgroundStatus": status,
+    }
+
+
+def select_background_clarinet(project: Path, part_id: str) -> dict[str, Any]:
+    manifest = load_manifest(project)
+    detected_parts = manifest.get("detectedParts")
+    if not manifest.get("totalMusicXml") or not isinstance(detected_parts, list):
+        raise ValueError("這首曲還沒有匯入總譜 MusicXML")
+    valid_ids = {
+        str(part.get("id") or "")
+        for part in detected_parts
+        if isinstance(part, dict)
+    }
+    if part_id not in valid_ids:
+        raise ValueError("請從總譜裡選擇 Clarinet 3 聲部")
+    return save_manifest(
+        project,
+        clarinetPartId=part_id,
+        backgroundStatus=f"已加入總譜：{max(0, len(detected_parts) - 1)} 個其他分部",
+    )
+
+
+def run_managed_process(
+    command: list[str],
+    job: ProcessingJob,
+    *,
+    timeout_seconds: int,
+) -> subprocess.CompletedProcess[str]:
+    if job.cancelled.is_set():
+        raise ProcessingCancelled("辨識已取消")
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    job.attach_process(process)
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        while True:
+            if job.cancelled.is_set():
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                raise ProcessingCancelled("辨識已取消")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    stdout, stderr = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout, stderr = process.communicate()
+                raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout, stderr=stderr)
+            try:
+                stdout, stderr = process.communicate(timeout=min(.25, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            if job.cancelled.is_set():
+                raise ProcessingCancelled("辨識已取消")
+            return subprocess.CompletedProcess(command, process.returncode or 0, stdout, stderr)
+    finally:
+        job.detach_process(process)
+
+
+def homr_executable() -> Path:
+    """Locate homr without making a deployed app depend on a user account."""
+    shared_runtime = ROOT / "homr-runtime" / "Scripts" / "homr.exe"
+    override = os.environ.get("CLARINET_HOMR")
+    return Path(override) if override else shared_runtime
+
+
+
+HOMR = homr_executable()
+_HOMR_PREFLIGHT_PATH: Path | None = None
+
+
+def ensure_homr_ready(
+    *,
+    timeout_seconds: int = MAX_HOMR_START_SECONDS,
+    force: bool = False,
+) -> None:
+    """Fail quickly when the shared recognizer cannot start.
+
+    Importing homr exercises its Python home and native wheels without loading
+    a score.  This catches incomplete bundles and Windows privacy stalls in
+    seconds instead of leaving a tablet job in ``recognizing`` for ten minutes.
+    A successful probe is cached for the life of this server process.
+    """
+    global _HOMR_PREFLIGHT_PATH
+
+    marker = HOMR.resolve(strict=False)
+    with HOMR_PREFLIGHT_LOCK:
+        if not force and _HOMR_PREFLIGHT_PATH == marker:
+            return
+        if not HOMR.is_file() or not os.access(HOMR, os.X_OK):
+            raise RuntimeError("共用辨識引擎未安裝完整；請在 PC 重新部署「單簧管練習室」")
+        try:
+            completed = subprocess.run(
+                [str(HOMR), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError("共用辨識引擎無法啟動；請在 PC 重新部署「單簧管練習室」") from error
+        if completed.returncode != 0:
+            raise RuntimeError("共用辨識引擎安裝損壞；請在 PC 重新部署「單簧管練習室」")
+        _HOMR_PREFLIGHT_PATH = marker
+
+
+def homr_installation_status() -> tuple[bool, str]:
+    installed = HOMR.is_file() and os.access(HOMR, os.X_OK)
+    override = os.environ.get("CLARINET_HOMR")
+    shared_runtime = ROOT / "homr-runtime" / "Scripts" / "homr.exe"
+    if override and HOMR.resolve(strict=False) == Path(override).resolve(strict=False):
+        mode = "override"
+    elif HOMR.resolve(strict=False) == shared_runtime.resolve(strict=False):
+        mode = "shared"
+    else:
+        mode = "development"
+    return installed, mode
+
+
+def health_payload(
+    client_address: str, cookie_header: str | None = None, *, tailscale_verified: bool = False,
+) -> dict[str, Any]:
+    """Report server and recognizer health without conflating the two.
+
+    The desktop launchers use ``ok`` only to identify this service on port
+    3000.  Recognition readiness stays separate so a damaged recognizer does
+    not lock users out of already-imported songs, while deployment can still
+    require ``recognizerReady`` before accepting a release.
+    """
+    recognizer_ready, recognizer_mode = homr_installation_status()
+    authorized = client_has_library_access(client_address, cookie_header, tailscale_verified=tailscale_verified)
+    return {
+        "ok": True,
+        "appVersion": app_version(),
+        "authorized": authorized,
+        "pairingRequired": is_private_network_client(client_address) and not authorized,
+        "pairingCode": PAIRING_CODE if is_this_host_client(client_address) else None,
+        "canWrite": authorized,
+        "canControlHost": is_this_host_client(client_address),
+        "memoryMode": "local",
+        "recognizerReady": recognizer_ready,
+        "recognizerMode": recognizer_mode,
+    }
+
+
+def parse_staff_boxes(text: str) -> list[dict[str, float]]:
+    """Read homr ``--write-staff-positions`` rows into normalized staff boxes.
+
+    Each row is ``class centre-x centre-y width height`` in image fractions.
+    Rows are returned top to bottom, which is the order the systems are read.
+    """
+    boxes: list[dict[str, float]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            centre_x, centre_y, width, height = (float(value) for value in parts[1:5])
+        except ValueError:
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        boxes.append({
+            "left": max(0.0, centre_x - width / 2),
+            "right": min(1.0, centre_x + width / 2),
+            "top": max(0.0, centre_y - height / 2),
+            "bottom": min(1.0, centre_y + height / 2),
+        })
+    boxes.sort(key=lambda box: box["top"])
+    return boxes
+
+
+def homr_page_systems(root: ET.Element) -> list[list[ET.Element]]:
+    """Group one page's measures into the systems homr printed them on."""
+    systems: list[list[ET.Element]] = []
+    for part in (item for item in root if _local_name(item) == "part"):
+        for measure in (item for item in part if _local_name(item) == "measure"):
+            starts_system = not systems
+            for child in measure:
+                if _local_name(child) == "print" and child.attrib.get("new-system") == "yes":
+                    starts_system = True
+                    break
+            if starts_system:
+                systems.append([])
+            systems[-1].append(measure)
+        break
+    return systems
+
+
+def measure_layout_weight(measure: ET.Element) -> float:
+    """Approximate how wide a measure is engraved, from its event count.
+
+    A rest is also a ``note`` element in MusicXML, so this counts both and a
+    dense measure ends up proportionally wider than a whole-note one.
+    """
+    events = sum(1 for item in measure.iter() if _local_name(item) == "note")
+    return float(max(1, events))
+
+
+def run_homr_page(png_path: Path, job: ProcessingJob | None, timeout_seconds: int) -> tuple[Path, Path]:
+    """Transcribe one rendered page and return its MusicXML and staff boxes."""
+    command = [str(HOMR), "--write-staff-positions", str(png_path)]
+    try:
+        if job is None:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
+            returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+        else:
+            completed = run_managed_process(command, job, timeout_seconds=timeout_seconds)
+            returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("辨識引擎超過 10 分鐘沒有回應；請重新辨識，若再次發生請重新啟動 PC") from error
+    music_xml = png_path.with_suffix(".musicxml")
+    staff_txt = png_path.with_suffix(".txt")
+    if returncode != 0 or not music_xml.is_file():
+        detail = (stderr or stdout or "").strip().splitlines()
+        raise RuntimeError(detail[-1] if detail else "homr 沒有產生 MusicXML")
+    return music_xml, staff_txt
+
+
+def measure_duration(measure: ET.Element) -> int:
+    """Total sounding length of a measure, ignoring chord members."""
+    total = 0
+    for note in (item for item in measure if _local_name(item) == "note"):
+        if any(_local_name(child) == "chord" for child in note):
+            continue
+        duration = next((child for child in note if _local_name(child) == "duration"), None)
+        if duration is None:
+            continue
+        try:
+            total += int(duration.text or "0")
+        except ValueError:
+            continue
+    return total
+
+
+def read_measure_signature(measure: ET.Element, state: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Track divisions and time signature as they change through a part."""
+    divisions, beats, beat_type = state
+    for attributes in (item for item in measure if _local_name(item) == "attributes"):
+        for child in attributes:
+            name = _local_name(child)
+            if name == "divisions":
+                try:
+                    divisions = int(child.text or divisions)
+                except ValueError:
+                    pass
+            elif name == "time":
+                for value in child:
+                    try:
+                        if _local_name(value) == "beats":
+                            beats = int(value.text or beats)
+                        elif _local_name(value) == "beat-type":
+                            beat_type = int(value.text or beat_type)
+                    except ValueError:
+                        pass
+    return divisions, beats, beat_type
+
+
+def absorb_measure(target: ET.Element, extra: ET.Element) -> None:
+    """Append a following measure's music onto the measure before it."""
+    for child in list(extra):
+        if _local_name(child) in {"print", "barline"}:
+            continue
+        target.append(child)
+
+
+def coalesce_nonmusical_measures(
+    pages: list[list[list[ET.Element]]],
+) -> int:
+    """Fold homr's structure-only phantom measures into a musical neighbour.
+
+    homr occasionally emits attributes (clef/key/time) or a barline as its
+    own measure, even though no note or rest belongs to that measure.  That
+    shifts all later measure numbers and the playback highlight.  A real
+    silent bar is represented by a ``note`` containing ``rest``, so only
+    measures with no note element at all are eligible here.
+
+    Keep the children before the following musical measure when possible,
+    which preserves the meaning of leading attributes and left barlines.  An
+    empty-only system is left untouched because removing it would make homr's
+    staff-box count disagree with the number of systems on the page.
+    """
+    repaired = 0
+    for systems in pages:
+        for system in systems:
+            if not any(any(_local_name(item) == "note" for item in measure) for measure in system):
+                continue
+            index = 0
+            while index < len(system):
+                measure = system[index]
+                if any(_local_name(item) == "note" for item in measure):
+                    index += 1
+                    continue
+                if index + 1 < len(system):
+                    target = system[index + 1]
+                    for child in reversed(list(measure)):
+                        target.insert(0, child)
+                elif index > 0:
+                    target = system[index - 1]
+                    for child in list(measure):
+                        target.append(child)
+                else:
+                    index += 1
+                    continue
+                del system[index]
+                repaired += 1
+    return repaired
+
+
+def _measure_time(measure: ET.Element) -> ET.Element | None:
+    """The ``time`` element a measure declares, if any."""
+    for attributes in (item for item in measure if _local_name(item) == "attributes"):
+        for child in attributes:
+            if _local_name(child) == "time":
+                return child
+    return None
+
+
+def drop_unprinted_page_meters(
+    pages: list[list[list[ET.Element]]],
+) -> int:
+    """Remove a time signature homr invented at the top of a later page.
+
+    homr 0.7.1 restates a time signature at the start of every page and, when
+    none is printed there, derives it from the bars it read, e.g. 4/4 for a
+    page of a 2/2 piece, or 3/4 for a page whose 4/4 bars only turn into 3/4
+    further down. Each page is read on its own, so such a meter shows up as a
+    change at the page turn. Drop it when it adds nothing (same bar length as
+    the meter already running) or when the bars of the page's first system
+    contradict it and agree with the running meter. A printed change, whose
+    bars match it, stays. Only the first system is consulted: homr may miss a
+    later printed change, and bars after it must not overrule the top one.
+    """
+    dropped = 0
+    divisions, beats, beat_type = 1, 4, 4
+    declared = False
+    for page_index, systems in enumerate(pages):
+        measures = [measure for system in systems for measure in system]
+        if not measures:
+            continue
+        time = _measure_time(measures[0])
+        if page_index > 0 and declared and time is not None:
+            running = 4 * beats / beat_type
+            page_divisions, new_beats, new_type = read_measure_signature(
+                measures[0], (divisions, beats, beat_type)
+            )
+            proposed = 4 * new_beats / new_type
+            lengths: list[float] = []
+            first_system = next(system for system in systems if system)
+            for offset, measure in enumerate(first_system):
+                if offset > 0 and _measure_time(measure) is not None:
+                    break
+                page_divisions = read_measure_signature(measure, (page_divisions, new_beats, new_type))[0]
+                duration = measure_duration(measure)
+                if duration > 0 and page_divisions > 0:
+                    lengths.append(duration / page_divisions)
+            lengths.sort()
+            typical = lengths[len(lengths) // 2] if lengths else None
+            redundant = abs(proposed - running) < .001
+            contradicted = (
+                typical is not None
+                and abs(typical - running) < .001
+                and abs(typical - proposed) >= .001
+            )
+            if redundant or contradicted:
+                for attributes in (item for item in measures[0] if _local_name(item) == "attributes"):
+                    if time in list(attributes):
+                        attributes.remove(time)
+                dropped += 1
+        for measure in measures:
+            if _measure_time(measure) is not None:
+                declared = True
+            divisions, beats, beat_type = read_measure_signature(measure, (divisions, beats, beat_type))
+    return dropped
+
+
+def repair_split_measures(
+    pages: list[list[list[ET.Element]]],
+) -> int:
+    """Join neighbouring measures that homr split at a spurious barline.
+
+    An extra barline shows up as two part-length measures side by side, which
+    shifts every printed measure number after it. Only merge when the pair adds
+    up to exactly one bar, the second half starts no new system or time
+    signature, and the bars around the pair are full bars of the meter. A run of
+    short bars means the meter is wrong (e.g. 2/4 bars read under 4/4), not the
+    barlines, and joining them would destroy correct measures. The meter carries
+    over from page to page because homr rarely restates it on a later page.
+    """
+    repaired = 0
+    state = (1, 4, 4)
+    for systems in pages:
+        for system in systems:
+            index = 0
+            while index < len(system) - 1:
+                state = read_measure_signature(system[index], state)
+                divisions, beats, beat_type = state
+                expected = divisions * 4 * beats / beat_type
+                first = measure_duration(system[index])
+                second_measure = system[index + 1]
+                starts_system = any(
+                    _local_name(child) == "print" and child.attrib.get("new-system") == "yes"
+                    for child in second_measure
+                )
+                changes_time = any(
+                    _local_name(child) == "attributes"
+                    and any(_local_name(value) == "time" for value in child)
+                    for child in second_measure
+                )
+                second = measure_duration(second_measure)
+                neighbours = [system[i] for i in (index - 1, index + 2) if 0 <= i < len(system)]
+                corroborated = bool(neighbours) and all(
+                    abs(measure_duration(neighbour) - expected) < .001 for neighbour in neighbours
+                )
+                if (
+                    expected > 0
+                    and not starts_system
+                    and not changes_time
+                    and corroborated
+                    and 0 < first < expected
+                    and 0 < second < expected
+                    and abs(first + second - expected) < .001
+                ):
+                    absorb_measure(system[index], second_measure)
+                    del system[index + 1]
+                    repaired += 1
+                    continue
+                index += 1
+            if system:
+                state = read_measure_signature(system[-1], state)
+    return repaired
+
+
+def merge_homr_pages(
+    page_xml_paths: list[Path],
+    output_path: Path,
+) -> tuple[ET.Element, list[list[list[ET.Element]]]]:
+    """Join per-page homr exports into one continuously numbered score.
+
+    homr reads a single image at a time, so every page restarts at measure one
+    and carries no page break. Renumber the measures, mark each page boundary,
+    and give every measure a ``width`` so the player can lay out one rectangle
+    per measure instead of collapsing them into a single highlight.
+    """
+    if not page_xml_paths:
+        raise RuntimeError("homr 沒有產生任何 MusicXML")
+    roots = [ET.fromstring(path.read_bytes()) for path in page_xml_paths]
+    merged = roots[0]
+    merged_part = next((item for item in merged if _local_name(item) == "part"), None)
+    if merged_part is None:
+        raise RuntimeError("homr 的 MusicXML 缺少聲部")
+    # Group every page before detaching anything: the first page's measures
+    # live in the element that is about to become the merged part, so reading
+    # its systems after clearing would silently drop that page.
+    pages: list[list[list[ET.Element]]] = [homr_page_systems(root) for root in roots]
+    coalesce_nonmusical_measures(pages)
+    drop_unprinted_page_meters(pages)
+    repair_split_measures(pages)
+    for measure in list(merged_part):
+        if _local_name(measure) == "measure":
+            merged_part.remove(measure)
+
+    number = 0
+    for page_index, systems in enumerate(pages):
+        for system_index, system in enumerate(systems):
+            weights = [measure_layout_weight(measure) for measure in system]
+            total = sum(weights) or float(len(system) or 1)
+            for offset, measure in enumerate(system):
+                number += 1
+                measure.set("number", str(number))
+                # songParser only lays out a measure of its own when the
+                # measure carries a width, and homr never writes one.
+                measure.set("width", f"{200 * weights[offset] / total * len(system):.2f}")
+                if page_index > 0 and system_index == 0 and offset == 0:
+                    mark_page_break(measure)
+                merged_part.append(measure)
+    if number == 0:
+        raise RuntimeError("homr 沒有辨識出任何小節")
+    ET.ElementTree(merged).write(output_path, encoding="utf-8", xml_declaration=True)
+    ensure_shared_output_mode(output_path)
+    return merged, pages
+
+
+def mark_page_break(measure: ET.Element) -> None:
+    """Ensure a measure starts a new printed page and system."""
+    for child in measure:
+        if _local_name(child) == "print":
+            child.set("new-page", "yes")
+            child.set("new-system", "yes")
+            return
+    element = ET.Element("print")
+    element.set("new-page", "yes")
+    element.set("new-system", "yes")
+    measure.insert(0, element)
+
+
+def build_homr_measure_map(
+    pages: list[list[list[ET.Element]]],
+    staff_box_pages: list[list[dict[str, float]]],
+    page_sizes: list[tuple[int, int]],
+    output_path: Path,
+) -> str:
+    """Turn homr's staff boxes into one clickable rectangle per measure.
+
+    homr reports the box of every detected staff but no barline positions, so
+    each system's width is shared out between its measures. The vertical band
+    is measured, which is what the player needs to highlight the right line.
+    """
+    measures: list[dict[str, Any]] = []
+    page_entries: list[dict[str, Any]] = []
+    sequence_index = 0
+    for page_index, systems in enumerate(pages):
+        width, height = page_sizes[page_index] if page_index < len(page_sizes) else (1, 1)
+        page_entries.append({"pageIndex": page_index, "width": width, "height": height})
+        boxes = staff_box_pages[page_index] if page_index < len(staff_box_pages) else []
+        if len(boxes) != len(systems):
+            # A mismatch means the staff detector and the transcriber disagree
+            # about this page, so any mapping would drift. Give up rather than
+            # highlight the wrong line.
+            raise RuntimeError("homr 的五線譜位置與辨識結果不一致")
+        for system, box in zip(systems, boxes):
+            weights = [measure_layout_weight(measure) for measure in system]
+            total = sum(weights) or float(len(system) or 1)
+            band = max(0.0, box["bottom"] - box["top"])
+            top = max(0.0, box["top"] - band * .8)
+            bottom = min(1.0, box["bottom"] + band * .8)
+            span = max(.001, box["right"] - box["left"])
+            offset = box["left"]
+            for weight in weights:
+                measure_width = span * weight / total
+                measures.append({
+                    "pageIndex": page_index,
+                    "sequenceIndex": sequence_index,
+                    "rect": {
+                        "x": offset,
+                        "y": top,
+                        "width": measure_width,
+                        "height": max(.001, bottom - top),
+                    },
+                })
+                sequence_index += 1
+                offset += measure_width
+    if not measures:
+        raise RuntimeError("homr 沒有可用的小節座標")
+    atomic_json(output_path, {
+        "schemaVersion": 1,
+        "source": "homr-staff-boxes",
+        "pages": page_entries,
+        "measures": measures,
+    })
+    return output_path.name
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    """Read a PNG's pixel size from its IHDR chunk."""
+    with path.open("rb") as handle:
+        header = handle.read(24)
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
+        return (1, 1)
+    return (int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big"))
+
+
+def run_homr(
+    project: Path,
+    page_files: list[Path],
+    stem: str,
+    *,
+    job: ProcessingJob | None = None,
+    timeout_seconds: int = MAX_HOMR_PAGE_SECONDS,
+) -> tuple[str, str | None]:
+    """Transcribe every rendered page with homr and build the measure map."""
+    ensure_homr_ready()
+    if not HOMR.is_file():
+        raise RuntimeError("找不到 homr，請確認辨識引擎已安裝")
+    if not page_files:
+        raise RuntimeError("沒有可辨識的樂譜頁面")
+    work_dir = project / f"{stem}-homr"
+    if work_dir.is_dir():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    page_xml_paths: list[Path] = []
+    staff_box_pages: list[list[dict[str, float]]] = []
+    page_sizes: list[tuple[int, int]] = []
+    log_lines: list[str] = []
+    for index, page_file in enumerate(page_files):
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+        target = work_dir / f"page-{index + 1:03d}.png"
+        shutil.copyfile(page_file, target)
+        music_xml, staff_txt = run_homr_page(target, job, timeout_seconds)
+        page_xml_paths.append(music_xml)
+        staff_box_pages.append(
+            parse_staff_boxes(staff_txt.read_text(encoding="utf-8")) if staff_txt.is_file() else []
+        )
+        page_sizes.append(png_size(target))
+        log_lines.append(f"page {index + 1}: {music_xml.name}")
+
+    output_xml_name = f"{stem}.musicxml"
+    _, pages = merge_homr_pages(page_xml_paths, project / output_xml_name)
+    log_path = project / f"{stem}-homr.log"
+    log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    ensure_shared_output_mode(log_path)
+
+    try:
+        measure_map = build_homr_measure_map(
+            pages, staff_box_pages, page_sizes, project / "measure-map.json"
+        )
+    except (RuntimeError, OSError):
+        # The score still plays without a map; the player falls back to the
+        # layout hints in the merged MusicXML.
+        measure_map = None
+    return output_xml_name, measure_map
+
+
+def run_omr(
+    pdf_path: Path,
+    project: Path,
+    stem: str,
+    *,
+    xml_name: str | None = None,
+    timeout_seconds: int = 12 * 3600,
+    job: ProcessingJob | None = None,
+) -> tuple[str, Path]:
+    output_dir = project / f"{stem}-omr"
+    output_dir.mkdir(exist_ok=True)
+    for stale_export in output_dir.glob("*.mxl"):
+        stale_export.unlink()
+    command = [
+        str(AUDIVERIS), "-batch",
+    ]
+    command.extend(["-transcribe", "-export", "-save", "-swap", "-output", str(output_dir), str(pdf_path)])
+    acquired = False
+    try:
+        while not acquired:
+            if job is not None and job.cancelled.is_set():
+                raise ProcessingCancelled("辨識已取消")
+            acquired = OMR_LOCK.acquire(timeout=.25)
+        if job is None:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
+        else:
+            completed = run_managed_process(command, job, timeout_seconds=timeout_seconds)
+    except subprocess.TimeoutExpired as error:
+        partial_stdout = error.stdout if isinstance(error.stdout, str) else ""
+        partial_stderr = error.stderr if isinstance(error.stderr, str) else ""
+        log_path = project / f"{stem}-omr.log"
+        log_path.write_text(partial_stdout + "\n" + partial_stderr, encoding="utf-8")
+        ensure_shared_output_mode(log_path)
+        raise RuntimeError("樂譜辨識失敗：辨識超過時間上限") from error
+    finally:
+        if acquired:
+            OMR_LOCK.release()
+    log_path = project / f"{stem}-omr.log"
+    log_path.write_text(completed.stdout + "\n" + completed.stderr, encoding="utf-8")
+    ensure_shared_output_mode(log_path)
+    candidates = ordered_mxl_exports(output_dir)
+    if completed.returncode != 0 or not candidates:
+        output = completed.stdout + "\n" + completed.stderr
+        if "NegativeArraySizeException" in output:
+            detail = "辨識器無法判讀這一頁的五線系統；請使用重新辨識或匯入 MusicXML"
+        elif "Timeout" in output:
+            detail = "辨識超過時間上限"
+        elif "too low interline" in output:
+            detail = "五線間距太小，解析度不足"
+        else:
+            detail = "沒有 MusicXML 輸出"
+        raise RuntimeError(f"樂譜辨識失敗：{detail}")
+    output_xml_name = xml_name or f"{stem}.musicxml"
+    merge_musicxml_exports(candidates, project / output_xml_name)
+    omr_candidates = sorted(output_dir.glob("*.omr"), key=lambda path: path.stat().st_mtime, reverse=True)
+    if not omr_candidates:
+        raise RuntimeError("樂譜辨識完成但缺少 OMR 座標檔")
+    return output_xml_name, omr_candidates[0]
+
+
+def build_background(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    total_pdf = project / manifest["totalPdf"]
+    # A normal-size ensemble score can be read directly. Do not automatically
+    # launch the former 2x fallback: on dense 30+ staff scans a single page can
+    # spend ten minutes in STEMS and a whole book can occupy the PC for hours.
+    page_count = pdf_page_count(total_pdf)
+    if page_count > MAX_AUTO_BACKGROUND_PAGES:
+        raise RuntimeError(f"總譜共有 {page_count} 頁，不適合在背景自動辨識")
+    total_music_xml, _ = run_omr(
+        total_pdf,
+        project,
+        "total-score",
+        xml_name="total-score.musicxml",
+        timeout_seconds=MAX_BACKGROUND_OMR_SECONDS,
+    )
+    detected_parts = extract_score_parts(project / total_music_xml)
+    clarinet_part_id = likely_clarinet_three(detected_parts)
+    names = "、".join(str(part["name"]) for part in detected_parts[:5])
+    if len(detected_parts) > 5:
+        names += f"等 {len(detected_parts)} 個聲部"
+    status = f"總譜已辨識：{names or '已建立背景聲部'}"
+    if not clarinet_part_id:
+        status += "；請選擇哪一軌是 Clarinet 3"
+    return {
+        "totalMusicXml": total_music_xml,
+        "hasBackgroundDraft": bool(detected_parts),
+        "detectedParts": detected_parts,
+        "clarinetPartId": clarinet_part_id,
+        "backgroundStatus": status,
+        "backgroundNeedsSource": False,
+    }
+
+
+def process_background(project: Path) -> None:
+    manifest = load_manifest(project)
+    final_status = "confirmed" if manifest.get("status") == "confirmed" else "review"
+    final_status_text = COMPLETED_STATUS_TEXT
+    try:
+        save_manifest(
+            project,
+            backgroundProcessing=True,
+            backgroundStatus="正在建立總譜其他分部；最多約六分鐘，Clarinet 3 可先播放…",
+        )
+        updates = build_background(project, manifest)
+        save_manifest(
+            project,
+            **updates,
+            backgroundProcessing=False,
+            status=final_status,
+            statusText=final_status_text,
+            error=None,
+        )
+    except Exception as error:
+        save_manifest(
+            project,
+            hasBackgroundDraft=False,
+            backgroundProcessing=False,
+            backgroundNeedsSource=True,
+            backgroundStatus=(
+                "這份總譜頁數很多或聲部太密集，PDF 無法可靠地自動辨識。"
+                "請在 PC 匯入同版本 MusicXML（.musicxml、.xml 或 .mxl）來加入其他分部聲音。"
+            ),
+            status=final_status,
+            statusText=final_status_text,
+        )
+
+
+def process_song(project: Path, job: ProcessingJob | None = None) -> None:
+    try:
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+        ensure_homr_ready()
+        manifest = save_manifest(project, status="rendering", statusText="正在準備原始譜面…", error=None)
+        part_pdf = _nullable_str(manifest.get("partPdf")) or _nullable_str(manifest.get("pdf"))
+        if not part_pdf:
+            part_pdf = normalize_manifest(project, manifest)["partPdf"]
+        if not part_pdf:
+            raise RuntimeError("找不到 Clarinet 3 分部譜 PDF")
+        part_pages = render_pdf(project / part_pdf, project / "pages")
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+        save_manifest(project, pageUrls=part_pages, status="recognizing", statusText="正在辨識 Clarinet 3 音符…")
+        page_files = ordered_page_files(project / "pages")
+        music_xml, measure_map = run_homr(project, page_files, "clarinet3", job=job)
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+
+        updates: dict[str, Any] = {
+            "musicXml": music_xml,
+            "measureMap": measure_map,
+            "status": "review",
+            "statusText": COMPLETED_STATUS_TEXT,
+            "error": None,
+        }
+        save_manifest(project, **updates)
+    except ProcessingCancelled:
+        if project.is_dir() and (project / "manifest.json").is_file():
+            save_manifest(project, status="cancelled", statusText="辨識已取消，可重新辨識或刪除", error=None)
+    except Exception as error:
+        if project.is_dir() and (project / "manifest.json").is_file():
+            save_manifest(project, status="error", statusText="處理失敗", error=str(error))
+
+
+def start_song_processing(project: Path) -> ProcessingJob:
+    song_id = project.name
+
+    def worker() -> None:
+        acquired = False
+        try:
+            while not job.cancelled.is_set():
+                acquired = RECOGNITION_SLOT.acquire(timeout=.1)
+                if acquired:
+                    break
+            if job.cancelled.is_set():
+                if (project / "manifest.json").is_file():
+                    save_manifest(project, status="cancelled", statusText="辨識已取消，可重新辨識或刪除", error=None)
+                return
+            process_song(project, job)
+        finally:
+            if acquired:
+                RECOGNITION_SLOT.release()
+            with PROCESSING_JOBS_LOCK:
+                if PROCESSING_JOBS.get(song_id) is job:
+                    PROCESSING_JOBS.pop(song_id, None)
+
+    with PROCESSING_JOBS_LOCK:
+        if song_id in PROCESSING_JOBS:
+            raise RuntimeError("曲目仍在處理中")
+        job = ProcessingJob(song_id)
+        PROCESSING_JOBS[song_id] = job
+        job.thread = threading.Thread(target=worker, name=f"score-{song_id}", daemon=True)
+        try:
+            job.thread.start()
+        except BaseException:
+            PROCESSING_JOBS.pop(song_id, None)
+            raise
+    return job
+
+
+def cancel_song_processing(project: Path, *, wait_seconds: float = 10) -> bool:
+    with PROCESSING_JOBS_LOCK:
+        job = PROCESSING_JOBS.get(project.name)
+    if job is None:
+        return True
+    job.cancel()
+    if job.thread is not None and job.thread is not threading.current_thread():
+        job.thread.join(wait_seconds)
+    return job.thread is None or not job.thread.is_alive()
+
+
+def delete_song(project: Path) -> None:
+    library_root = LIBRARY.resolve()
+    resolved = project.resolve()
+    if resolved.parent != library_root or not resolved.name:
+        raise ValueError("找不到要刪除的曲目")
+    if not cancel_song_processing(resolved, wait_seconds=10):
+        raise RuntimeError("辨識程序正在停止，請稍後再刪除")
+
+    with YOUTUBE_LOCK:
+        library = load_youtube_library()
+        changed = False
+        for video in library["videos"].values():
+            if video.get("songId") == resolved.name:
+                video["songId"] = None
+                video["segments"] = []
+                video["updatedAt"] = now_iso()
+                changed = True
+        if changed:
+            save_youtube_library(library)
+        shutil.rmtree(resolved)
+
+
+def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
+    total_pages = len(manifest.get("pageUrls") or [])
+    if total_pages < 1:
+        return "正在辨識 Clarinet 3 音符…"
+    # homr transcribes one rendered page at a time and writes each result
+    # beside its image, so finished exports are the progress counter.
+    finished = len(list((project / "clarinet3-homr").glob("page-*.musicxml")))
+    current_page = min(total_pages, finished + 1)
+    return f"正在辨識 Clarinet 3 音符…{current_page}/{total_pages} 頁"
+
+
+@synchronized(MANIFEST_LOCK)
+def refresh_derived_assets(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    # The caller's snapshot may predate a background job or another device.
+    raw = load_manifest(project)
+    manifest = dict(raw) if isinstance(raw, dict) else {}
+    updates: dict[str, Any] = {}
+    if manifest.get("musicXml") and not manifest.get("measureMap"):
+        omr_candidates = sorted(
+            (project / "clarinet3-omr").glob("*.omr"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        if omr_candidates:
+            try:
+                updates["measureMap"] = extract_measure_map(omr_candidates[0], project / "measure-map.json")
+            except Exception:
+                pass
+    if manifest.get("totalMusicXml") and not manifest.get("detectedParts"):
+        try:
+            detected_parts = extract_score_parts(project / manifest["totalMusicXml"])
+            updates["detectedParts"] = detected_parts
+            updates["clarinetPartId"] = likely_clarinet_three(detected_parts)
+        except Exception:
+            pass
+    if (
+        manifest.get("totalPdf")
+        and not manifest.get("totalMusicXml")
+        and manifest.get("backgroundStatus")
+        and not manifest.get("backgroundNeedsSource")
+    ):
+        updates["backgroundNeedsSource"] = True
+        updates["backgroundStatus"] = (
+            "這份總譜頁數很多或聲部太密集，PDF 無法可靠地自動辨識。"
+            "請在 PC 匯入同版本 MusicXML（.musicxml、.xml 或 .mxl）來加入其他分部聲音。"
+        )
+    if updates:
+        manifest.update(updates)
+        manifest["updatedAt"] = now_iso()
+        atomic_json(project / "manifest.json", manifest)
+    return normalize_manifest(project, manifest)
+
+
+def list_songs() -> list[dict[str, Any]]:
+    LIBRARY.mkdir(parents=True, exist_ok=True)
+    songs: list[dict[str, Any]] = []
+    for manifest_path in LIBRARY.glob("*/manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            songs.append(refresh_derived_assets(manifest_path.parent, manifest))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return sorted(songs, key=lambda item: item.get("createdAt", ""), reverse=True)
+
+
+def recover_interrupted_jobs() -> None:
+    for manifest_path in LIBRARY.glob("*/manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest.get("status") in {"queued", "rendering", "recognizing"}:
+                manifest["status"] = "error"
+                manifest["statusText"] = "上次處理被中斷，請重新加入這份譜"
+                manifest["error"] = "PC 在辨識完成前關閉"
+                atomic_json(manifest_path, manifest)
+        except (OSError, json.JSONDecodeError):
+            continue
+
+
+def ensure_shared_library_permissions() -> None:
+    """Keep projects editable after switching between the two PC accounts."""
+    for path in [LIBRARY, *LIBRARY.rglob("*")]:
+        try:
+            if path.is_dir():
+                os.chmod(path, 0o775)
+            elif path.is_file():
+                os.chmod(path, path.stat().st_mode | 0o660)
+        except OSError:
+            continue
+    if YOUTUBE_LIBRARY_FILE.is_file():
+        try:
+            os.chmod(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE.stat().st_mode | 0o660)
+        except OSError:
+            pass
+    if ACCESS_TOKEN_FILE.is_file():
+        try:
+            os.chmod(ACCESS_TOKEN_FILE, 0o660)
+        except OSError:
+            pass
+
+
+class PracticeHandler(SimpleHTTPRequestHandler):
+    server_version = "ClarinetPracticeRoom/1.0"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, directory=str(SITE), **kwargs)
+
+    def log_message(self, format_string: str, *args: Any) -> None:
+        print(f"{self.client_address[0]} - {format_string % args}", flush=True)
+
+    def end_headers(self) -> None:
+        # The practice-room server is long-lived, while app.js/app.css are
+        # replaced during local upgrades.  Never let another laptop keep an
+        # old interface that no longer matches the running API.
+        self.send_header("Cache-Control", "no-store")
+        # YouTube embeds now require an HTTP Referer.  Preserve only the local
+        # site's origin when crossing to YouTube, without exposing URL paths.
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
+
+    def json_response(
+        self,
+        value: Any,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for name, header_value in (headers or {}).items():
+            self.send_header(name, header_value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self) -> dict[str, Any]:
+        content_length = int(self.headers.get("Content-Length", "0"))
+        if content_length <= 0 or content_length > MAX_JSON_UPLOAD:
+            raise ValueError("設定內容過大或為空")
+        try:
+            value = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError("設定格式損壞") from error
+        if not isinstance(value, dict):
+            raise ValueError("設定格式不正確")
+        return value
+
+    def has_library_access(self) -> bool:
+        return client_has_library_access(
+            self.client_address[0], self.headers.get("Cookie"),
+            tailscale_verified=bool(getattr(self, "_tailscale_hosts", frozenset())),
+        )
+
+    def require_private_request_target(self) -> bool:
+        # Recheck on every request, including a reused HTTP connection. Never
+        # use forwarded/identity headers or retain trust after daemon failure.
+        self._tailscale_hosts = verified_tailscale_hosts(
+            self.client_address[0], self.connection.getsockname()[0],
+        )
+        if request_origin_is_safe(self.headers.get("Origin"), self.headers.get("Host"), self._tailscale_hosts):
+            return True
+        self.json_response(
+            {"error": (
+                "已連到練習室，但 PC 無法驗證這個網址或連線。"
+                "Tailscale 使用者請確認 PC 的系統服務已登入；"
+                "請確認這台 PC 的 Tailscale Windows 服務正常執行。"
+                "同 Wi-Fi 請使用 PC 顯示的區網 IP 網址。"
+            ), "errorCode": "connection_not_verified"},
+            HTTPStatus.FORBIDDEN,
+        )
+        return False
+
+    def require_library_access(self) -> bool:
+        if self.has_library_access():
+            return True
+        self.json_response(
+            {"error": "請先使用 PC 顯示的配對碼連接曲庫", "pairingRequired": True},
+            HTTPStatus.UNAUTHORIZED,
+        )
+        return False
+
+    def require_write_access(self) -> bool:
+        if self.has_library_access():
+            return True
+        self.json_response(
+            {"error": "請先在私人 Wi-Fi 配對，或透過已驗證的 Tailscale 連線開啟曲庫"},
+            HTTPStatus.FORBIDDEN,
+        )
+        return False
+
+    def require_this_host(self) -> bool:
+        if is_this_host_client(self.client_address[0]):
+            return True
+        self.json_response({"error": "這個操作只能在執行播放器的 PC 上使用"}, HTTPStatus.FORBIDDEN)
+        return False
+
+    def do_GET(self) -> None:
+        if not self.require_private_request_target():
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if parsed.path == "/api/health":
+            self.json_response(health_payload(
+                self.client_address[0], self.headers.get("Cookie"),
+                tailscale_verified=bool(self._tailscale_hosts),
+            ))
+            return
+        if parsed.path == "/api/songs":
+            if not self.require_library_access():
+                return
+            is_host = is_this_host_client(self.client_address[0])
+            self.json_response({
+                "songs": list_songs(),
+                "canWrite": self.has_library_access(),
+                "canControlHost": is_host,
+                "pairingCode": PAIRING_CODE if is_host else None,
+                "port": PORT,
+                "ipadUrl": ipad_access_url(PORT),
+                "youtubeLibrary": load_youtube_library(),
+            })
+            return
+        if parsed.path.startswith("/library/"):
+            if not self.require_library_access():
+                return
+            relative = Path(urllib.parse.unquote(parsed.path.removeprefix("/library/")))
+            if relative.is_absolute() or ".." in relative.parts:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            target = (LIBRARY / relative).resolve()
+            if not target.is_relative_to(LIBRARY.resolve()) or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            data = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        super().do_GET()
+
+    def do_HEAD(self) -> None:
+        if not self.require_private_request_target():
+            return
+        if urllib.parse.urlparse(self.path).path == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_HEAD()
+
+    def do_POST(self) -> None:
+        if not self.require_private_request_target():
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/pair":
+            if not is_private_network_client(self.client_address[0]):
+                self.json_response({"error": "只能從同一個私人 Wi-Fi 配對"}, HTTPStatus.FORBIDDEN)
+                return
+            try:
+                body = self.read_json()
+                if not pairing_code_is_valid(self.client_address[0], body.get("code")):
+                    self.json_response({"error": "配對碼不正確或嘗試次數過多"}, HTTPStatus.UNAUTHORIZED)
+                    return
+                self.json_response(
+                    {"ok": True},
+                    headers={"Set-Cookie": access_cookie_header()},
+                )
+            except ValueError as error:
+                self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            return
+        if parsed.path == "/api/import":
+            if not self.require_write_access():
+                return
+            self.handle_import()
+            return
+        if parsed.path == "/api/shutdown":
+            if not self.require_write_access():
+                return
+            self.json_response({"ok": True})
+            def stop_server() -> None:
+                with PROCESSING_JOBS_LOCK:
+                    jobs = list(PROCESSING_JOBS.values())
+                for job in jobs:
+                    job.cancel()
+                for job in jobs:
+                    if job.thread is not None:
+                        job.thread.join(10)
+                self.server.shutdown()
+
+            threading.Thread(target=stop_server, daemon=True).start()
+            return
+        if parsed.path.startswith("/api/youtube/"):
+            if not self.require_write_access():
+                return
+            self.handle_youtube_action(parsed.path.removeprefix("/api/youtube/"))
+            return
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) == 4 and parts[:2] == ["api", "songs"]:
+            song_id, action = parts[2], parts[3]
+            project = LIBRARY / song_id
+            if not project.is_dir():
+                self.json_response({"error": "找不到曲目"}, HTTPStatus.NOT_FOUND)
+                return
+            if not self.require_write_access():
+                return
+            if action == "practice":
+                try:
+                    body = self.read_json()
+                    practice_status = str(body.get("practiceStatus") or "").strip()
+                    self.json_response(normalize_manifest(project, update_practice_status(project, practice_status)))
+                except Exception as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+                return
+            if action == "cancel":
+                manifest = normalize_manifest(project, load_manifest(project))
+                if manifest.get("status") not in {"queued", "rendering", "recognizing"}:
+                    self.json_response({"error": "這份樂譜目前沒有在辨識"}, HTTPStatus.CONFLICT)
+                    return
+                if not cancel_song_processing(project, wait_seconds=10):
+                    self.json_response({"error": "辨識程序正在停止，請稍後再試"}, HTTPStatus.CONFLICT)
+                    return
+                self.json_response(normalize_manifest(project, load_manifest(project)))
+                return
+            if action == "delete":
+                try:
+                    delete_song(project)
+                    self.json_response({"ok": True})
+                except Exception as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
+                return
+            if action == "retry-background":
+                self.json_response({"error": "新版本已停止建立新的總譜背景"}, HTTPStatus.GONE)
+                return
+            if action == "retry-song":
+                manifest = normalize_manifest(project, load_manifest(project))
+                if manifest.get("status") in {"queued", "rendering", "recognizing"}:
+                    self.json_response({"error": "曲目仍在處理中"}, HTTPStatus.CONFLICT)
+                    return
+                queued = save_manifest(
+                    project,
+                    status="queued",
+                    statusText="準備重新辨識 Clarinet 3…",
+                    error=None,
+                )
+                start_song_processing(project)
+                self.json_response(normalize_manifest(project, queued), HTTPStatus.ACCEPTED)
+                return
+            if action == "import-background":
+                self.handle_background_import(project)
+                return
+            if action == "select-clarinet":
+                try:
+                    body = self.read_json()
+                    part_id = str(body.get("partId") or "").strip()
+                    self.json_response(normalize_manifest(project, select_background_clarinet(project, part_id)))
+                except Exception as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+                return
+        self.json_response({"error": "未知操作"}, HTTPStatus.NOT_FOUND)
+
+    def handle_youtube_action(self, action: str) -> None:
+        try:
+            body = self.read_json()
+            playlist_snapshot = None
+            resolved_videos = {}
+            if action == "sync-playlist":
+                # Slow network title lookups must not hold the mutation lock.
+                snapshot = load_youtube_library()
+                playlist_snapshot = snapshot.get("playlist")
+                sync_youtube_playlist(snapshot, body.get("videoIds"), body.get("titles"))
+                resolve_youtube_titles(snapshot)
+                resolved_videos = snapshot["videos"]
+            elif action == "source":
+                url = str(body.get("url") or "")
+                parsed_source = parse_youtube_url(url)
+                snapshot = load_youtube_library()
+                source_video_id = parsed_source.get("videoId")
+                if source_video_id:
+                    ensure_youtube_video(snapshot, source_video_id)
+                    if parsed_source["kind"] == "video" and source_video_id not in snapshot["standaloneVideoIds"]:
+                        snapshot["standaloneVideoIds"].append(source_video_id)
+                resolve_youtube_titles(snapshot)
+                resolved_videos = snapshot["videos"]
+            self._apply_youtube_action(action, body, playlist_snapshot, resolved_videos)
+        except Exception as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+
+    @staticmethod
+    def _merge_resolved_titles(library: dict[str, Any], resolved_videos: dict[str, Any]) -> bool:
+        changed = False
+        for video_id, resolved in resolved_videos.items():
+            current = library["videos"].get(video_id)
+            if current is None or current.get("title"):
+                continue
+            title = resolved.get("title", "")
+            unavailable = bool(resolved.get("titleUnavailable", False))
+            if title or unavailable:
+                current["title"] = title
+                current["titleUnavailable"] = unavailable
+                current["updatedAt"] = now_iso()
+                changed = True
+        return changed
+
+    @synchronized(YOUTUBE_LOCK)
+    def _apply_youtube_action(self, action, body, playlist_snapshot, resolved_videos) -> None:
+        library = load_youtube_library()
+        if action == "source":
+            library = configure_youtube_url(str(body.get("url") or ""))
+            if self._merge_resolved_titles(library, resolved_videos):
+                library = save_youtube_library(library)
+            self.json_response({"youtubeLibrary": library})
+            return
+        if action == "sync-playlist":
+            sync_youtube_playlist(library, body.get("videoIds"), body.get("titles"))
+            if library.get("playlist") != playlist_snapshot:
+                raise ValueError("播放清單已變更，請重新載入後再同步")
+            self._merge_resolved_titles(library, resolved_videos)
+            self.json_response({"youtubeLibrary": save_youtube_library(library)})
+            return
+        if action == "bind":
+            video_id = valid_video_id(body.get("videoId"))
+            song_id = str(body.get("songId") or "").strip()
+            if not video_id:
+                raise ValueError("YouTube 影片代碼格式不正確")
+            if not (LIBRARY / song_id / "manifest.json").is_file():
+                raise ValueError("找不到要配對的樂譜")
+            replaced = bind_youtube_video(
+                library,
+                video_id,
+                song_id,
+                str(body.get("title") or ""),
+                replace_existing=body.get("replaceExisting") is True,
+            )
+            self.json_response({
+                "youtubeLibrary": save_youtube_library(library),
+                "replacedExisting": replaced,
+            })
+            return
+        if action == "unbind":
+            video_id = valid_video_id(body.get("videoId"))
+            if not video_id:
+                raise ValueError("YouTube 影片代碼格式不正確")
+            raw_song_id = body.get("songId")
+            if raw_song_id is not None and not isinstance(raw_song_id, str):
+                raise ValueError("樂譜代碼格式不正確")
+            song_id = raw_song_id.strip() if isinstance(raw_song_id, str) else ""
+            try:
+                unbind_youtube_video(library, video_id, song_id or None)
+            except KeyError:
+                self.json_response({"error": "找不到這支 YouTube 影片"}, HTTPStatus.NOT_FOUND)
+                return
+            self.json_response({"youtubeLibrary": save_youtube_library(library)})
+            return
+        if action == "save-segment":
+            video_id = valid_video_id(body.get("videoId"))
+            raw_segment = body.get("segment")
+            if not video_id or not isinstance(raw_segment, dict):
+                raise ValueError("片段設定格式不正確")
+            video = ensure_youtube_video(library, video_id)
+            if not video.get("songId"):
+                raise ValueError("請先把影片配對到 Clarinet 3 樂譜")
+            try:
+                start = float(raw_segment.get("startSeconds"))
+                end = float(raw_segment.get("endSeconds"))
+            except (TypeError, ValueError) as error:
+                raise ValueError("請設定有效的影片開始與結束時間") from error
+            if start < 0 or end <= start or end - start < .25 or end > 24 * 60 * 60:
+                raise ValueError("影片結束時間必須晚於開始時間")
+            score_start = str(raw_segment.get("scoreStartOccurrenceId") or "").strip()
+            score_end = str(raw_segment.get("scoreEndOccurrenceId") or "").strip()
+            if not score_start or not score_end:
+                raise ValueError("請確認對應的樂譜開始與結束小節")
+            segment_id = str(raw_segment.get("id") or uuid.uuid4().hex).strip()[:80]
+            name = " ".join(str(raw_segment.get("name") or "練習片段").split())[:80] or "練習片段"
+            segment = {
+                "id": segment_id,
+                "name": name,
+                "startSeconds": round(start, 3),
+                "endSeconds": round(end, 3),
+                "scoreStartOccurrenceId": score_start[:100],
+                "scoreEndOccurrenceId": score_end[:100],
+                "confirmed": True,
+                "updatedAt": now_iso(),
+            }
+            segments = [item for item in video.get("segments", []) if item.get("id") != segment_id]
+            segments.append(segment)
+            video["segments"] = segments
+            video["updatedAt"] = now_iso()
+            self.json_response({"youtubeLibrary": save_youtube_library(library), "segment": segment})
+            return
+        if action == "delete-segment":
+            video_id = valid_video_id(body.get("videoId"))
+            segment_id = str(body.get("segmentId") or "").strip()
+            if not video_id or not segment_id:
+                raise ValueError("找不到要刪除的片段")
+            video = ensure_youtube_video(library, video_id)
+            video["segments"] = [item for item in video.get("segments", []) if item.get("id") != segment_id]
+            video["updatedAt"] = now_iso()
+            self.json_response({"youtubeLibrary": save_youtube_library(library)})
+            return
+        self.json_response({"error": "未知的 YouTube 設定操作"}, HTTPStatus.NOT_FOUND)
+
+    def handle_background_import(self, project: Path) -> None:
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+            if content_length <= 0 or content_length > MAX_MUSICXML_UPLOAD + 1_000_000:
+                raise ValueError("MusicXML 上傳內容過大或為空")
+            form = cgi.FieldStorage(
+                fp=self.rfile,
+                headers=self.headers,
+                environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
+            )
+            field = form["background"] if "background" in form else None
+            if field is None or not getattr(field, "file", None):
+                raise ValueError("請選擇總譜 MusicXML")
+            raw = field.file.read(MAX_MUSICXML_UPLOAD + 1)
+            filename = str(getattr(field, "filename", "total-score.musicxml"))
+            payload = uploaded_musicxml(raw, filename)
+            manifest = save_manifest(project, **store_background_musicxml(project, payload))
+            self.json_response(normalize_manifest(project, manifest))
+        except Exception as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+
+    def handle_import(self) -> None:
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+            if content_length <= 0 or content_length > MAX_UPLOAD + 3_000_000:
+                raise ValueError("上傳內容過大或為空")
+            form = cgi.FieldStorage(
+                fp=self.rfile,
+                headers=self.headers,
+                environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
+            )
+            part_field = form["part"] if "part" in form else None
+            if part_field is None or not getattr(part_field, "file", None):
+                raise ValueError("請選擇 Clarinet 3 分部譜 PDF")
+            part_bytes = part_field.file.read(MAX_UPLOAD + 1)
+            ensure_pdf(part_bytes)
+            page_start_value = form.getfirst("pageStart", "")
+            page_end_value = form.getfirst("pageEnd", "")
+
+            fallback = Path(getattr(part_field, "filename", "新樂譜")).stem
+            title_field = form.getfirst("title", "")
+            title = safe_title(title_field, fallback)
+            youtube_url = str(form.getfirst("youtubeUrl", "") or "").strip()
+            if youtube_url:
+                parse_youtube_url(youtube_url)
+
+            with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
+                staged_part = Path(staging_directory) / "clarinet3-original.pdf"
+                source_page_count = store_selected_part_pdf(
+                    part_bytes,
+                    staged_part,
+                    page_start_value,
+                    page_end_value,
+                )
+                page_start, page_end = parse_page_range(page_start_value, page_end_value, source_page_count)
+                song_id = safe_song_id(staged_part.read_bytes())
+                project = LIBRARY / song_id
+
+                if (project / "manifest.json").is_file():
+                    existing = load_manifest(project)
+                    updates: dict[str, Any] = {}
+                    if title_field.strip():
+                        updates["title"] = title
+                    needs_part_processing = existing.get("status") in {"error", "cancelled"} or not existing.get("musicXml")
+                    if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
+                        updates.update(status="queued", statusText="重新開始本機處理…", error=None)
+                        existing = save_manifest(project, **updates)
+                        youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
+                        start_song_processing(project)
+                        self.json_response({"song": normalize_manifest(project, existing), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)
+                        return
+                    if updates:
+                        existing = save_manifest(project, **updates)
+                    youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
+                    self.json_response({"song": normalize_manifest(project, existing), "existing": True, "youtubeLibrary": youtube_library})
+                    return
+
+                # A previously rejected upload may have left an otherwise empty
+                # hash directory. Reusing it lets the next valid selection recover
+                # without requiring anyone to clean up files by hand.
+                project.mkdir(parents=True, mode=0o775, exist_ok=True)
+                part_path = project / "clarinet3-original.pdf"
+                staged_part.replace(part_path)
+                os.chmod(part_path, 0o664)
+
+                manifest = {
+                    "schemaVersion": 1,
+                    "id": song_id,
+                    "title": title,
+                    "instrument": "B-flat Clarinet 3",
+                    "createdAt": now_iso(),
+                    "updatedAt": now_iso(),
+                    "status": "queued",
+                    "statusText": "等待本機處理…",
+                    "practiceStatus": DEFAULT_PRACTICE_STATUS,
+                    "partPdf": part_path.name,
+                    "sourcePageStart": page_start,
+                    "sourcePageEnd": page_end,
+                    "sourcePageCount": source_page_count,
+                    "totalPdf": None,
+                    "pageUrls": [],
+                    "musicXml": None,
+                    "hasBackgroundDraft": False,
+                    "bpm": 76,
+                    "error": None,
+                }
+                atomic_json(project / "manifest.json", manifest)
+                youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
+                start_song_processing(project)
+                self.json_response({"song": normalize_manifest(project, manifest), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)
+        except Exception as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+
+
+def main() -> None:
+    os.umask(0o002)
+    LIBRARY.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(LIBRARY, 0o775)
+    except PermissionError:
+        # A shared library may belong to another account; existing group/ACL
+        # write access is sufficient, without taking ownership of its scores.
+        if not os.access(LIBRARY, os.W_OK | os.X_OK):
+            raise
+    ensure_shared_library_permissions()
+    recover_interrupted_jobs()
+    server = ThreadingHTTPServer((HOST, PORT), PracticeHandler)
+    print(f"單簧管練習室：http://127.0.0.1:{PORT}/", flush=True)
+    ipad_url = ipad_access_url(PORT)
+    if ipad_url:
+        print(f"iPad：{ipad_url}", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.4)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

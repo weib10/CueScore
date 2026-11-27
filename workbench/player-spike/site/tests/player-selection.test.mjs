@@ -1,0 +1,1083 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+import { createHookRuntime, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+
+const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
+const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
+
+async function compilePracticeStatusModule(context) {
+  const source = await readFile(practiceStatusSourceUrl, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "practiceStatus.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: practiceStatusSourceUrl.href,
+  });
+  await mod.link(() => { throw new Error("Unexpected import in practiceStatus.ts"); });
+  await mod.evaluate();
+  return mod;
+}
+
+function syntheticModule(context, exports) {
+  return new vm.SyntheticModule(Object.keys(exports), function initialize() {
+    for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+  }, { context });
+}
+
+async function renderPracticePlayer(props, { deferPrepare = false, deferMetronome = false } = {}) {
+  const source = await readFile(playerSourceUrl, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "PracticePlayer.tsx",
+  }).outputText;
+  const storedValues = new Map();
+  const listeners = new Map();
+  let nextTimeoutId = 1;
+  const pendingTimeouts = new Map();
+  const fakeSetTimeout = (fn, delay = 0) => {
+    if (delay >= 1000) {
+      const id = nextTimeoutId;
+      nextTimeoutId += 1;
+      pendingTimeouts.set(id, { delay, fn });
+      return id;
+    }
+    return setTimeout(fn, delay);
+  };
+  const fakeClearTimeout = (id) => {
+    if (pendingTimeouts.has(id)) {
+      pendingTimeouts.delete(id);
+      return;
+    }
+    clearTimeout(id);
+  };
+  const fakeWindow = {
+    location: { origin: "http://192.168.0.10:3000" },
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    removeEventListener: (type) => listeners.delete(type),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => undefined,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => undefined,
+  };
+  const context = vm.createContext({
+    cancelAnimationFrame: () => undefined,
+    console,
+    document: { addEventListener() {}, removeEventListener() {} },
+    window: undefined,
+    localStorage: {
+      getItem: (key) => storedValues.get(key) ?? null,
+      setItem: (key, value) => storedValues.set(key, value),
+    },
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => 1,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+  });
+  context.window = fakeWindow;
+  fakeWindow.localStorage = context.localStorage;
+  const audioEngines = [];
+  const metronomeEngines = [];
+  let releasePrepare = () => {};
+  let releaseMetronome = () => {};
+  class FakePracticeAudioEngine {
+    constructor() {
+      this.stopCalls = 0;
+      this.playCalls = 0;
+      this.prepareCalls = 0;
+      this.prepared = false;
+      audioEngines.push(this);
+    }
+
+    isPrepared() { return this.prepared; }
+
+    async preload() {
+      this.preloadCalls = (this.preloadCalls ?? 0) + 1;
+      await this.download();
+    }
+
+    async prepare() {
+      this.prepareCalls += 1;
+      await this.download();
+    }
+
+    async download() {
+      if (deferPrepare && !this.prepared) {
+        await new Promise((resolve) => { releasePrepare = resolve; });
+      }
+      this.prepared = true;
+    }
+
+    setVolumes() {}
+    async play() { this.playCalls += 1; }
+    currentBeat() { return 0; }
+    stop() { this.stopCalls += 1; }
+  }
+  const { hooks, render } = createHookRuntime();
+  const youtubePlayerType = function FakeYouTubePlayer() {};
+  const pdfScoreType = function FakePdfScore() {};
+  const recognizedScoreType = function FakeRecognizedScore() {};
+  const metronomeType = function FakeIndependentMetronome() {};
+  class FakeIndependentMetronomeAudio {
+    constructor() {
+      this.starts = [];
+      this.stops = 0;
+      metronomeEngines.push(this);
+    }
+    async prepare() {
+      if (deferMetronome) await new Promise((resolve) => { releaseMetronome = resolve; });
+    }
+    start(settings) { this.starts.push(settings); }
+    configure() {}
+    stop() { this.stops++; }
+    dispose() { this.stop(); }
+  }
+  const metronomeSource = await readFile(new URL("../app/metronome.ts", import.meta.url), "utf8");
+  const metronomeModule = new vm.SourceTextModule(ts.transpileModule(metronomeSource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { context });
+  await metronomeModule.link(() => { throw new Error("Unexpected metronome import"); });
+  await metronomeModule.evaluate();
+  const practiceStatusModule = await compilePracticeStatusModule(context);
+  const modules = new Map([
+    ["react", syntheticModule(context, { ...hooks, useId: () => "test-id" })],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["./audioEngine", syntheticModule(context, { PracticeAudioEngine: FakePracticeAudioEngine })],
+    ["./IndependentMetronome", syntheticModule(context, { IndependentMetronome: metronomeType })],
+    ["./metronome", syntheticModule(context, {
+      IndependentMetronomeAudio: FakeIndependentMetronomeAudio,
+      scoreMetronomePattern: metronomeModule.namespace.scoreMetronomePattern,
+    })],
+    ["./PdfScore", syntheticModule(context, { PdfScore: pdfScoreType })],
+    ["./RecognizedScore", syntheticModule(context, { RecognizedScore: recognizedScoreType })],
+    ["./practiceStatus", practiceStatusModule],
+    ["./TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],
+    ["./scoreSync", syntheticModule(context, {
+      beatToVideoTime: () => 0,
+      occurrenceBounds: () => ({ startBeat: 0, endBeat: 4 }),
+      scoreSecondsAtBeat: () => 0,
+      videoTimeToBeat: () => 0,
+    })],
+    ["./testSong", syntheticModule(context, {
+      backgroundEvents: [],
+      clarinetEvents: [],
+      measureRects: [],
+      metronomeEvents: [],
+      testSong: {},
+      timeline: [],
+    })],
+    ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: youtubePlayerType })],
+    ["./youtubeTypes", syntheticModule(context, {
+      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
+      orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
+    })],
+  ]);
+  const playerModule = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: playerSourceUrl.href,
+  });
+  await playerModule.link((specifier) => {
+    const dependency = modules.get(specifier);
+    if (!dependency) throw new Error(`Unexpected import: ${specifier}`);
+    return dependency;
+  });
+  await playerModule.evaluate();
+  let currentProps = props;
+  const rerender = (nextProps = currentProps) => {
+    currentProps = nextProps;
+    return render(playerModule.namespace.PracticePlayer, currentProps);
+  };
+  return {
+    audioEngines,
+    metronomeEngines,
+    metronomeType,
+    releaseMetronome: () => releaseMetronome(),
+    tree: rerender(),
+    rerender,
+    releasePrepare: () => releasePrepare(),
+    pendingTimeouts,
+    flushTimeouts: () => {
+      const entries = Array.from(pendingTimeouts.entries());
+      pendingTimeouts.clear();
+      for (const [, entry] of entries) entry.fn();
+    },
+    youtubePlayerType,
+    pdfScoreType,
+    recognizedScoreType,
+  };
+}
+
+test("score tempo can be fine-tuned in one BPM steps", async () => {
+  const rendered = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+  });
+
+  const bpmSlider = findElement(rendered.tree, (node) => (
+    node.type === "input" && node.props["aria-label"] === "樂譜 BPM"
+  ));
+  assert.ok(bpmSlider, "the score player should expose a BPM control");
+  assert.equal(bpmSlider.props.step, "1");
+  assert.equal(bpmSlider.props.value, 80);
+
+  bpmSlider.props.onChange({ target: { value: "81" } });
+  const updated = rendered.rerender();
+  const bpmOutput = findElement(updated, (node) => node.type === "output" && node.props.children === "81 BPM");
+  assert.ok(bpmOutput, "the exact selected BPM should be visible");
+});
+
+test("unpaired playlist videos are not offered as audio for the open score", async () => {
+  const youtubeLibrary = {
+    playlist: { playlistId: "playlist", url: "https://www.youtube.com/playlist?list=playlist" },
+    playlistVideoIds: ["bandwagon", "different-march"],
+    standaloneVideoIds: [],
+    videos: {
+      bandwagon: { videoId: "bandwagon", songId: "song", title: "The Bandwagon", segments: [] },
+      "different-march": { videoId: "different-march", songId: null, title: "Entry March of the Boyars", segments: [] },
+    },
+  };
+  const { tree } = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    youtubeLibrary,
+  });
+
+  const picker = findElement(tree, (node) => node.type === "select");
+  assert.ok(picker, "the paired score audio picker should render");
+  const labels = findElements(picker, (node) => node.type === "option")
+    .map((option) => option.props.children);
+  assert.deepEqual(labels, ["請選擇影片", "The Bandwagon"]);
+});
+
+test("an unpaired video is attached only after explicit confirmation", async () => {
+  const actions = [];
+  const selections = [];
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["bandwagon"],
+    videos: {
+      bandwagon: { videoId: "bandwagon", songId: null, title: "The Bandwagon", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    canManageLibrary: true,
+    youtubeLibrary,
+    onSelectVideo: (videoId) => selections.push(videoId),
+    onYouTubeAction: async (action, payload) => {
+      actions.push({ action, payload });
+      return youtubeLibrary;
+    },
+  });
+
+  const pairingSelect = findElement(rendered.tree, (node) => (
+    node.type === "select" && node.props["aria-label"] === "選擇要配對的 YouTube 影片"
+  ));
+  assert.ok(pairingSelect, "the library manager should expose an explicit pairing choice");
+  pairingSelect.props.onChange({ target: { value: "bandwagon" } });
+
+  const updated = rendered.rerender();
+  const pairButton = findElement(updated, (node) => (
+    node.type === "button" && node.props.children === "配對到這份樂譜"
+  ));
+  assert.ok(pairButton && !pairButton.props.disabled, "the pairing must require the explicit submit button");
+  const pairingForm = findElement(updated, (node) => (
+    node.type === "form" && node.props.className === "youtube-source-form"
+  ));
+  pairingForm.props.onSubmit({ preventDefault() {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [{
+    action: "bind",
+    payload: { videoId: "bandwagon", songId: "song", title: "The Bandwagon" },
+  }]);
+  assert.deepEqual(Array.from(selections), ["bandwagon"]);
+});
+
+test("only an explicit list choice changes the selected YouTube video", async () => {
+  const selections = [];
+  const selectedVideoId = "video-a";
+  const youtubeLibrary = {
+    playlist: { playlistId: "playlist", url: "https://www.youtube.com/playlist?list=playlist" },
+    playlistVideoIds: ["video-a", "video-b"],
+    standaloneVideoIds: [],
+    videos: {
+      "video-a": {
+        videoId: "video-a",
+        songId: "song",
+        title: "A",
+        segments: [{
+          id: "whole",
+          name: "Whole",
+          startSeconds: 0,
+          endSeconds: 120,
+          scoreStartOccurrenceId: "m1",
+          scoreEndOccurrenceId: "m1",
+          confirmed: true,
+        }],
+      },
+      "video-b": { videoId: "video-b", songId: "song", title: "B", segments: [] },
+    },
+  };
+  const { tree, youtubePlayerType } = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    canManageLibrary: true,
+    youtubeLibrary,
+    selectedVideoId,
+    onSelectVideo: (videoId) => selections.push(videoId),
+  });
+
+  const picker = findElement(tree, (node) => node.type === "select" && node.props.value === selectedVideoId);
+  assert.ok(picker, "the YouTube list picker should render");
+  picker.props.onChange({ target: { value: "video-b" } });
+  assert.deepEqual(selections, ["video-b"], "a deliberate list choice changes the selection");
+
+  const player = findElement(tree, (node) => node.type === youtubePlayerType);
+  assert.ok(player, "the selected YouTube video should render in the player");
+  player.props.onReady({ duration: 120, rates: [1], videoId: "video-b", title: "B" });
+  player.props.onVideo("video-b", "B");
+  assert.deepEqual(
+    selections,
+    ["video-b"],
+    "player lifecycle callbacks must not make the list jump to another video",
+  );
+});
+
+test("YouTube and score playback can run at the same time", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "A", segments: [] },
+    },
+  };
+  const { audioEngines, tree, rerender, youtubePlayerType } = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+  const player = findElement(tree, (node) => node.type === youtubePlayerType);
+  const youtubeHandle = {
+    currentTime: () => 0,
+    duration: () => 120,
+    pauseCalls: 0,
+    playCalls: 0,
+    pause() { this.pauseCalls += 1; },
+    play() { this.playCalls += 1; },
+    seek() {},
+    setRate() {},
+  };
+  player.props.ref.current = youtubeHandle;
+
+  // Both sources have to finish loading before either transport is live.
+  player.props.onReady({ duration: 120, rates: [1], videoId: "video-a", title: "A" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const ready = rerender();
+
+  const scorePlay = findElement(ready, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+  const youtubePlay = findElement(ready, (node) => node.type === "button" && node.props["aria-label"] === "播放 YouTube");
+  assert.ok(scorePlay && youtubePlay, "both independent playback buttons should render");
+
+  await scorePlay.props.onClick();
+  assert.equal(youtubeHandle.pauseCalls, 0, "starting the score must not pause YouTube");
+  assert.equal(audioEngines.length, 1, "score playback should start its audio engine");
+
+  youtubePlay.props.onClick();
+  player.props.onState(1);
+  assert.equal(youtubeHandle.playCalls, 1, "the YouTube playback button should start the video");
+  assert.equal(audioEngines[0].stopCalls, 0, "starting YouTube must not stop score playback");
+});
+
+test("the YouTube list can be searched without losing the current selection", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a", "video-b", "video-c"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "Alpha", segments: [] },
+      "video-b": { videoId: "video-b", songId: "song", title: "Beta Tune", segments: [] },
+      "video-c": { videoId: "video-c", songId: "song", title: "Gamma", segments: [] },
+    },
+  };
+  const { tree, rerender } = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      clarinetEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+
+  const search = findElement(tree, (node) => node.type === "input" && node.props.type === "search");
+  assert.ok(search, "the YouTube list should have a search field");
+  search.props.onChange({ target: { value: "beta" } });
+
+  const filteredTree = rerender();
+  const picker = findElement(filteredTree, (node) => node.type === "select" && node.props.value === "video-a");
+  const optionValues = findElements(picker, (node) => node.type === "option").map((option) => option.props.value);
+  assert.deepEqual(
+    optionValues,
+    ["video-a", "video-b"],
+    "search should retain the current video and show only matching alternatives",
+  );
+});
+
+const soloScore = {
+  song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+  timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+  measureRects: [],
+  clarinetEvents: [],
+  backgroundEvents: [],
+  metronomeEvents: [],
+};
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("independent metronome seeds from the selected measure and keeps changes only within the song", async () => {
+  const data = {
+    ...soloScore,
+    song: { ...soloScore.song, totalBeats: 7, tempoMap: [{ beat: 0, bpm: 80 }, { beat: 4, bpm: 120 }] },
+    timeline: [
+      soloScore.timeline[0],
+      { occurrenceId: "m2", printedMeasureId: "m2", printedNumber: 2, startBeat: 4, endBeat: 7, pass: 1,
+        timeSignature: { beats: 6, beatType: 8 } },
+    ],
+  };
+  const rendered = await renderPracticePlayer({ data });
+  const panel = () => findElement(rendered.rerender(), (node) => node.type === rendered.metronomeType);
+  const open = (tree = rendered.rerender()) => findElement(tree, (node) => node.props?.children === "獨立節拍器").props.onClick();
+  findElement(rendered.tree, (node) => node.props?.name === "scoreBeat").props.onChange({ target: { value: "4" } });
+  findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "BPM 加一").props.onClick();
+  open();
+  assert.equal(panel().props.settings.meter, "6/8");
+  assert.equal(panel().props.settings.bpm, 81, "convert the current scaled quarter-note tempo to dotted quarters");
+  panel().props.onChange({ bpm: 70, volume: 0 });
+  panel().props.onClose();
+  open();
+  assert.equal(panel().props.settings.bpm, 70);
+  const nextSong = { ...soloScore, song: { ...soloScore.song, songId: "next", bpm: 92 } };
+  open(rendered.rerender({ data: nextSong }));
+  assert.equal(panel().props.settings.bpm, 92);
+  assert.equal(panel().props.settings.meter, "4");
+  assert.equal(panel().props.settings.volume, 0, "sound preferences are browser-wide");
+
+  const legacy = {
+    ...soloScore,
+    song: { ...soloScore.song, songId: "legacy", bpm: 76, scoreTempoAvailable: false, tempoMap: [{ beat: 0, bpm: 76 }] },
+    timeline: [{ ...soloScore.timeline[0], timeSignature: { beats: 6, beatType: 8 } }],
+  };
+  open(rendered.rerender({ data: legacy }));
+  assert.equal(panel().props.settings.meter, "6/8");
+  assert.equal(panel().props.settings.bpm, 84, "missing score tempo falls back in the selected meter's beat unit");
+});
+
+test("independent metronome cancels queued score play and ignores audio unlock after close", async () => {
+  const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true, deferMetronome: true });
+  const panel = () => findElement(rendered.rerender(), (node) => node.type === rendered.metronomeType);
+  findElement(rendered.tree, (node) => node.props?.["aria-label"] === "載入完成後開始播放").props.onClick();
+  findElement(rendered.rerender(), (node) => node.props?.children === "獨立節拍器").props.onClick();
+  panel().props.onToggle();
+  assert.equal(panel().props.status, "starting");
+  rendered.releasePrepare();
+  await settled();
+  assert.equal(rendered.audioEngines[0].playCalls, 0);
+  panel().props.onClose();
+  rendered.releaseMetronome();
+  await settled();
+  assert.equal(rendered.metronomeEngines[0].starts.length, 0);
+});
+
+test("independent metronome waits for YouTube pause, then yields to native play", async () => {
+  const videoId = "video-a";
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    selectedVideoId: videoId,
+    youtubeLibrary: {
+      playlist: null, playlistVideoIds: [], standaloneVideoIds: [videoId],
+      videos: { [videoId]: { videoId, songId: "song", title: "Video A", segments: [] } },
+    },
+  }, { deferMetronome: true });
+  const panel = () => findElement(rendered.rerender(), (node) => node.type === rendered.metronomeType);
+  const video = findElement(rendered.tree, (node) => node.type === rendered.youtubePlayerType).props;
+  let pauses = 0;
+  video.ref.current = { pause: () => { pauses++; }, play() {} };
+  video.onReady({ duration: 60, rates: [1], title: "" });
+  video.onState(3);
+  findElement(rendered.rerender(), (node) => node.props?.children === "獨立節拍器").props.onClick();
+  assert.equal(pauses, 0, "opening the panel does not pause anything");
+  panel().props.onToggle();
+  video.onState(1);
+  assert.equal(pauses, 2, "a late playing event reissues the pause");
+  assert.equal(rendered.metronomeEngines[0].starts.length, 0);
+  video.onState(2);
+  rendered.releaseMetronome();
+  await settled();
+  assert.equal(panel().props.status, "playing");
+  video.onState(1);
+  assert.equal(panel().props.status, "stopped");
+  panel().props.onToggle();
+  rendered.flushTimeouts();
+  await settled();
+  assert.match(panel().props.error, /YouTube/);
+  rendered.releaseMetronome();
+  await settled();
+  assert.equal(rendered.metronomeEngines[0].starts.length, 1, "pause timeout cannot start a click");
+
+  video.onState(2);
+  findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "播放 YouTube").props.onClick();
+  video.onError("autoplay");
+  panel().props.onToggle();
+  rendered.releaseMetronome();
+  await settled();
+  assert.equal(panel().props.status, "playing", "autoplay rejection clears the pending video start");
+  assert.equal(pauses, 3, "no pause is requested after autoplay is blocked");
+});
+
+test("the score play button reports the sample download instead of looking idle", async () => {
+  const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+
+  assert.equal(rendered.audioEngines.length, 1, "opening a score warms the samples straight away");
+  assert.equal(rendered.audioEngines[0].preloadCalls, 1);
+
+  const status = findElement(rendered.tree, (node) => (
+    typeof node.props?.className === "string" && node.props.className.includes("audio-status is-loading")
+  ));
+  assert.ok(status, "the wait for the instrument samples must be stated on screen");
+
+  const play = findElement(rendered.tree, (node) => (
+    node.type === "button" && node.props["aria-label"] === "載入完成後開始播放"
+  ));
+  assert.ok(play, "the play button should say what a tap will do while loading");
+  assert.equal(play.props["aria-busy"], true);
+
+  rendered.releasePrepare();
+  await settled();
+  const readyTree = rendered.rerender();
+  assert.ok(
+    findElement(readyTree, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
+    "the button returns to plain play once the samples are decoded",
+  );
+  assert.equal(rendered.audioEngines[0].playCalls, 0, "warming samples must not start playback on its own");
+});
+
+test("a tap during the sample download starts playback once, when it is ready", async () => {
+  const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+
+  findElement(rendered.tree, (node) => (
+    node.type === "button" && node.props["aria-label"] === "載入完成後開始播放"
+  )).props.onClick();
+  const queuedTree = rendered.rerender();
+
+  const queued = findElement(queuedTree, (node) => (
+    node.type === "button" && node.props["aria-label"] === "已排隊，載入完成後開始播放"
+  ));
+  assert.ok(queued, "the queued request must be visible, not silently held");
+
+  // An impatient second tap must not cancel the first one.
+  queued.props.onClick();
+  await settled();
+  rendered.rerender();
+
+  rendered.releasePrepare();
+  await settled();
+  rendered.rerender();
+  await settled();
+
+  assert.equal(rendered.audioEngines.length, 1, "only one audio engine may exist");
+  assert.equal(rendered.audioEngines[0].playCalls, 1, "playback starts exactly once");
+  assert.ok(
+    findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "暫停樂譜"),
+    "playback should be running after the samples arrive",
+  );
+});
+
+test("a chosen YouTube video reports loading until the iframe is ready", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a"],
+    videos: { "video-a": { videoId: "video-a", songId: "song", title: "A", segments: [] } },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+
+  const loadingPlay = findElement(rendered.tree, (node) => (
+    node.type === "button" && node.props["aria-label"] === "YouTube 影片載入中"
+  ));
+  assert.ok(loadingPlay, "a freshly chosen video must not look ready before the iframe is");
+  assert.equal(loadingPlay.props.disabled, true, "the iframe ignores play() until it reports ready");
+
+  const player = findElement(rendered.tree, (node) => node.type === rendered.youtubePlayerType);
+  const handle = {
+    playCalls: 0,
+    currentTime: () => 0,
+    duration: () => 120,
+    pause() {},
+    play() { this.playCalls += 1; },
+    seek() {},
+    setRate() {},
+  };
+  player.props.ref.current = handle;
+
+  player.props.onReady({ duration: 120, rates: [1], videoId: "video-a", title: "A" });
+  const readyTree = rendered.rerender();
+  const readyPlay = findElement(readyTree, (node) => (
+    node.type === "button" && node.props["aria-label"] === "播放 YouTube"
+  ));
+  assert.ok(readyPlay && !readyPlay.props.disabled, "the video becomes playable once ready");
+  readyPlay.props.onClick();
+  assert.equal(handle.playCalls, 1);
+});
+
+test("player defaults to real score, switches to recognized notation, and resets on song change", async () => {
+  const withXml = {
+    ...soloScore,
+    song: { ...soloScore.song, songId: "song-a", musicXml: "<score-partwise version=\"3.1\"/>" },
+  };
+  const rendered = await renderPracticePlayer({ data: withXml });
+
+  assert.ok(findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType), "defaults to real PDF score");
+  assert.equal(findElement(rendered.tree, (node) => node.type === rendered.recognizedScoreType), null);
+  assert.ok(findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜顯示模式"));
+
+  const sourceSwitch = findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜來源切換");
+  const recognizedButton = findElement(sourceSwitch, (node) => (
+    node.type === "button" && node.props.children === "辨識樂譜"
+  ));
+  assert.ok(recognizedButton, "shows toggle when MusicXML is present");
+  recognizedButton.props.onClick();
+  const recognizedTree = rendered.rerender();
+
+  assert.ok(
+    findElement(recognizedTree, (node) => node.type === rendered.recognizedScoreType),
+    "renders RecognizedScore after toggling",
+  );
+  assert.equal(findElement(recognizedTree, (node) => node.type === rendered.pdfScoreType), null);
+  assert.equal(
+    findElement(recognizedTree, (node) => node.props?.["aria-label"] === "樂譜顯示模式"),
+    null,
+    "hides page/continuous toggle in recognized notation view",
+  );
+
+  // Switching to a different song always resets back to the real score.
+  const nextSong = {
+    ...withXml,
+    song: { ...withXml.song, songId: "song-b" },
+  };
+  const nextTree = rendered.rerender({ data: nextSong });
+  assert.ok(findElement(nextTree, (node) => node.type === rendered.pdfScoreType));
+  assert.equal(findElement(nextTree, (node) => node.type === rendered.recognizedScoreType), null);
+});
+
+test("player topbar lets managers switch practice status and surfaces save errors", async () => {
+  const changes = [];
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    canManageLibrary: true,
+    practiceStatus: "todo",
+    onPracticeStatusChange: async (next) => {
+      changes.push(next);
+      if (next === "archived") throw new Error("無法更新練習狀態");
+    },
+  });
+
+  const switcher = findElement(rendered.tree, (node) => node.props?.["aria-label"] === "練習狀態");
+  assert.ok(switcher, "managers get topbar practice status switcher");
+  const practicingButton = findElement(switcher, (node) => node.type === "button" && node.props.children === "練習中");
+  practicingButton.props.onClick();
+  await settled();
+  assert.deepEqual(changes, ["practicing"]);
+
+  const archivedButton = findElement(switcher, (node) => node.type === "button" && node.props.children === "不練了");
+  archivedButton.props.onClick();
+  await settled();
+  const errored = rendered.rerender();
+  assert.ok(
+    findElement(errored, (node) => node.props?.className === "player-message error" && node.props.children === "無法更新練習狀態"),
+    "surfaces failed status updates in the player",
+  );
+});
+
+test("videoConfig title update does not stick YouTube loading and timeline/speed lock while loading", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a", "video-b"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "", segments: [] },
+      "video-b": { videoId: "video-b", songId: "song", title: "Video B", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+
+  // While loading, timeline slider and speed buttons must be disabled.
+  const loadingTimeline = findElement(rendered.tree, (node) => (
+    node.type === "input" && node.props["aria-label"] === "YouTube 影片位置"
+  ));
+  assert.equal(loadingTimeline.props.disabled, true, "YouTube timeline is disabled while loading");
+  const loadingRates = findElement(rendered.tree, (node) => (
+    node.props?.className === "rate-options"
+  ));
+  assert.ok(
+    findElements(loadingRates, (node) => node.type === "button").every((btn) => btn.props.disabled === true),
+    "rate buttons are disabled while loading",
+  );
+  assert.equal(rendered.pendingTimeouts.size, 1, "arms 15s loading timeout while loading");
+
+  const player = findElement(rendered.tree, (node) => node.type === rendered.youtubePlayerType);
+  player.props.onReady({ duration: 120, rates: [0.5, 1, 1.5], videoId: "video-a", title: "" });
+  const readyTree = rendered.rerender();
+  assert.equal(rendered.pendingTimeouts.size, 0, "clears loading timeout once onReady fires");
+  assert.equal(
+    findElement(readyTree, (node) => node.type === "input" && node.props["aria-label"] === "YouTube 影片位置").props.disabled,
+    false,
+  );
+
+  // Updating videoConfig.title via library sync must NOT reset youtubeLoading back to true.
+  const syncedLibrary = {
+    ...youtubeLibrary,
+    videos: {
+      ...youtubeLibrary.videos,
+      "video-a": { videoId: "video-a", songId: "song", title: "Synced Title A", segments: [] },
+    },
+  };
+  const syncedTree = rendered.rerender({
+    data: soloScore,
+    youtubeLibrary: syncedLibrary,
+    selectedVideoId: "video-a",
+  });
+  assert.ok(
+    findElement(syncedTree, (node) => node.type === "button" && node.props["aria-label"] === "播放 YouTube"),
+    "updating videoConfig.title must keep player ready without sticking loading",
+  );
+  assert.equal(
+    findElement(syncedTree, (node) => node.props?.className === "frame-loading"),
+    null,
+    "loading overlay must stay hidden after title sync",
+  );
+  assert.ok(
+    findElement(syncedTree, (node) => node.type === "strong" && node.props.children === "Synced Title A"),
+    "falls back to updated videoConfig.title when liveVideoTitle is empty",
+  );
+
+  // Switching to another video clears previous error and sets loading until onState(5) or timeout.
+  const switchedTree = rendered.rerender({
+    data: soloScore,
+    youtubeLibrary: syncedLibrary,
+    selectedVideoId: "video-b",
+  });
+  assert.ok(findElement(switchedTree, (node) => node.props?.className === "frame-loading"));
+  const switchedPlayer = findElement(switchedTree, (node) => node.type === rendered.youtubePlayerType);
+  switchedPlayer.props.onState(5);
+  const cuedTree = rendered.rerender({
+    data: soloScore,
+    youtubeLibrary: syncedLibrary,
+    selectedVideoId: "video-b",
+  });
+  assert.equal(
+    findElement(cuedTree, (node) => node.props?.className === "frame-loading"),
+    null,
+    "defensive cued state (5) clears youtubeLoading",
+  );
+});
+
+test("accordion collapse resets loading/playing, timeout surfaces friendly error, and hidden loader errors stay isolated", async () => {
+  const youtubeLibrary = {
+    playlist: { playlistId: "pl-1", url: "https://www.youtube.com/playlist?list=pl-1" },
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "Video A", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    canManageLibrary: true,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+
+  // Hidden playlist discovery loader should not pass onError that mutates visible youtubeError.
+  const loader = findElement(rendered.tree, (node) => node.props?.className === "youtube-library-loader");
+  const loaderPlayer = findElement(loader, (node) => node.type === rendered.youtubePlayerType);
+  assert.equal(loaderPlayer.props.onError, undefined, "hidden discovery loader must isolate errors");
+
+  // Collapsing accordion clears loading & timeout.
+  const toggleBtn = findElement(rendered.tree, (node) => node.props?.className === "youtube-section-toggle");
+  toggleBtn.props.onClick();
+  const collapsedTree = rendered.rerender();
+  assert.equal(toggleBtn.props["aria-expanded"], true);
+  assert.equal(
+    findElement(collapsedTree, (node) => node.props?.className === "youtube-section-toggle").props["aria-expanded"],
+    false,
+  );
+  assert.equal(rendered.pendingTimeouts.size, 0, "collapsing accordion cancels loading timeout");
+
+  // Re-expanding sets loading back to true and arms the 15s timeout.
+  findElement(collapsedTree, (node) => node.props?.className === "youtube-section-toggle").props.onClick();
+  const reopenedTree = rendered.rerender();
+  assert.ok(findElement(reopenedTree, (node) => node.props?.className === "frame-loading"));
+  assert.equal(rendered.pendingTimeouts.size, 1);
+
+  // Triggering the 15s timeout clears loading and shows a friendly error.
+  rendered.flushTimeouts();
+  const timedOutTree = rendered.rerender();
+  assert.equal(findElement(timedOutTree, (node) => node.props?.className === "frame-loading"), null);
+  const errorBanner = findElement(timedOutTree, (node) => node.props?.className === "player-message error");
+  assert.ok(errorBanner && String(errorBanner.props.children).includes("逾時"), "shows timeout error message");
+});
+
+test("pairingQuery stale selection guard prevents silently binding a filtered-out video", async () => {
+  const actions = [];
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["v-alpha", "v-beta"],
+    videos: {
+      "v-alpha": { videoId: "v-alpha", songId: null, title: "Alpha Recording", segments: [] },
+      "v-beta": { videoId: "v-beta", songId: null, title: "" , segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    canManageLibrary: true,
+    youtubeLibrary,
+    onYouTubeAction: async (action, payload) => {
+      actions.push({ action, payload });
+      return youtubeLibrary;
+    },
+  });
+
+  const pairingSelect = findElement(rendered.tree, (node) => (
+    node.type === "select" && node.props["aria-label"] === "選擇要配對的 YouTube 影片"
+  ));
+  pairingSelect.props.onChange({ target: { value: "v-alpha" } });
+  const selectedTree = rendered.rerender();
+  const pairBtn = findElement(selectedTree, (node) => node.type === "button" && node.props.children === "配對到這份樂譜");
+  assert.equal(pairBtn.props.disabled, false);
+
+  // Typing a filter that hides v-alpha must clear effective selection and disable submit.
+  const pairingSearch = findElement(selectedTree, (node) => (
+    node.type === "input" && node.props["aria-label"] === "搜尋要配對的 YouTube 影片"
+  ));
+  pairingSearch.props.onChange({ target: { value: "v-beta" } });
+  const filteredTree = rendered.rerender();
+  const filteredSelect = findElement(filteredTree, (node) => (
+    node.type === "select" && node.props["aria-label"] === "選擇要配對的 YouTube 影片"
+  ));
+  assert.equal(filteredSelect.props.value, "", "stale selection must reset when hidden by pairingQuery");
+  const disabledPairBtn = findElement(filteredTree, (node) => node.type === "button" && node.props.children === "配對到這份樂譜");
+  assert.equal(disabledPairBtn.props.disabled, true, "submit button must be disabled when selected video is filtered out");
+
+  // Attempting form submit does not fire bind.
+  const pairingForm = findElement(filteredTree, (node) => node.type === "form" && node.props.className === "youtube-source-form");
+  pairingForm.props.onSubmit({ preventDefault() {} });
+  await settled();
+  assert.equal(actions.length, 0, "must not bind a stale hidden video");
+
+  // Selecting v-beta (whose title is "") binds and uses videoId as notice/payload fallback.
+  filteredSelect.props.onChange({ target: { value: "v-beta" } });
+  const betaTree = rendered.rerender();
+  findElement(betaTree, (node) => node.type === "form" && node.props.className === "youtube-source-form")
+    .props.onSubmit({ preventDefault() {} });
+  await settled();
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [{
+    action: "bind",
+    payload: { videoId: "v-beta", songId: "song", title: "v-beta" },
+  }]);
+});
+
+test("youtubeQuery empty-match feedback renders even when activeVideoId is set", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "Alpha", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+  const search = findElement(rendered.tree, (node) => (
+    node.type === "input" && node.props["aria-label"] === "搜尋 YouTube 影片"
+  ));
+  search.props.onChange({ target: { value: "nonexistent" } });
+  const emptyMatchTree = rendered.rerender();
+  const feedback = findElement(emptyMatchTree, (node) => (
+    node.type === "p" && node.props.role === "status" && String(node.props.children).includes("找不到符合")
+  ));
+  assert.ok(feedback, "shows empty-match feedback even with activeVideoId selected");
+});
+
+test("manager can unbind active YouTube video and clears selection with notice", async () => {
+  const actions = [];
+  const selections = [];
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "Alpha", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: soloScore,
+    canManageLibrary: true,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+    onSelectVideo: (videoId) => selections.push(videoId),
+    onYouTubeAction: async (action, payload) => {
+      actions.push({ action, payload });
+      return {
+        ...youtubeLibrary,
+        videos: {
+          "video-a": { videoId: "video-a", songId: null, title: "Alpha", segments: [] },
+        },
+      };
+    },
+  });
+
+  const unbindBtn = findElement(rendered.tree, (node) => (
+    node.type === "button" && node.props.children === "解除配對"
+  ));
+  assert.ok(unbindBtn, "shows 解除配對 button when managing and activeVideoId is set");
+  unbindBtn.props.onClick();
+  await settled();
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [{
+    action: "unbind",
+    payload: { videoId: "video-a", songId: "song" },
+  }]);
+  assert.deepEqual(selections, [null], "resets selected video to null on unbind");
+
+  const updatedTree = rendered.rerender({
+    data: soloScore,
+    canManageLibrary: true,
+    youtubeLibrary: {
+      ...youtubeLibrary,
+      videos: {
+        "video-a": { videoId: "video-a", songId: null, title: "Alpha", segments: [] },
+      },
+    },
+    selectedVideoId: null,
+    onSelectVideo: (videoId) => selections.push(videoId),
+  });
+  const notice = findElement(updatedTree, (node) => (
+    node.props?.className === "player-message" && String(node.props.children).includes("已解除")
+  ));
+  assert.ok(notice, "keeps unbind confirmation notice visible after selectedVideoId resets to null");
+});
+
+test("a11y: toggle buttons expose aria-pressed and every input/select has deterministic id and name", async () => {
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["video-a", "video-b"],
+    videos: {
+      "video-a": { videoId: "video-a", songId: "song", title: "Alpha", segments: [] },
+      "video-b": { videoId: "video-b", songId: null, title: "Beta", segments: [] },
+    },
+  };
+  const rendered = await renderPracticePlayer({
+    data: {
+      ...soloScore,
+      song: { ...soloScore.song, pageUrls: ["/p1.png", "/p2.png"], hasBackground: true },
+    },
+    canManageLibrary: true,
+    youtubeLibrary,
+    selectedVideoId: "video-a",
+  });
+  findElement(rendered.tree, (node) => node.type === "button" && node.props.children === "＋ 配對其他 YouTube 影片").props.onClick();
+  const tree = rendered.rerender();
+
+  const pageBtn = findElement(tree, (node) => node.type === "button" && node.props.children === "整頁");
+  const contBtn = findElement(tree, (node) => node.type === "button" && node.props.children === "連續");
+  assert.equal(pageBtn.props["aria-pressed"], true);
+  assert.equal(contBtn.props["aria-pressed"], false);
+
+  const loopA = findElement(tree, (node) => node.type === "button" && Array.isArray(node.props.children) && node.props.children[0]?.props?.children === "A");
+  const loopB = findElement(tree, (node) => node.type === "button" && Array.isArray(node.props.children) && node.props.children[0]?.props?.children === "B");
+  assert.equal(loopA.props["aria-pressed"], false);
+  assert.equal(loopB.props["aria-pressed"], false);
+
+  const rateBtn = findElement(tree, (node) => node.props?.className === "rate-options").props.children[0];
+  assert.equal(rateBtn.props["aria-pressed"], true);
+
+  const inputs = findElements(tree, (node) => node.type === "input" || node.type === "select");
+  assert.equal(inputs.length, 9, "expected score/mixer/youtube/pairing inputs and selects to be present");
+  const ids = new Set();
+  for (const el of inputs) {
+    assert.ok(el.props.id && typeof el.props.id === "string", `missing id on ${el.type} (${el.props["aria-label"] ?? ""})`);
+    assert.ok(el.props.name && typeof el.props.name === "string", `missing name on ${el.type} (${el.props["aria-label"] ?? ""})`);
+    assert.ok(!ids.has(el.props.id), `duplicate id ${el.props.id}`);
+    ids.add(el.props.id);
+  }
+
+  // Also check the YouTube source URL input when no videos are paired yet.
+  const sourceRendered = await renderPracticePlayer({ data: soloScore, canManageLibrary: true });
+  findElement(sourceRendered.tree, (node) => node.props?.className === "youtube-section-toggle").props.onClick();
+  const sourceTree = sourceRendered.rerender();
+  const sourceInput = findElement(sourceTree, (node) => node.type === "input" && node.props.type === "url");
+  assert.ok(sourceInput?.props?.id && sourceInput?.props?.name, "source URL input must have id and name");
+});

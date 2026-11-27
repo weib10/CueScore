@@ -1,0 +1,55 @@
+.DS_Store
+.review_*
+.review_render/
+.review_render_local/
+.review_unzip/
+
+# Real score material and every derivative: never committed.
+# Scores are copyrighted and belong on this Mac only.
+*.pdf
+*.[pP][nN][gG]
+*.zip
+*.musicxml
+*.xml
+*.mxl
+*.mid
+*.midi
+*.omr
+samples/private/
+workbench/**/private/
+workbench/**/output/
+workbench/**/logs/
+workbench/player-spike/**/namida-clarinet3.png
+workbench/player-spike/backend/test-root/
+workbench/player-spike/portable-dist/
+workbench/player-spike/release-dist/
+workbench/player-spike/.release-build-*/
+workbench/player-spike/.homr-build-venv/
+output/
+tmp/
+
+# Deliberate exception: the synthetic fixtures the tests and the generated
+# test song depend on.  These are not real scores.
+!workbench/player-spike/fixtures/**/*.musicxml
+!workbench/player-spike/fixtures/**/*.mid
+
+# Local development tooling and analysis notes: kept on the development machine only, so the
+# public repository stays a usable player instead of a research workbench.
+workbench/omr-spike/benchmark/
+workbench/omr-spike/benchmark_omr.py
+docs/omr-benchmark-report-2026-08-30.md
+docs/omr-ensemble-sources-2026-08-29.md
+docs/measure-box-alignment-2026-08-30.md
+
+# Local runtime state.
+access-control.json
+.venv/
+node_modules/
+node_modules
+.pnpm-store/
+dist/
+build/
+*.log
+__pycache__/
+*.pyc
+*.tsbuildinfo

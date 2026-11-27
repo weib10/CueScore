@@ -1,0 +1,77 @@
+{
+  "version": "20261126T175942Z-windows-native1",
+  "platform": "windows",
+  "runtimeFiles": {
+    "server.py": {
+      "source": "windows/server.py",
+      "sha256": "b91ea44ee6bb2843e9a09624f66dcf28fb7b64604bff0f86135a582c94d65832"
+    },
+    "run-windows.py": {
+      "source": "windows/run-windows.py",
+      "sha256": "d4d7c29240a692c9f2c854225d939f8f7877e8bb6d7f8c7afbc33b68bbb832fb"
+    },
+    "start-windows.cmd": {
+      "source": "windows/start-windows.cmd",
+      "sha256": "22053758d0d4eb52ef9fd89dfbf5983dbf36c36b6557d858c20acb4a8fd4ee4a"
+    },
+    "build-info.json": {
+      "source": "windows/build-info.json",
+      "sha256": "f1f6ef74f92bdd8ef048ac0c076cb0f6033a55d8cfac2e283bb6648c860902fb"
+    },
+    "tray-windows.ps1": {
+      "source": "windows/tray-windows.ps1",
+      "sha256": "4f640d7c5d6c26604fd08d205be71c03c6e16d2dac4028d830d4b89ef6ccb119"
+    },
+    "install-tray.ps1": {
+      "source": "windows/install-tray.ps1",
+      "sha256": "6837040bdc9a2b10ae0099ad23bc58c44127d79f68c59ca3e95fa04509f560f9"
+    },
+    "test_windows_adapter.py": {
+      "source": "windows/test_windows_adapter.py",
+      "sha256": "dc3bdca768a5c1443e4ad1b7ea5fc0880bb2476129eb63101cd722db4503994e"
+    },
+    "test_source_archive.py": {
+      "source": "windows/test_source_archive.py",
+      "sha256": "1a1232b73addb67eb2384147e736f23add23e836beae6e965b4d3a7928d67a1c"
+    },
+    "test_review_regressions.py": {
+      "source": "windows/test_review_regressions.py",
+      "sha256": "d2b2090ed068c9595e7b90a3803e0124532ba65325f5e9259390090b561944a4"
+    },
+    "test_windows_native.py": {
+      "source": "windows/test_windows_native.py",
+      "sha256": "3a885b3cc7731e3a842fc42c7892b1407277b52aa352f8cf0d44b503d87a6c8d"
+    },
+    "test_tray.ps1": {
+      "source": "windows/test_tray.ps1",
+      "sha256": "a6c1d3eaf164b18f035ab890db88a426665aac2ff1e38d52965659bd38eb114a"
+    }
+  },
+  "publicAssets": {
+    "public-site/app.css": "75ac862a5578bdcb5746043fcaab0270058d5ab14cf04198604af1e48815a579",
+    "public-site/app.js": "5c8573172523e168d606c73a7f34f170562646647aa3180a0dd63426d45c11c8",
+    "public-site/index.html": "05a700c27d7c68bb5e3a9242c5a623d63682a9c2dfb0b97b2dd1c3f60545e2d8",
+    "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
+    "public-site/THIRD_PARTY_NOTICES.md": "f0eda020e366216332928bb78c66f4264b24b0e435c314c2eca8219bcf5db2b3",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "62a671f1ece419dc39e9cb6da79eea11cbf1dba5d8b546b6bf75fbc243c53e9a",
+    "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
+    "public-site/audio/MS-Basic-LICENSE.md": "c44dd56b95d1b42850ef0eeb94964bc6ea930ff42ac7ce22a33b23d7f3dab13f",
+    "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",
+    "public-site/chunks/opensheetmusicdisplay.min-GVKTV7FH.js": "711647e451cc76a0f65c39439f608f2797003df8856547757a63adcee3e98e9d",
+    "public-site/chunks/pdf-DUA65AQB.js": "a3c6955edfe00abcd533c33cf4b76d9da8b2d8520a24ffc30f316126fa089ff5",
+    "public-site/audio/instruments/bassoon.wav": "8eb4358dec53d968c06b45b880f1221d4f457d2032a1e3253e44c6c29bc33eb1",
+    "public-site/audio/instruments/electric-bass.wav": "c8235401e1f4af07de755415537878b9a5e1f6b4dd1f42f18848091a4cc97841",
+    "public-site/audio/instruments/electric-guitar.wav": "225fffd07709d3dce9352311926c638dccd7a9b664bfe2cacfc363a297bb026d",
+    "public-site/audio/instruments/flute.wav": "57bf24b00822465ad20f4dfde91b6f6f01e6b7f1d773cb4c1d8bb477a963ca96",
+    "public-site/audio/instruments/horn.wav": "09ef12b01fc14bd023b24c6247e1dee70360bb975f948a0a08698058f3588555",
+    "public-site/audio/instruments/oboe.wav": "97dc2bc438c9c13aa9382994d064890d285f45910c091a6259b70fd9d044eb7b",
+    "public-site/audio/instruments/piccolo.wav": "f80c788b1de9343b3fae75124ba5eb74954b84170c394fe5104e4f3d6c0815d7",
+    "public-site/audio/instruments/sax.wav": "08bc9418f54de922954873fbde71b2727fddffb07f86575578f3c8158069f246",
+    "public-site/audio/instruments/timpani.wav": "df94904ce7a10c19c98ed33864be19cc7d2dbcbe2b91a9a624341cb067fae864",
+    "public-site/audio/instruments/trombone.wav": "6c5c40cd4b8bbbcd404ffd4232b7cc7ba88499c5ef701aa1ad801e155b709207",
+    "public-site/audio/instruments/trumpet.wav": "0cb04d796d0d4561c6e5471a7d841b34d5c3c289b5e1f526fcebc8eedc16d4a7",
+    "public-site/audio/instruments/tuba.wav": "7e97eb11c97921f6bb844e533c59fdc52b2268c883838d570a178d9f7c938d9c"
+  },
+  "backendSource": "workbench/player-spike/backend/server.py"
+}

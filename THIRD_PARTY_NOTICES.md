@@ -1,0 +1,88 @@
+# Third-party notices
+
+This project and its portable distribution include third-party components.
+Their original license files remain authoritative.
+
+## homr 0.7.0
+
+- Purpose: local optical music recognition.
+- Source: <https://github.com/liebharc/homr>
+- License: GNU Affero General Public License v3.0.
+- The installed license is retained at
+  `homr-runtime/lib/python3.12/site-packages/homr-0.7.0.dist-info/licenses/LICENSE`
+  in the portable distribution.
+- The ONNX model files shipped by the homr package are preserved unmodified.
+- An installation may instead select a separately installed homr release
+  (for example 0.7.1) through `homr-select.json`; that environment keeps
+  its own license files under its `site-packages/homr-*.dist-info/`.
+
+## CPython 3.12 and Python packages
+
+The portable recognizer includes CPython 3.12 and the Python packages needed
+by homr. CPython's license is retained at
+`homr-runtime/lib/python3.12/LICENSE.txt`. Package-specific license and notice
+files remain inside their package or `.dist-info` directories. This includes
+ONNX Runtime, NumPy, OpenCV, Pillow, RapidOCR, Requests, Shapely and their
+transitive dependencies.
+
+## PDF.js 6.2.108
+
+- Purpose: local rendering of the original score PDF in the browser.
+- Source: <https://github.com/mozilla/pdf.js>
+- License: Apache License 2.0.
+- The portable `site/pdf.worker.min.mjs` file is copied from the `pdfjs-dist`
+  package without source modifications.
+
+## OpenSheetMusicDisplay 3.0.0
+
+- Purpose: local rendering of recognized MusicXML notation in the browser.
+- Source: <https://github.com/opensheetmusicdisplay/opensheetmusicdisplay>
+- License: BSD 3-Clause License (bundles VexFlow under the MIT License and JSZip 3.10.2 / pako under the MIT License).
+
+```text
+Copyright 2019 PhonicScore
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Bundled JSZip v3.10.2:
+(c) 2009-2016 Stuart Knightley <stuart [at] stuartk.com>
+Dual licensed under the MIT license or GPLv3. Uses pako (MIT license).
+```
+
+## MuseScore MS Basic samples
+
+The WAV samples under `site/public/audio/` are rendered from the MS Basic
+SoundFont distributed with MuseScore. They are covered by the MIT License and
+retain the copyright and permission notice in
+`site/public/audio/MS-Basic-LICENSE.md`.
+
+## JavaScript dependencies
+
+Development and build dependencies are declared in
+`workbench/player-spike/site/package.json` and locked by `pnpm-lock.yaml`.
+They are not copied wholesale into the portable distribution; the browser
+bundle contains the portions bundled by esbuild under their respective
+licenses.

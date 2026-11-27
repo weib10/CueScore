@@ -1,0 +1,448 @@
+import { beatAtScoreSeconds, normalizedTempoMap, scoreSecondsAtBeat } from "./scoreSync";
+import type { NoteEvent, TempoPoint } from "./testSong";
+
+type SampleBankId =
+  | "clarinet" | "piccolo" | "flute" | "oboe" | "bassoon" | "sax"
+  | "trumpet" | "horn" | "trombone" | "tuba"
+  | "electric-bass" | "electric-guitar" | "timpani";
+
+type SampleBank = {
+  url: string;
+  midiNotes: readonly number[];
+  strideSeconds: number;
+  soundSeconds: number;
+  gain: number;
+  cutoff: number;
+};
+
+const notes = (start: number, end: number): number[] => {
+  const result: number[] = [];
+  for (let midi = start; midi <= end; midi += 4) result.push(midi);
+  return result;
+};
+
+const shortBank = (slug: Exclude<SampleBankId, "clarinet">, start: number, end: number, gain: number, cutoff: number): SampleBank => ({
+  url: `/audio/instruments/${slug}.wav`,
+  midiNotes: notes(start, end),
+  strideSeconds: 2,
+  soundSeconds: 4 / 3,
+  gain,
+  cutoff,
+});
+
+const sampleBanks: Record<SampleBankId, SampleBank> = {
+  clarinet: {
+    url: "/audio/clarinet-sprite.wav",
+    midiNotes: notes(48, 96),
+    strideSeconds: 10,
+    soundSeconds: 8,
+    gain: 3.25,
+    cutoff: 8800,
+  },
+  piccolo: shortBank("piccolo", 60, 100, 3, 10500),
+  flute: shortBank("flute", 56, 96, 2.8, 9800),
+  oboe: shortBank("oboe", 48, 88, 2.4, 8200),
+  bassoon: shortBank("bassoon", 28, 72, 2.7, 6200),
+  sax: shortBank("sax", 40, 84, 2.9, 7600),
+  trumpet: shortBank("trumpet", 44, 88, 1.9, 8800),
+  horn: shortBank("horn", 32, 80, 2.2, 7200),
+  trombone: shortBank("trombone", 28, 72, 1.55, 6800),
+  tuba: shortBank("tuba", 20, 64, 1.45, 5200),
+  "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800),
+  "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200),
+  timpani: shortBank("timpani", 32, 64, 3, 5000),
+};
+
+function sampleBankFor(event: NoteEvent): SampleBankId | null {
+  if (event.track === "clarinet" || event.midiProgram === 72) return "clarinet";
+  const program = event.midiProgram ?? 0;
+  if (program === 73) return "piccolo";
+  if (program === 74) return "flute";
+  if (program === 69) return "oboe";
+  if (program === 71) return "bassoon";
+  if (program >= 65 && program <= 68) return "sax";
+  if (program === 57) return "trumpet";
+  if (program === 61) return "horn";
+  if (program === 58) return "trombone";
+  if (program === 59) return "tuba";
+  if (program >= 33 && program <= 40) return "electric-bass";
+  if (program >= 25 && program <= 32) return "electric-guitar";
+  if (program === 48 && event.instrumentFamily === "percussion") return "timpani";
+  return null;
+}
+
+type EngineOptions = {
+  bpm: number;
+  speed: number;
+  startBeat: number;
+  stopBeat: number;
+  events: NoteEvent[];
+  tempoMap?: TempoPoint[];
+};
+
+export class PracticeAudioEngine {
+  private context: AudioContext | null = null;
+  private clarinetGain: GainNode | null = null;
+  private backgroundGain: GainNode | null = null;
+  private metronomeGain: GainNode | null = null;
+  private activeNodes = new Set<AudioScheduledSourceNode>();
+  private periodicWave: PeriodicWave | null = null;
+  private sampleBuffers = new Map<SampleBankId, AudioBuffer>();
+  private samplePromises = new Map<SampleBankId, Promise<void>>();
+  private failedBanks = new Set<SampleBankId>();
+  private schedulerTimer: number | null = null;
+  private queuedEvents: NoteEvent[] = [];
+  private nextEventIndex = 0;
+  private playbackStartBeat = 0;
+  private playbackStopBeat = 0;
+  private anchorTime = 0;
+  private anchorBeat = 0;
+  private anchorScoreSeconds = 0;
+  private bpm = 84;
+  private speed = 1;
+  private tempoMap: TempoPoint[] = [{ beat: 0, bpm: 84 }];
+
+  /**
+   * Download and decode the instrument samples without touching playback.
+   * The banks are several megabytes, so warming them while the score is still
+   * being read keeps the first tap on play from sitting silent.  This never
+   * resumes the context, so it is safe to call outside a user gesture.
+   */
+  async preload(events: NoteEvent[] = []): Promise<void> {
+    this.ensureContext();
+    await this.loadRequestedBanks(events);
+  }
+
+  /** True once every sample this score needs is decoded and ready to schedule. */
+  isPrepared(events: NoteEvent[] = []): boolean {
+    if (!this.context) return false;
+    for (const bank of this.requestedBanks(events)) {
+      if (!this.sampleBuffers.has(bank) && !this.failedBanks.has(bank)) return false;
+    }
+    return true;
+  }
+
+  async prepare(events: NoteEvent[] = []): Promise<void> {
+    this.ensureContext();
+    if (this.context && this.context.state !== "running") await this.context.resume();
+    await this.loadRequestedBanks(events);
+  }
+
+  private requestedBanks(events: NoteEvent[]): Set<SampleBankId> {
+    const requested = new Set<SampleBankId>(["clarinet"]);
+    for (const event of events) {
+      const bank = sampleBankFor(event);
+      if (bank) requested.add(bank);
+    }
+    return requested;
+  }
+
+  private async loadRequestedBanks(events: NoteEvent[]): Promise<void> {
+    await Promise.all(Array.from(this.requestedBanks(events), (bank) => this.loadSampleBank(bank)));
+  }
+
+  private ensureContext(): void {
+    if (!this.context) {
+      this.context = new AudioContext({ latencyHint: "interactive" });
+      const compressor = this.context.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 8;
+      compressor.ratio.value = 5;
+      compressor.attack.value = .006;
+      compressor.release.value = .16;
+
+      const masterGain = this.context.createGain();
+      masterGain.gain.value = .9;
+      compressor.connect(masterGain);
+      masterGain.connect(this.context.destination);
+
+      this.clarinetGain = this.context.createGain();
+      this.backgroundGain = this.context.createGain();
+      this.metronomeGain = this.context.createGain();
+
+      // Keep the soloist centred and present without making the ensemble harsh.
+      const clarinetPresence = this.context.createBiquadFilter();
+      clarinetPresence.type = "peaking";
+      clarinetPresence.frequency.value = 1850;
+      clarinetPresence.Q.value = .75;
+      clarinetPresence.gain.value = 2.5;
+      this.clarinetGain.connect(clarinetPresence);
+      clarinetPresence.connect(compressor);
+
+      const backgroundTone = this.context.createBiquadFilter();
+      backgroundTone.type = "lowpass";
+      backgroundTone.frequency.value = 5200;
+      backgroundTone.Q.value = .45;
+      this.backgroundGain.connect(backgroundTone);
+      backgroundTone.connect(compressor);
+      this.metronomeGain.connect(compressor);
+
+      // A warmer fallback than a plain square wave if the sample cannot load.
+      const real = new Float32Array(16);
+      const imag = new Float32Array([0, 1, .07, .46, .035, .23, .025, .13, .018, .075, .012, .04, .009, .022, .006, .012]);
+      this.periodicWave = this.context.createPeriodicWave(real, imag, { disableNormalization: false });
+    }
+  }
+
+  setVolumes(clarinet: number, background: number, metronome: number): void {
+    if (!this.context) return;
+    const now = this.context.currentTime;
+    this.clarinetGain?.gain.setTargetAtTime(clarinet * 1.06, now, .025);
+    this.backgroundGain?.gain.setTargetAtTime(background * .43, now, .025);
+    this.metronomeGain?.gain.setTargetAtTime(metronome * .34, now, .02);
+  }
+
+  private async loadSampleBank(bankId: SampleBankId): Promise<void> {
+    if (!this.context || this.sampleBuffers.has(bankId)) return;
+    if (!this.samplePromises.has(bankId)) {
+      const context = this.context;
+      const definition = sampleBanks[bankId];
+      const promise = fetch(definition.url)
+        .then((response) => {
+          if (!response.ok) throw new Error(`${bankId} sample HTTP ${response.status}`);
+          return response.arrayBuffer();
+        })
+        .then((encoded) => context.decodeAudioData(encoded))
+        .then((decoded) => { this.sampleBuffers.set(bankId, decoded); })
+        .catch(() => {
+          // Playback must remain usable offline even if an old cached build is
+          // missing the new asset; scheduleNote will use the synth fallback.
+          this.sampleBuffers.delete(bankId);
+          this.failedBanks.add(bankId);
+        });
+      this.samplePromises.set(bankId, promise);
+    }
+    await this.samplePromises.get(bankId);
+  }
+
+  private playRequest = 0;
+
+  async play(options: EngineOptions): Promise<void> {
+    const request = ++this.playRequest;
+    await this.prepare(options.events);
+    if (request !== this.playRequest) return;
+    this.stopSources();
+    if (!this.context) return;
+    this.anchorTime = this.context.currentTime + .045;
+    this.anchorBeat = options.startBeat;
+    this.bpm = options.bpm;
+    this.speed = options.speed;
+    this.tempoMap = normalizedTempoMap(options.tempoMap, options.bpm);
+    this.playbackStartBeat = options.startBeat;
+    this.playbackStopBeat = options.stopBeat;
+    this.anchorScoreSeconds = scoreSecondsAtBeat(options.startBeat, this.tempoMap, options.bpm);
+    this.queuedEvents = [...options.events].sort((a, b) => a.startBeat - b.startBeat);
+    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > options.startBeat);
+    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
+    this.scheduleWindow();
+    this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
+  }
+
+  currentBeat(): number {
+    if (!this.context) return this.anchorBeat;
+    const scoreSeconds = this.anchorScoreSeconds
+      + Math.max(0, this.context.currentTime - this.anchorTime) * this.speed;
+    return beatAtScoreSeconds(scoreSeconds, this.tempoMap, this.bpm);
+  }
+
+  stop(): void {
+    this.playRequest++;
+    this.stopSources();
+  }
+
+  private stopSources(): void {
+    if (this.schedulerTimer !== null) window.clearInterval(this.schedulerTimer);
+    this.schedulerTimer = null;
+    this.queuedEvents = [];
+    this.nextEventIndex = 0;
+    this.activeNodes.forEach((node) => {
+      try { node.stop(); } catch { /* already stopped */ }
+    });
+    this.activeNodes.clear();
+  }
+
+  private trackNode(node: AudioScheduledSourceNode): void {
+    this.activeNodes.add(node);
+    node.addEventListener("ended", () => this.activeNodes.delete(node), { once: true });
+  }
+
+  private scheduleWindow(): void {
+    if (!this.context || !this.queuedEvents.length) return;
+    const nowBeat = Math.max(this.playbackStartBeat, this.currentBeat());
+    const nowScoreSeconds = scoreSecondsAtBeat(nowBeat, this.tempoMap, this.bpm);
+    const scheduleThrough = Math.min(
+      this.playbackStopBeat,
+      beatAtScoreSeconds(nowScoreSeconds + Math.max(4, 8 * this.speed), this.tempoMap, this.bpm),
+    );
+    while (this.nextEventIndex < this.queuedEvents.length) {
+      const event = this.queuedEvents[this.nextEventIndex];
+      if (event.startBeat >= scheduleThrough) break;
+      this.nextEventIndex += 1;
+      const eventEnd = event.startBeat + event.durationBeats;
+      if (eventEnd <= nowBeat || event.startBeat >= this.playbackStopBeat) continue;
+      const clippedStart = Math.max(event.startBeat, nowBeat, this.playbackStartBeat);
+      const clippedEnd = Math.min(eventEnd, this.playbackStopBeat);
+      const when = Math.max(
+        this.context.currentTime + .012,
+        this.anchorTime + (
+          scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm) - this.anchorScoreSeconds
+        ) / this.speed,
+      );
+      const duration = Math.max(.025, (
+        scoreSecondsAtBeat(clippedEnd, this.tempoMap, this.bpm)
+        - scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm)
+      ) / this.speed);
+      this.scheduleNote(event, when, duration);
+    }
+    if (this.nextEventIndex >= this.queuedEvents.length && this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+
+  private scheduleNote(event: NoteEvent, when: number, duration: number): void {
+    if (!this.context) return;
+    const output = event.track === "clarinet"
+      ? this.clarinetGain
+      : event.track === "background" ? this.backgroundGain : this.metronomeGain;
+    if (!output) return;
+
+    const sampleBank = sampleBankFor(event);
+    if (sampleBank && this.scheduleSampledInstrument(sampleBank, event, when, duration, output)) return;
+
+    const frequency = 440 * 2 ** ((event.midi - 69) / 12);
+
+    const oscillator = this.context.createOscillator();
+    const envelope = this.context.createGain();
+    const filter = this.context.createBiquadFilter();
+    oscillator.frequency.value = frequency;
+    filter.type = "lowpass";
+    const backgroundFilter = event.instrumentFamily === "brass" ? 3200
+      : event.instrumentFamily === "strings" ? 2800
+      : event.instrumentFamily === "woodwind" ? 3800
+      : event.instrumentFamily === "keyboard" ? 4600
+      : 2600;
+    filter.frequency.value = event.track === "clarinet" ? Math.min(6200, 2800 + frequency * 4) : backgroundFilter;
+    filter.Q.value = event.track === "clarinet" ? 1.4 : event.instrumentFamily === "brass" ? 1.1 : .7;
+
+    if (event.track === "clarinet" && this.periodicWave) {
+      oscillator.setPeriodicWave(this.periodicWave);
+    } else if (event.track === "metronome") {
+      oscillator.type = "square";
+    } else if (event.instrumentFamily === "strings") {
+      oscillator.type = "sawtooth";
+    } else if (event.instrumentFamily === "brass") {
+      oscillator.type = "sawtooth";
+    } else if (event.instrumentFamily === "percussion") {
+      oscillator.type = "square";
+    } else if (event.instrumentFamily === "woodwind" || event.instrumentFamily === "voice") {
+      oscillator.type = "sine";
+    } else {
+      oscillator.type = "triangle";
+    }
+
+    const backgroundAttack = event.instrumentFamily === "strings" ? .055
+      : event.instrumentFamily === "brass" ? .025
+      : .018;
+    const attack = event.legato ? .008 : event.track === "clarinet" ? .032 : backgroundAttack;
+    const normalRelease = event.track === "clarinet" ? .12 : event.instrumentFamily === "strings" ? .28 : .2;
+    const release = Math.min(event.legato ? .045 : normalRelease, duration * .35);
+    const peak = event.velocity * (event.ensembleGain ?? 1);
+    envelope.gain.setValueAtTime(.0001, when);
+    envelope.gain.exponentialRampToValueAtTime(Math.max(.001, peak), when + Math.min(attack, duration * .25));
+    envelope.gain.setValueAtTime(Math.max(.001, peak * .82), Math.max(when + attack, when + duration - release));
+    envelope.gain.exponentialRampToValueAtTime(.0001, when + duration);
+
+    oscillator.connect(filter);
+    filter.connect(envelope);
+    this.connectWithStereoPlacement(envelope, output, event);
+    oscillator.start(when);
+    oscillator.stop(when + duration + .02);
+    this.trackNode(oscillator);
+  }
+
+  private scheduleSampledInstrument(
+    bankId: SampleBankId,
+    event: NoteEvent,
+    when: number,
+    duration: number,
+    output: AudioNode,
+  ): boolean {
+    const buffer = this.sampleBuffers.get(bankId);
+    if (!this.context || !buffer) return false;
+    const definition = sampleBanks[bankId];
+
+    let sampleIndex = 0;
+    let smallestDistance = Number.POSITIVE_INFINITY;
+    definition.midiNotes.forEach((midi, index) => {
+      const distance = Math.abs(event.midi - midi);
+      if (distance < smallestDistance) {
+        sampleIndex = index;
+        smallestDistance = distance;
+      }
+    });
+
+    const source = this.context.createBufferSource();
+    const envelope = this.context.createGain();
+    const warmth = this.context.createBiquadFilter();
+    const sampleMidi = definition.midiNotes[sampleIndex];
+    const playbackRate = 2 ** ((event.midi - sampleMidi) / 12);
+    const sampleOffset = sampleIndex * definition.strideSeconds;
+    const usableDuration = definition.soundSeconds / playbackRate;
+
+    source.buffer = buffer;
+    source.playbackRate.setValueAtTime(playbackRate, when);
+    if (duration > usableDuration - .08) {
+      // Loop an integer number of fundamental cycles from the stable portion
+      // of the sample. Matching phase greatly reduces clicks on long notes.
+      const sampleFrequency = 440 * 2 ** ((sampleMidi - 69) / 12);
+      const loopStartInSample = definition.soundSeconds >= 6 ? 3 : .38;
+      const desiredLoopLength = definition.soundSeconds >= 6 ? 4.3 : .72;
+      const loopCycles = Math.max(1, Math.floor(sampleFrequency * desiredLoopLength));
+      source.loop = true;
+      source.loopStart = sampleOffset + loopStartInSample;
+      source.loopEnd = Math.min(
+        sampleOffset + definition.soundSeconds - .12,
+        source.loopStart + loopCycles / sampleFrequency,
+      );
+    }
+
+    warmth.type = "lowpass";
+    warmth.frequency.value = Math.min(definition.cutoff, definition.cutoff * .65 + event.midi * 28);
+    warmth.Q.value = .3;
+
+    const attack = event.legato ? .006 : bankId === "electric-guitar" || bankId === "electric-bass" ? .006 : .014;
+    const release = Math.min(event.legato ? .06 : bankId === "timpani" ? .28 : .14, duration * .4);
+    const peak = Math.max(.05, event.velocity * definition.gain * (event.ensembleGain ?? 1));
+    envelope.gain.setValueAtTime(.0001, when);
+    envelope.gain.exponentialRampToValueAtTime(peak, when + Math.min(attack, duration * .22));
+    envelope.gain.setValueAtTime(peak * .94, Math.max(when + attack, when + duration - release));
+    envelope.gain.exponentialRampToValueAtTime(.0001, when + duration);
+
+    source.connect(warmth);
+    warmth.connect(envelope);
+    this.connectWithStereoPlacement(envelope, output, event);
+    source.start(when, sampleOffset);
+    source.stop(when + duration + .025);
+    this.trackNode(source);
+    return true;
+  }
+
+  private connectWithStereoPlacement(input: AudioNode, output: AudioNode, event: NoteEvent): void {
+    if (!this.context || event.track !== "background" || !event.partId) {
+      input.connect(output);
+      return;
+    }
+    const panner = this.context.createStereoPanner();
+    let hash = 0;
+    for (const character of event.partId) hash = (hash * 31 + character.charCodeAt(0)) | 0;
+    const familyCentre = event.instrumentFamily === "woodwind" ? -.18
+      : event.instrumentFamily === "brass" ? .18
+      : event.instrumentFamily === "keyboard" ? -.08
+      : 0;
+    const variation = ((Math.abs(hash) % 101) / 100 - .5) * .34;
+    panner.pan.value = Math.max(-.62, Math.min(.62, familyCentre + variation));
+    input.connect(panner);
+    panner.connect(output);
+  }
+}

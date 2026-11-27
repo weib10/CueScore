@@ -1,0 +1,30 @@
+# CueScore — Windows source
+
+The Git repository is the authoritative source. Since 2026-11-23, development, tests and release builds run on a separate Windows development machine; the service PC only runs deployed releases and is not edited directly. Do not require a Mac, AppleScript, Swift/PDFKit or zsh to build, test, deploy or run the application. Historical audit directories outside this tree are references only.
+
+## Data boundaries
+
+- Never copy runtime library, cache, YouTube settings or pairing credentials into source or releases.
+- Original PDFs are read-only. No private scores enter Git or uploads.
+- Never inspect, print, copy or edit access-control.json or other credentials.
+- Automatic recognition produces draft scores; the player allows switching between the real PDF/scan and the recognized MusicXML notation.
+- Only public synthetic fixtures belong in tests and source archives.
+- Trusted private networks only; no public hosting or Tailscale Funnel.
+
+## Source ownership
+
+- Canonical backend: workbench/player-spike/backend/server.py.
+- Platform integration: windows/run-windows.py.
+- Frontend: workbench/player-spike/portable-src and site/app.
+- windows/server.py is a generated release copy; refresh it while packaging.
+- Windows is primary. Remove obsolete platform commands instead of emulating macOS.
+- Preserve ASCII recognition staging and explicit UTF-8 subprocess decoding.
+- Serialize PDFium operations including cleanup and complete state mutations.
+- Keep cancellation and queue behavior covered by regression tests.
+
+## Verification and release
+
+Use Python 3.12, Node 22.13+ and pnpm 10.17.1 with locked dependencies.
+Follow README.md and build-windows.py. Frontend changes require a build before rendered-html tests, all frontend tests, TypeScript and ESLint. Backend tests use temporary synthetic installations, never the live library.
+
+Build into a new empty output directory using explicit asset allowlists. Verify source consistency and isolated HTTP behavior. DEPLOYMENT.json records exact runtime and asset hashes. Deploy only application files; preserve private data, back up application files, defer during recognition, verify health and roll back failed startup.

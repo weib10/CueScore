@@ -1,0 +1,882 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+
+const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
+const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
+const recognizedScoreSourceUrl = new URL("../app/RecognizedScore.tsx", import.meta.url);
+const totalScoreSourceUrl = new URL("../app/TotalScoreReview.tsx", import.meta.url);
+const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
+const globalsCssUrl = new URL("../app/globals.css", import.meta.url);
+const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
+const indexHtmlUrl = new URL("../../portable-src/index.html", import.meta.url);
+
+function syntheticModule(context, exports) {
+  return new vm.SyntheticModule(Object.keys(exports), function initialize() {
+    for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+  }, { context });
+}
+
+async function compileTsModule(url, fileName, context, link) {
+  const source = await readFile(url, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName,
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: url.href,
+    importModuleDynamically: link?.dynamic,
+  });
+  await mod.link(link?.static ?? (() => { throw new Error(`Unexpected import in ${fileName}`); }));
+  await mod.evaluate();
+  return mod;
+}
+
+const twoBarScore = {
+  song: {
+    songId: "two-bar",
+    title: "Two Bar Test",
+    subtitle: "Clarinet 3",
+    bpm: 80,
+    totalBeats: 8,
+    pdfUrl: "/score.pdf",
+    totalPdfUrl: "/total.pdf",
+    hasBackground: true,
+  },
+  timeline: [
+    { occurrenceId: "occ-1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 },
+    { occurrenceId: "occ-2", printedMeasureId: "m2", printedNumber: 2, startBeat: 4, endBeat: 8, pass: 1 },
+  ],
+  measureRects: [
+    { printedMeasureId: "m1", printedNumber: 1, pageIndex: 0, rect: { x: 0.1, y: 0.1, width: 0.4, height: 0.1 } },
+    { printedMeasureId: "m2", printedNumber: 2, pageIndex: 0, rect: { x: 0.5, y: 0.1, width: 0.4, height: 0.1 } },
+  ],
+  clarinetEvents: [],
+  backgroundEvents: [],
+  metronomeEvents: [],
+};
+
+async function mountPracticePlayer(props) {
+  const listeners = new Map();
+  const storedValues = new Map();
+  const fakeWindow = {
+    location: { origin: "http://192.168.0.10:3000" },
+    addEventListener: (type, handler) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(handler);
+    },
+    removeEventListener: (type, handler) => {
+      listeners.get(type)?.delete(handler);
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => undefined,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => undefined,
+  };
+  const context = vm.createContext({
+    cancelAnimationFrame: () => undefined,
+    console,
+    window: fakeWindow,
+    localStorage: {
+      getItem: (key) => storedValues.get(key) ?? null,
+      setItem: (key, value) => storedValues.set(key, value),
+    },
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => 1,
+    setTimeout,
+    clearTimeout,
+  });
+  fakeWindow.localStorage = context.localStorage;
+
+  const audioEngines = [];
+  class FakePracticeAudioEngine {
+    constructor() {
+      this.stopCalls = 0;
+      this.playCalls = 0;
+      this.playHistory = [];
+      this.volumesHistory = [];
+      this.beat = 0;
+      this.prepared = true;
+      audioEngines.push(this);
+    }
+    isPrepared() { return this.prepared; }
+    async preload() { this.prepared = true; }
+    async prepare() { this.prepared = true; }
+    setVolumes(clarinet, background, metronome) {
+      this.volumesHistory.push({ clarinet, background, metronome });
+    }
+    async play(options) {
+      this.playCalls += 1;
+      this.playHistory.push(options);
+      this.beat = options.startBeat;
+    }
+    currentBeat() { return this.beat; }
+    stop() { this.stopCalls += 1; }
+  }
+
+  const { hooks, render } = createHookRuntime();
+  const practiceStatusModule = await compileTsModule(practiceStatusSourceUrl, "practiceStatus.ts", context);
+  const totalScoreType = function FakeTotalScoreReview() {};
+  const fakeReact = {
+    ...hooks,
+    useId: () => "test-id",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["./audioEngine", syntheticModule(context, { PracticeAudioEngine: FakePracticeAudioEngine })],
+    ["./IndependentMetronome", syntheticModule(context, { IndependentMetronome: function FakeIndependentMetronome() {} })],
+    ["./metronome", await compileTsModule(new URL("../app/metronome.ts", import.meta.url), "metronome.ts", context)],
+    ["./PdfScore", syntheticModule(context, { PdfScore: function FakePdfScore() {} })],
+    ["./RecognizedScore", syntheticModule(context, { RecognizedScore: function FakeRecognizedScore() {} })],
+    ["./practiceStatus", practiceStatusModule],
+    ["./TotalScoreReview", syntheticModule(context, { TotalScoreReview: totalScoreType })],
+    ["./testSong", syntheticModule(context, {
+      backgroundEvents: [],
+      clarinetEvents: [],
+      measureRects: [],
+      metronomeEvents: [],
+      testSong: {},
+      timeline: [],
+    })],
+    ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: function FakeYouTubePlayer() {} })],
+    ["./youtubeTypes", syntheticModule(context, {
+      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
+      orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
+    })],
+  ]);
+
+  const playerModule = await compileTsModule(playerSourceUrl, "PracticePlayer.tsx", context, {
+    static: (specifier) => {
+      const dep = modules.get(specifier);
+      if (!dep) throw new Error(`Unexpected import: ${specifier}`);
+      return dep;
+    },
+  });
+
+  let currentProps = props;
+  const rerender = (nextProps = currentProps) => {
+    currentProps = nextProps;
+    return render(playerModule.namespace.PracticePlayer, currentProps);
+  };
+  return {
+    audioEngines,
+    storedValues,
+    totalScoreType,
+    tree: rerender(),
+    rerender,
+    dispatchKey: (event) => {
+      for (const handler of listeners.get("keydown") ?? []) handler(event);
+    },
+  };
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settledAfterPaint = async () => { for (let turn = 0; turn < 4; turn += 1) await settled(); };
+
+function collectTextOrder(node, out = []) {
+  if (!node) return out;
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) collectTextOrder(child, out);
+    return out;
+  }
+  if (typeof node === "object" && node.props) {
+    collectTextOrder(node.props.children, out);
+  }
+  return out;
+}
+
+test("1. control panel DOM order puts transport first and globals.css has no stale order rules", async () => {
+  const css = await readFile(globalsCssUrl, "utf8");
+  for (const selector of [
+    ".youtube-card", ".now-card", ".player-message",
+    ".youtube-speed-card", ".youtube-source-card", ".youtube-pairing-card",
+    ".segment-setup-card", ".guide-card",
+  ]) {
+    const escaped = selector.replace(".", "\\.");
+    const match = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`, "g")) ?? [];
+    for (const block of match) {
+      assert.doesNotMatch(block, /\border\s*:/, `${selector} must not use CSS order`);
+    }
+  }
+  assert.match(css, /\.practice-app\s*\{[^}]*100dvh/);
+  const mobileBlock = css.slice(css.indexOf("@media (max-width: 700px)"));
+  assert.match(mobileBlock, /\.practice-app\s*\{[^}]*height:\s*auto/);
+
+  const { tree } = await mountPracticePlayer({ data: twoBarScore });
+  const controlPanel = findElement(tree, (node) => node.type === "aside" && node.props?.className === "control-panel");
+  assert.ok(controlPanel);
+  const children = (Array.isArray(controlPanel.props.children) ? controlPanel.props.children : [controlPanel.props.children])
+    .flat(Infinity)
+    .filter((child) => child && typeof child === "object");
+
+  assert.match(String(children[0]?.props?.className ?? ""), /\blocal-transport-card\b/);
+  const textOrder = collectTextOrder(controlPanel).join(" ");
+  const posTransport = textOrder.indexOf("樂譜播放");
+  const posSpeed = textOrder.indexOf("樂譜速度");
+  const posMixer = textOrder.indexOf("樂譜混音");
+  const posLoop = textOrder.indexOf("樂譜 A–B 循環");
+  const posYoutube = textOrder.indexOf("YouTube 伴奏");
+  assert.ok(posTransport >= 0 && posTransport < posSpeed, "transport must appear before speed");
+  assert.ok(posSpeed < posMixer, "speed must appear before mixer");
+  assert.ok(posMixer < posLoop, "mixer must appear before A-B loop");
+  assert.ok(posLoop < posYoutube, "A-B loop must appear before YouTube section");
+});
+
+test("2. narrow-viewport media query does not globally hide .quiet-button", async () => {
+  const css = await readFile(globalsCssUrl, "utf8");
+  const mobileBlock = css.slice(css.indexOf("@media (max-width: 700px)"));
+  assert.doesNotMatch(mobileBlock, /(?:^|\n)[ \t]*\.quiet-button\s*\{\s*display:\s*none\s*;?\s*\}/);
+});
+
+test("3. YouTube sidebar collapses, removes .media-bar, and adapts pairing UI", async () => {
+  const noVideos = await mountPracticePlayer({ data: twoBarScore, canManageLibrary: true });
+  assert.equal(findElement(noVideos.tree, (node) => node.props?.className === "media-bar"), null);
+  const ytSection = findElement(noVideos.tree, (node) => (
+    typeof node.props?.className === "string" && node.props.className.includes("youtube-section")
+  ));
+  assert.ok(ytSection, "should render unified .youtube-section");
+  const toggleBtn = findElement(ytSection, (node) => node.type === "button" && "aria-expanded" in node.props);
+  assert.ok(toggleBtn);
+  assert.equal(toggleBtn.props["aria-expanded"], false, "collapsed by default when no paired or unpaired videos");
+  assert.equal(findElement(ytSection, (node) => node.props?.["aria-label"] === "選擇要配對的 YouTube 影片"), null);
+
+  // When a video is paired AND unpaired videos exist, pairing form stays tucked behind toggle.
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["v1", "v2"],
+    videos: {
+      v1: { videoId: "v1", songId: "two-bar", title: "Paired Video", segments: [] },
+      v2: { videoId: "v2", songId: null, title: "Unpaired Video", segments: [] },
+    },
+  };
+  const withPaired = await mountPracticePlayer({ data: twoBarScore, canManageLibrary: true, youtubeLibrary });
+  const pairedSection = findElement(withPaired.tree, (node) => (
+    typeof node.props?.className === "string" && node.props.className.includes("youtube-section")
+  ));
+  const pairedToggle = findElement(pairedSection, (node) => node.type === "button" && "aria-expanded" in node.props);
+  assert.equal(pairedToggle.props["aria-expanded"], true, "open by default when paired video exists");
+  assert.equal(
+    findElement(pairedSection, (node) => node.props?.["aria-label"] === "選擇要配對的 YouTube 影片"),
+    null,
+    "pairing form should be hidden behind toggle once a video is paired",
+  );
+  const showPairBtn = findElement(pairedSection, (node) => (
+    node.type === "button" && String(node.props.children).includes("配對其他 YouTube 影片")
+  ));
+  assert.ok(showPairBtn, "should offer toggle button to pair another video");
+  showPairBtn.props.onClick();
+  const expandedPairing = withPaired.rerender();
+  assert.ok(
+    findElement(expandedPairing, (node) => node.props?.["aria-label"] === "選擇要配對的 YouTube 影片"),
+    "clicking pairing toggle reveals the pairing form",
+  );
+});
+
+test("4. measure seeking (-1 / +1 / restart) jumps to exact startBeat", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
+
+  // Seek to bar 2 (beat 4)
+  const nextBtn = findElement(rendered.tree, (node) => node.type === "button" && node.props["aria-label"] === "下一小節");
+  nextBtn.props.onClick();
+  assert.equal(slider().props.value, 4, "+1 from bar 1 must seek to exact beat 4");
+
+  // Step back to bar 1 (beat 0, not 3.99)
+  const prevBtn = findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "上一小節");
+  prevBtn.props.onClick();
+  assert.equal(slider().props.value, 0, "-1 from bar 2 must seek to exact beat 0");
+
+  // Move to beat 5 and click restart
+  slider().props.onChange({ target: { value: "5" } });
+  assert.equal(slider().props.value, 5);
+  const restartBtn = findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "回到開頭");
+  assert.ok(restartBtn, "should render 回到開頭 button");
+  restartBtn.props.onClick();
+  assert.equal(slider().props.value, 0, "回到開頭 must seek to beat 0");
+});
+
+test("5. multi-tempo clock calculation honors song.tempoMap", async () => {
+  const multiTempo = {
+    ...twoBarScore,
+    song: {
+      ...twoBarScore.song,
+      bpm: 60,
+      totalBeats: 8,
+      tempoMap: [{ beat: 0, bpm: 60 }, { beat: 4, bpm: 120 }],
+    },
+  };
+  const rendered = await mountPracticePlayer({ data: multiTempo });
+  const readout = findElement(rendered.tree, (node) => node.props?.className === "time-readout");
+  assert.ok(readout);
+  const text = collectTextOrder(readout).join("");
+  assert.match(text, /0:06/, "4 beats @ 60 BPM (4s) + 4 beats @ 120 BPM (2s) = 0:06");
+});
+
+test("6. A-B loop swaps reversed B and jumps into loop on playback start", async () => {
+  const threeBarScore = {
+    ...twoBarScore,
+    song: { ...twoBarScore.song, totalBeats: 12 },
+    timeline: [
+      { occurrenceId: "occ-1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 },
+      { occurrenceId: "occ-2", printedMeasureId: "m2", printedNumber: 2, startBeat: 4, endBeat: 8, pass: 1 },
+      { occurrenceId: "occ-3", printedMeasureId: "m3", printedNumber: 3, startBeat: 8, endBeat: 12, pass: 1 },
+    ],
+  };
+  const rendered = await mountPracticePlayer({ data: threeBarScore });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
+  const loopButtons = () => findElements(
+    findElement(rendered.rerender(), (node) => node.props?.className === "loop-actions"),
+    (node) => node.type === "button",
+  );
+
+  // Seek to bar 3 (beat 8) and set A
+  slider().props.onChange({ target: { value: "8" } });
+  loopButtons()[0].props.onClick();
+  // Seek to bar 1 (beat 0) and set B (earlier than A)
+  slider().props.onChange({ target: { value: "0" } });
+  loopButtons()[1].props.onClick();
+
+  const updatedButtons = loopButtons();
+  assert.ok(findByText(updatedButtons[0], "第 1 小節"), "swapped A should show bar 1");
+  assert.ok(findByText(updatedButtons[1], "第 3 小節"), "swapped B should show bar 3");
+
+  // Clear, set loop [8, 12], seek to beat 0, and press play
+  findElement(rendered.rerender(), (node) => node.props?.className === "clear-loop").props.onClick();
+  slider().props.onChange({ target: { value: "8" } });
+  loopButtons()[0].props.onClick();
+  loopButtons()[1].props.onClick();
+  slider().props.onChange({ target: { value: "0" } });
+
+  const playBtn = findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+  playBtn.props.onClick();
+  await settled();
+  assert.equal(rendered.audioEngines[0].playHistory[0].startBeat, 8, "playback starting outside loop jumps to loop start");
+});
+
+test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores volume", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const bpmSlider = findElement(rendered.tree, (node) => node.type === "input" && node.props["aria-label"] === "樂譜 BPM");
+  bpmSlider.props.onChange({ target: { value: "95" } });
+  let updated = rendered.rerender();
+  assert.ok(findElement(updated, (node) => node.type === "output" && node.props.children === "95 BPM"));
+
+  const resetBtn = findElement(updated, (node) => (
+    node.type === "button" && String(node.props.children).includes("原速")
+  ));
+  assert.ok(resetBtn, "should render clickable 原速 button");
+  resetBtn.props.onClick();
+  updated = rendered.rerender();
+  assert.ok(findElement(updated, (node) => node.type === "output" && node.props.children === "80 BPM"));
+
+  // Set Clarinet 3 volume to 0.75, mute, then unmute
+  const clarinetSlider = findElement(updated, (node) => (
+    node.type === "input" && node.props.type === "range" && node.props["aria-label"] === "Clarinet 3 音量"
+  ));
+  assert.ok(clarinetSlider, "Clarinet 3 slider should have accessible label");
+  clarinetSlider.props.onChange({ target: { value: "0.75" } });
+  updated = rendered.rerender();
+
+  const muteBtn = findElement(updated, (node) => (
+    node.type === "button" && node.props["aria-label"] === "靜音 Clarinet 3"
+  ));
+  assert.ok(muteBtn, "should render 1-tap mute button for Clarinet 3");
+  muteBtn.props.onClick();
+  updated = rendered.rerender();
+  const mutedSlider = findElement(updated, (node) => node.props?.["aria-label"] === "Clarinet 3 音量");
+  assert.equal(mutedSlider.props.value, 0, "mute should set Clarinet 3 volume to 0");
+
+  const unmuteBtn = findElement(updated, (node) => (
+    node.type === "button" && node.props["aria-label"] === "取消靜音 Clarinet 3"
+  ));
+  assert.ok(unmuteBtn);
+  unmuteBtn.props.onClick();
+  updated = rendered.rerender();
+  const restoredSlider = findElement(updated, (node) => node.props?.["aria-label"] === "Clarinet 3 音量");
+  assert.equal(restoredSlider.props.value, 0.75, "unmute should restore previous non-zero volume");
+});
+
+test("8. keyboard ArrowRight/ArrowLeft step measures and Space is ignored while TotalScoreReview is open", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
+
+  rendered.dispatchKey({ code: "ArrowRight", key: "ArrowRight", target: {}, preventDefault() {} });
+  assert.equal(slider().props.value, 4, "ArrowRight steps to next measure");
+
+  rendered.dispatchKey({ code: "ArrowLeft", key: "ArrowLeft", target: {}, preventDefault() {} });
+  assert.equal(slider().props.value, 0, "ArrowLeft steps to previous measure");
+
+  // Open TotalScoreReview
+  const totalBtn = findElement(rendered.rerender(), (node) => node.type === "button" && node.props.children === "查看總譜 PDF");
+  totalBtn.props.onClick();
+  const withModal = rendered.rerender();
+  assert.ok(findElement(withModal, (node) => node.type === rendered.totalScoreType));
+
+  rendered.dispatchKey({ code: "Space", key: " ", target: {}, preventDefault() {} });
+  await settled();
+  assert.equal(rendered.audioEngines[0].playCalls, 0, "Space must be ignored while TotalScoreReview is open");
+});
+
+test("9. import modal isolates errors inside modal and resets state on close", async () => {
+  const listeners = new Map();
+  const fakeWindow = {
+    requestAnimationFrame: (cb) => { setTimeout(cb, 0); return 1; },
+    setTimeout, clearTimeout,
+    setInterval: () => 1, clearInterval: () => undefined,
+    confirm: () => true,
+    location: { origin: "http://192.168.0.10:3000", hash: "" },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const context = vm.createContext({
+    console, setTimeout, clearTimeout, window: fakeWindow,
+    FormData: class FakeFormData {},
+    fetch: async (url) => {
+      if (String(url) === "/api/songs") return { ok: true, status: 200, json: async () => ({ songs: [], canWrite: true }) };
+      if (String(url) === "/api/import") return { ok: false, status: 400, json: async () => ({ error: "起始頁超過總頁數" }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  const { hooks, render } = createHookRuntime();
+  const practiceStatusModule = await compileTsModule(practiceStatusSourceUrl, "practiceStatus.ts", context);
+  const fakeReact = {
+    ...hooks,
+    useId: () => "test-id",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: function FakePracticePlayer() {} })],
+    ["../site/app/practiceStatus", practiceStatusModule],
+    ["../site/app/TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],
+    ["../site/app/youtubeTypes", syntheticModule(context, {
+      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
+      normalizeYouTubeLibrary: (v) => v ?? { playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} },
+    })],
+    ["./ErrorBoundary", syntheticModule(context, { ErrorBoundary: ({ children }) => children })],
+    ["./songParser", syntheticModule(context, {
+      songDataFromMusicXml: () => ({ song: { songId: "s" } }),
+      normalizeSongManifest: (s) => s,
+      resolveSongAssetUrl: (id, p) => `/library/${id}/${p}`,
+    })],
+  ]);
+  const libMod = await compileTsModule(librarySourceUrl, "LibraryApp.tsx", context, {
+    static: (specifier) => modules.get(specifier),
+    dynamic: async (specifier) => {
+      if (specifier === "pdfjs-dist") {
+        const mod = syntheticModule(context, {
+          GlobalWorkerOptions: {},
+          getDocument: () => ({ promise: Promise.resolve({ numPages: 5 }), destroy: async () => {} }),
+        });
+        await mod.link(() => { throw new Error("Unexpected import"); });
+        await mod.evaluate();
+        return mod;
+      }
+      throw new Error(`Unexpected dynamic import: ${specifier}`);
+    },
+  });
+  const rerender = () => render(libMod.namespace.LibraryApp, {});
+  rerender();
+  await settled();
+  const openModalBtn = findElement(rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜");
+  openModalBtn.props.onClick();
+
+  const modalTree = rerender();
+  const fileInput = findElement(modalTree, (node) => node.type === "input" && node.props.name === "part");
+  await fileInput.props.onChange({ currentTarget: { files: [{ arrayBuffer: async () => new ArrayBuffer(4) }] } });
+  await settledAfterPaint();
+
+  const withPages = rerender();
+  const endInput = findElement(withPages, (node) => node.type === "input" && node.props.name === "pageEnd");
+  assert.equal(endInput.props.value, "5");
+
+  const form = findElement(withPages, (node) => node.type === "form" && node.props.className === "import-modal");
+  await form.props.onSubmit({ preventDefault() {}, currentTarget: form });
+  await settled();
+
+  const errored = rerender();
+  const formAfterError = findElement(errored, (node) => node.type === "form" && node.props.className === "import-modal");
+  assert.ok(
+    findElement(formAfterError, (node) => node.props?.role === "alert" && String(node.props.children).includes("起始頁超過總頁數")),
+    "import error must render inside .import-modal with role='alert'",
+  );
+
+  // Close and reopen modal -> resets pageCount, pageStart, pageEnd, importError, and disables submit
+  const cancelBtn = findElement(formAfterError, (node) => node.type === "button" && node.props.children === "取消");
+  cancelBtn.props.onClick();
+  rerender();
+  findElement(rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+  const reopened = rerender();
+  const reopenedForm = findElement(reopened, (node) => node.type === "form" && node.props.className === "import-modal");
+  assert.equal(findElement(reopenedForm, (node) => node.props?.role === "alert"), null, "importError should clear on close");
+  assert.equal(findElement(reopenedForm, (node) => node.props?.name === "pageStart").props.value, "1");
+  assert.equal(findElement(reopenedForm, (node) => node.props?.name === "pageEnd").props.value, "");
+  const submitBtn = findElement(reopenedForm, (node) => node.props?.className === "primary-button");
+  assert.equal(submitBtn.props.disabled, true, "submit must be disabled until a new PDF is chosen");
+});
+
+test("10. URL hash routing syncs open song, back navigation, and initial deep link", async () => {
+  const readySong = {
+    id: "song-1", title: "Test Song", status: "review", statusText: "ok",
+    practiceStatus: "todo", pageUrls: ["/p1.png"], musicXml: "c3.xml",
+    measureMap: null, totalMusicXml: null, detectedParts: [],
+  };
+  const listeners = new Map();
+  const pushCalls = [];
+  const replaceCalls = [];
+  const fakeWindow = {
+    requestAnimationFrame: (cb) => { setTimeout(cb, 0); return 1; },
+    setTimeout, clearTimeout,
+    setInterval: () => 1, clearInterval: () => undefined,
+    confirm: () => true,
+    location: { origin: "http://192.168.0.10:3000", pathname: "/", search: "", hash: "#song=song-1" },
+    history: {
+      pushState: (_state, _title, url) => {
+        pushCalls.push(url);
+        fakeWindow.location.hash = url.includes("#") ? url.slice(url.indexOf("#")) : "";
+      },
+      replaceState: (_state, _title, url) => {
+        replaceCalls.push(url);
+        fakeWindow.location.hash = url.includes("#") ? url.slice(url.indexOf("#")) : "";
+      },
+    },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener: (type, fn) => listeners.get(type)?.delete(fn),
+  };
+  const context = vm.createContext({
+    console, setTimeout, clearTimeout, window: fakeWindow,
+    fetch: async (url) => {
+      if (String(url) === "/api/songs") return { ok: true, status: 200, json: async () => ({ songs: [readySong], canWrite: true }) };
+      return { ok: true, status: 200, text: async () => "<score-partwise/>", json: async () => ({}) };
+    },
+  });
+  const { hooks, render } = createHookRuntime();
+  const practiceStatusModule = await compileTsModule(practiceStatusSourceUrl, "practiceStatus.ts", context);
+  const practicePlayerType = function FakePracticePlayer() {};
+  const fakeReact = {
+    ...hooks,
+    useId: () => "test-id",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: practicePlayerType })],
+    ["../site/app/practiceStatus", practiceStatusModule],
+    ["../site/app/TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],
+    ["../site/app/youtubeTypes", syntheticModule(context, {
+      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
+      normalizeYouTubeLibrary: (v) => v ?? { playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} },
+    })],
+    ["./ErrorBoundary", syntheticModule(context, { ErrorBoundary: ({ children }) => children })],
+    ["./songParser", syntheticModule(context, {
+      songDataFromMusicXml: () => ({ song: { songId: "song-1" } }),
+      normalizeSongManifest: (s) => s,
+      resolveSongAssetUrl: (id, p) => `/library/${id}/${p}`,
+    })],
+  ]);
+  const libMod = await compileTsModule(librarySourceUrl, "LibraryApp.tsx", context, {
+    static: (specifier) => modules.get(specifier),
+  });
+  const rerender = () => render(libMod.namespace.LibraryApp, {});
+  rerender();
+  await settled();
+  rerender();
+  await settledAfterPaint();
+  const autoOpened = rerender();
+  assert.ok(findElement(autoOpened, (node) => node.type === practicePlayerType), "loading with #song=song-1 opens song automatically");
+
+  // Clearing hash via hashchange returns to library
+  fakeWindow.location.hash = "";
+  for (const fn of listeners.get("hashchange") ?? []) fn();
+  const backTree = rerender();
+  assert.equal(findElement(backTree, (node) => node.type === practicePlayerType), null, "clearing hash returns to library");
+
+  // Opening from card updates hash to #song=song-1
+  const openBtn = findElement(backTree, (node) => node.type === "button" && node.props.children === "開啟練習");
+  openBtn.props.onClick();
+  await settledAfterPaint();
+  const openedTree = rerender();
+  assert.equal(fakeWindow.location.hash, "#song=song-1");
+
+  // Clicking onBack uses replaceState to clear #song= without pushing a duplicate entry
+  const playerNode = findElement(openedTree, (node) => node.type === practicePlayerType);
+  const pushesBeforeBack = pushCalls.length;
+  playerNode.props.onBack();
+  rerender();
+  assert.equal(fakeWindow.location.hash, "", "onBack must clear hash");
+  assert.equal(pushCalls.length, pushesBeforeBack, "onBack must not push a new history entry");
+  assert.equal(replaceCalls.length, 1, "onBack must replaceState back to clean URL");
+});
+
+test("11. dark mode, CSS invariants, and index.html theme-color", async () => {
+  const [css, html] = await Promise.all([
+    readFile(globalsCssUrl, "utf8"),
+    readFile(indexHtmlUrl, "utf8"),
+  ]);
+  assert.match(css, /:root\[data-theme="dark"\]\s*\.pdf-page[\s\S]*?background:\s*#cfd3c8/);
+  assert.match(css, /--dark-archived-surface:\s*#142125/);
+  assert.match(css, /\.song-card\.is-archived\s*\{[^}]*--dark-archived-surface/);
+  assert.match(css, /\.practice-status-switch\s+button\.active\.is-archived\s*\{[^}]*color:\s*var\(--ink\)/);
+  assert.match(css, /\.import-modal\s+input\[type="number"\]/);
+  assert.doesNotMatch(css, /animation-duration:\s*\.01ms\s*!important/);
+  assert.doesNotMatch(css, /\.song-status\s*\{[^}]*position:\s*absolute/);
+  assert.match(css, /\.now-copy\s*\{[^}]*min-width:\s*0/);
+  assert.match(html, /name="theme-color"[^>]*#f2eee4/);
+  assert.match(html, /name="theme-color"[^>]*#101c20/);
+  assert.match(html, /dataset\.theme\s*===\s*["']dark["']/);
+});
+
+test("12. unified neutral copy removes legacy third-person and developer jargon", async () => {
+  const [library, player] = await Promise.all([
+    readFile(librarySourceUrl, "utf8"),
+    readFile(playerSourceUrl, "utf8"),
+  ]);
+  for (const forbidden of ["選擇媽媽的樂譜", "媽媽版", "既有總譜背景"]) {
+    assert.ok(!library.includes(forbidden), `LibraryApp.tsx must not include "${forbidden}"`);
+    assert.ok(!player.includes(forbidden), `PracticePlayer.tsx must not include "${forbidden}"`);
+  }
+});
+
+test("13. PdfScore page mode renders active page + page turn controls and RasterScore recovers from error", async () => {
+  const listeners = new Map();
+  const fakeWindow = {
+    document: { querySelector: () => null },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const context = vm.createContext({ console, window: fakeWindow });
+  const { hooks, render } = createHookRuntime();
+  const fakeReact = {
+    ...hooks,
+    useId: () => "test-id",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+  ]);
+  const pdfMod = await compileTsModule(pdfScoreSourceUrl, "PdfScore.tsx", context, {
+    static: (specifier) => modules.get(specifier),
+  });
+
+  const expand = (node) => {
+    if (!node || typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === "function") return expand(node.type(node.props));
+    if (node.props?.children !== undefined) {
+      return { ...node, props: { ...node.props, children: expand(node.props.children) } };
+    }
+    return node;
+  };
+  const rerender = (p) => expand(render((componentProps) => {
+    const el = pdfMod.namespace.PdfScore(componentProps);
+    return typeof el?.type === "function" ? el.type(el.props) : el;
+  }, p));
+  const props = {
+    pdfUrl: "/score.pdf",
+    pageUrls: ["/p1.png", "/p2.png"],
+    measures: [
+      { printedMeasureId: "m1", printedNumber: 1, pageIndex: 0, rect: { x: 0, y: 0, width: 0.2, height: 0.1 } },
+      { printedMeasureId: "m2", printedNumber: 2, pageIndex: 1, rect: { x: 0, y: 0, width: 0.2, height: 0.1 } },
+    ],
+    currentMeasureId: "m1",
+    progress: 0,
+    displayMode: "page",
+    onMeasureClick: () => {},
+  };
+  const loadingTree = rerender(props);
+  const preloader = findElement(loadingTree, (node) => node.type === "img" && node.props?.className === "score-preloader");
+  assert.ok(preloader);
+
+  // Trigger image error -> must show .score-error with retry button instead of broken <img>
+  preloader.props.onError();
+  const errTree = rerender(props);
+  const errBox = findElement(errTree, (node) => node.props?.className === "score-error");
+  assert.ok(errBox, "image load failure must render .score-error");
+  const retryBtn = findElement(errBox, (node) => node.type === "button");
+  assert.ok(retryBtn, "error state must include a retry button");
+
+  // Retry and succeed
+  retryBtn.props.onClick();
+  const retryingTree = rerender(props);
+  findElement(retryingTree, (node) => node.type === "img" && node.props?.className === "score-preloader").props.onLoad();
+  const pageTree = rerender(props);
+  const renderedPages = findElements(pageTree, (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page"));
+  assert.equal(renderedPages.length, 1, "mode-page should render only the active page");
+  assert.equal(renderedPages[0].props["data-page"], 1);
+  assert.ok(findByText(pageTree, "第 1 / 2 頁"));
+
+  const nextPageBtn = findElement(pageTree, (node) => node.type === "button" && node.props.children === "下一頁");
+  nextPageBtn.props.onClick();
+  const page2Tree = rerender(props);
+  assert.equal(
+    findElement(page2Tree, (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page")).props["data-page"],
+    2,
+    "clicking 下一頁 overrides active page to page 2",
+  );
+});
+
+test("14. TotalScoreReview closes on backdrop click and turns pages with ArrowRight/ArrowLeft", async () => {
+  const listeners = new Map();
+  const fakeWindow = {
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const context = vm.createContext({ console, window: fakeWindow });
+  const { hooks, render } = createHookRuntime();
+  const pdfType = function FakePdfScore() {};
+  const fakeReact = {
+    ...hooks,
+    useId: () => "test-id",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["./PdfScore", syntheticModule(context, { PdfScore: pdfType })],
+  ]);
+  const totalMod = await compileTsModule(totalScoreSourceUrl, "TotalScoreReview.tsx", context, {
+    static: (specifier) => modules.get(specifier),
+  });
+
+  let closed = 0;
+  const rerender = () => render(totalMod.namespace.TotalScoreReview, {
+    title: "Total", pdfUrl: "/total.pdf", onClose: () => { closed += 1; },
+  });
+  const tree = rerender();
+  const pdfEl = findElement(tree, (node) => node.type === pdfType);
+  pdfEl.props.onPageCount(3);
+  rerender();
+
+  const keyHandler = listeners.get("keydown");
+  assert.ok(keyHandler, "TotalScoreReview should listen for ArrowLeft/ArrowRight");
+  keyHandler({ key: "ArrowRight", code: "ArrowRight", target: {}, preventDefault() {} });
+  const page2Tree = rerender();
+  assert.equal(findElement(page2Tree, (node) => node.type === pdfType).props.pageNumber, 2);
+
+  const dialogEl = findElement(page2Tree, (node) => node.type === "dialog");
+  const sentinel = {};
+  dialogEl.props.ref.current = sentinel;
+  dialogEl.props.onClick({ target: sentinel });
+  assert.equal(closed, 1, "clicking dialog backdrop must call onClose");
+});
+
+test("15. RecognizedScore blurs measure hotspot on pointer click so Spacebar keeps toggling playback", async () => {
+  const recognizedSource = await readFile(recognizedScoreSourceUrl, "utf8");
+  assert.match(recognizedSource, /if\s*\(\s*event\??\.detail\s*>\s*0\s*\)\s*event\.currentTarget\??\.blur\?\.\(\)/);
+});
+
+test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot active, empty-card importError clear, YouTube copy", async () => {
+  const [css, pdfSource, librarySource, playerSource] = await Promise.all([
+    readFile(globalsCssUrl, "utf8"),
+    readFile(pdfScoreSourceUrl, "utf8"),
+    readFile(librarySourceUrl, "utf8"),
+    readFile(playerSourceUrl, "utf8"),
+  ]);
+  assert.match(
+    css,
+    /\.score-viewport\s+\.pdf-document\.mode-page\s+\.pdf-page\s+canvas\s*\{[^}]*width:\s*auto\b/,
+    "mode-page canvas must use width: auto so max-height preserves aspect ratio",
+  );
+  assert.match(pdfSource, /shell\.parentElement\?\.clientWidth/);
+  assert.match(pdfSource, /observer\.observe\(shell\.parentElement\s*\?\?\s*shell\)/);
+  assert.match(css, /\.local-transport-card\s*\{[^}]*position:\s*sticky;\s*top:\s*62px/);
+  assert.doesNotMatch(css, /\.local-transport-card\s*\{[^}]*bottom:\s*6px/);
+  assert.match(css, /button:not\(:disabled\):not\(\.measure-hotspot\):active/);
+  assert.doesNotMatch(css, /(?:^|\n)button:not\(:disabled\):active/);
+  assert.doesNotMatch(playerSource, /請先從上方清單選一支影片/);
+  assert.match(playerSource, /請先選擇一支 YouTube 影片/);
+  assert.match(librarySource, /openImportModal/);
+  assert.doesNotMatch(librarySource, /onClick=\{\(\)\s*=>\s*setShowImport\(true\)\}/);
+});
+
+test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky mobile .topbar, CJK text-wrap balance, and scrollable modal shell", async () => {
+  const css = await readFile(globalsCssUrl, "utf8");
+
+  // 1. .song-card flex column with .song-card-head grid and bottom-pinned actions
+  assert.match(css, /\.song-card\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
+  assert.doesNotMatch(css, /\.song-card\s*\{[^}]*display:\s*grid/);
+  assert.match(css, /\.song-card-head\s*\{[^}]*display:\s*grid;\s*grid-template-columns:\s*72px minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.card-actions\s*\{[^}]*margin-top:\s*auto/);
+  assert.match(css, /\.song-card\s*>\s*\.card-play\s*\{[^}]*margin-top:\s*auto/);
+
+  // 2. <= 900px stacks .workspace vertically and uses 2-col .control-panel
+  const tabletIdx = css.indexOf("@media (max-width: 900px)");
+  const mobileIdx = css.indexOf("@media (max-width: 700px)");
+  assert.ok(tabletIdx >= 0 && mobileIdx > tabletIdx);
+  const tabletBlock = css.slice(tabletIdx, mobileIdx);
+  const mobileBlock = css.slice(mobileIdx);
+
+  assert.match(tabletBlock, /\.workspace\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
+  assert.match(tabletBlock, /\.score-panel\s*\{[^}]*border-right:\s*0/);
+  assert.match(tabletBlock, /\.control-panel\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(tabletBlock, /\.local-transport-card[\s\S]*?\.youtube-section\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(tabletBlock, /\.topbar\s+\.brand-mark\s*\{[^}]*display:\s*none/);
+
+  // 3. <= 700px compact single-row sticky .topbar, clearing .local-transport-card, collapsed .score-toolbar title
+  assert.match(mobileBlock, /\.topbar\s*\{[^}]*position:\s*sticky;\s*top:\s*0;[^}]*flex-wrap:\s*nowrap/);
+  assert.match(mobileBlock, /\.topbar-practice-switch\s*\{[^}]*display:\s*none/);
+  assert.match(mobileBlock, /\.local-transport-card\s*\{[^}]*position:\s*sticky;\s*top:\s*62px/);
+  assert.match(mobileBlock, /\.score-toolbar\s*>\s*div:first-child\s*\{[^}]*display:\s*none/);
+
+  // 4. Orphan CJK text-wrap balance
+  assert.match(css, /\.library-intro\s+p\s*\{[^}]*text-wrap:\s*balance/);
+
+  // 5. Scrollable .help-modal & .import-modal flex shell + 2-column .help-steps on >=640px
+  assert.match(css, /\.help-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
+  assert.match(css, /\.help-modal\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.help-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
+  assert.match(css, /\.help-steps\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/);
+  assert.match(css, /@media\s*\(min-width:\s*640px\)\s*\{[^}]*\.help-steps\s*\{[^}]*repeat\(2,/);
+  assert.match(css, /\.import-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
+  assert.match(css, /\.import-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
+});
