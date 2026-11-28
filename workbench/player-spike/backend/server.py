@@ -2178,7 +2178,7 @@ def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
 
 
 @synchronized(MANIFEST_LOCK)
-def refresh_derived_assets(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     # The caller's snapshot may predate a background job or another device.
     raw = load_manifest(project)
     manifest = dict(raw) if isinstance(raw, dict) else {}
@@ -2224,8 +2224,7 @@ def list_songs() -> list[dict[str, Any]]:
     songs: list[dict[str, Any]] = []
     for manifest_path in LIBRARY.glob("*/manifest.json"):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            songs.append(refresh_derived_assets(manifest_path.parent, manifest))
+            songs.append(refresh_derived_assets(manifest_path.parent))
         except (OSError, json.JSONDecodeError):
             continue
     return sorted(songs, key=lambda item: item.get("createdAt", ""), reverse=True)

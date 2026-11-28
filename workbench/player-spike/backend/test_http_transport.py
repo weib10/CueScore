@@ -146,6 +146,29 @@ class HeaderHelperTests(unittest.TestCase):
 
 
 class HttpTransportIntegrationTests(unittest.TestCase):
+    def test_song_listing_reads_clean_manifests_once(self) -> None:
+        project = self.fixture.library / "single-read"
+        project.mkdir()
+        manifest_path = project / "manifest.json"
+        manifest_path.write_text(json.dumps({"id": "single-read", "title": "Synthetic"}), encoding="utf-8")
+        original = Path.read_text
+        reads = []
+
+        def counted(path, *args, **kwargs):
+            if path == manifest_path:
+                reads.append(path)
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counted):
+            conn = self.fixture.connection()
+            conn.request("GET", "/api/songs")
+            response = conn.getresponse()
+            payload = json.loads(response.read())
+            conn.close()
+        self.assertEqual(response.status, 200)
+        self.assertIn("single-read", [song["id"] for song in payload["songs"]])
+        self.assertEqual(len(reads), 1)
+
     def setUp(self) -> None:
         self.fixture = _LoopbackServerFixture()
         self.addCleanup(self.fixture.stop)
