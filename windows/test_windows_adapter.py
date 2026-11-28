@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,35 @@ class WindowsAdapterTests(unittest.TestCase):
         self.workspace = tempfile.TemporaryDirectory(prefix='case-', dir=SANDBOX.name)
         self.addCleanup(self.workspace.cleanup)
         self.directory = Path(self.workspace.name)
+
+    def test_server_handles_connections_queued_before_accepting(self):
+        class Handler(adapter.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+
+        httpd = adapter.RestartingHTTPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(httpd.server_close)
+        clients = []
+        try:
+            for _ in range(20):
+                client = socket.create_connection(httpd.server_address, timeout=2)
+                clients.append(client)
+                client.sendall(b'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n')
+            worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for client in clients:
+                    client.settimeout(4)
+                    self.assertIn(b' 200 ', client.recv(1024))
+            finally:
+                httpd.shutdown()
+                worker.join()
+        finally:
+            for client in clients:
+                client.close()
 
     def test_concurrent_writes_do_not_fail_or_leave_temporary_files(self):
         for trial in range(10):

@@ -310,6 +310,8 @@ _restart_requested = threading.Event()
 
 
 class RestartingHTTPServer(server.ThreadingHTTPServer):
+    request_queue_size = 128
+
     # The toolbar's 「關閉」 button (/api/shutdown) ends server.main(). Nobody at
     # the PC would start it again, so serve() turns that into a restart.
     def shutdown(self) -> None:
