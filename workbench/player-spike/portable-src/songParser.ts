@@ -278,26 +278,20 @@ const dynamics: Record<string, number> = {
   mf: .66, f: .78, ff: .9, fff: .98, ffff: 1,
 };
 
-const elementChildren = (element: Element, name?: string): Element[] => (
-  Array.from(element.children).filter((child) => !name || child.localName === name)
-);
-const firstChild = (element: Element | undefined, name: string): Element | undefined => (
-  element ? elementChildren(element, name)[0] : undefined
-);
-const childText = (element: Element | undefined, name: string): string => (
-  element ? firstChild(element, name)?.textContent?.trim() ?? "" : ""
-);
-
-function navigationLabel(measure: Element, attribute: "segno" | "coda" | "dalsegno" | "tocoda"): string | undefined {
-  for (const sound of descendants(measure, "sound")) {
-    const value = sound.getAttribute(attribute)?.trim();
-    if (value) return value;
+function firstChild(element: Element | undefined, name: string): Element | undefined {
+  if (!element) return undefined;
+  const children = element.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.localName === name) return child;
   }
   return undefined;
 }
-const descendants = (element: Element, name: string): Element[] => (
-  Array.from(element.getElementsByTagName("*")).filter((child) => child.localName === name)
-);
+
+function childText(element: Element | undefined, name: string): string {
+  return firstChild(element, name)?.textContent?.trim() ?? "";
+}
+
 const finiteNumber = (value: string | null | undefined, fallback = 0): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -335,14 +329,36 @@ function familyForPart(name: string, midiProgram?: number | null, midiChannel?: 
 
 function scorePartInfo(xml: XMLDocument): Map<string, ScorePartInfo> {
   const result = new Map<string, ScorePartInfo>();
-  const partList = elementChildren(xml.documentElement, "part-list")[0];
+  const partList = firstChild(xml.documentElement, "part-list");
   if (!partList) return result;
-  for (const scorePart of elementChildren(partList, "score-part")) {
+  const partListChildren = partList.children;
+  for (let i = 0; i < partListChildren.length; i += 1) {
+    const scorePart = partListChildren[i];
+    if (scorePart.localName !== "score-part") continue;
     const id = scorePart.getAttribute("id") ?? `part-${result.size + 1}`;
-    const name = childText(scorePart, "part-name") || `聲部 ${result.size + 1}`;
-    const abbreviation = childText(scorePart, "part-abbreviation") || undefined;
-    const instrumentName = descendants(scorePart, "instrument-name")[0]?.textContent?.trim() || undefined;
-    const midiInstrument = descendants(scorePart, "midi-instrument")[0];
+    let partNameEl: Element | undefined;
+    let partAbbrevEl: Element | undefined;
+    let instrumentNameEl: Element | undefined;
+    let midiInstrument: Element | undefined;
+    const spChildren = scorePart.children;
+    for (let j = 0; j < spChildren.length; j += 1) {
+      const child = spChildren[j];
+      const tag = child.localName;
+      if (!partNameEl && tag === "part-name") {
+        partNameEl = child;
+      } else if (!partAbbrevEl && tag === "part-abbreviation") {
+        partAbbrevEl = child;
+      } else if (!instrumentNameEl && tag === "score-instrument") {
+        instrumentNameEl = firstChild(child, "instrument-name");
+      } else if (!instrumentNameEl && tag === "instrument-name") {
+        instrumentNameEl = child;
+      } else if (!midiInstrument && tag === "midi-instrument") {
+        midiInstrument = child;
+      }
+    }
+    const name = partNameEl?.textContent?.trim() || `聲部 ${result.size + 1}`;
+    const abbreviation = partAbbrevEl?.textContent?.trim() || undefined;
+    const instrumentName = instrumentNameEl?.textContent?.trim() || undefined;
     const midiProgram = finiteNumber(childText(midiInstrument, "midi-program"), 0) || undefined;
     const midiChannel = finiteNumber(childText(midiInstrument, "midi-channel"), 0) || undefined;
     const familyName = [name, abbreviation, instrumentName].filter(Boolean).join(" ");
@@ -368,26 +384,6 @@ function parseBeatCount(value: string): number {
   return parts.length ? parts.reduce((sum, item) => sum + item, 0) : 4;
 }
 
-function noteVelocity(note: Element, current: number): number {
-  let velocity = current;
-  const articulationNames = descendants(note, "articulations").flatMap((element) => elementChildren(element).map((child) => child.localName));
-  if (articulationNames.includes("accent")) velocity *= 1.12;
-  if (articulationNames.includes("strong-accent")) velocity *= 1.2;
-  if (articulationNames.includes("staccato")) velocity *= .92;
-  return Math.max(.08, Math.min(1, velocity));
-}
-
-function directionVelocity(direction: Element, current: number): number {
-  const sound = elementChildren(direction, "sound")[0];
-  const soundValue = finiteNumber(sound?.getAttribute("dynamics"), 0);
-  if (soundValue > 0) return Math.max(.08, Math.min(1, soundValue / 127));
-  for (const dynamic of descendants(direction, "dynamics")) {
-    const mark = elementChildren(dynamic)[0]?.localName;
-    if (mark && dynamics[mark] !== undefined) return dynamics[mark];
-  }
-  return current;
-}
-
 function beatUnitInQuarters(value: string): number {
   const units: Record<string, number> = {
     maxima: 32, longa: 16, breve: 8, whole: 4, half: 2,
@@ -396,29 +392,72 @@ function beatUnitInQuarters(value: string): number {
   return units[value] ?? 1;
 }
 
-function directionTempo(direction: Element): number | null {
-  const sound = elementChildren(direction, "sound")[0];
-  const soundTempo = finiteNumber(sound?.getAttribute("tempo"), 0);
-  if (soundTempo > 0) return soundTempo;
-  const metronome = descendants(direction, "metronome")[0];
-  if (!metronome) return null;
-  const perMinute = finiteNumber(childText(metronome, "per-minute"), 0);
+function metronomeTempo(metronome: Element): number | null {
+  let perMinuteText = "";
+  let hasPerMinute = false;
+  let beatUnitText = "";
+  let hasBeatUnit = false;
+  let dots = 0;
+  const children = metronome.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const tag = child.localName;
+    if (!hasPerMinute && tag === "per-minute") {
+      hasPerMinute = true;
+      perMinuteText = child.textContent?.trim() ?? "";
+    } else if (!hasBeatUnit && tag === "beat-unit") {
+      hasBeatUnit = true;
+      beatUnitText = child.textContent?.trim() ?? "";
+    } else if (tag === "beat-unit-dot") {
+      dots += 1;
+    }
+  }
+  const perMinute = finiteNumber(perMinuteText, 0);
   if (perMinute <= 0) return null;
-  const unit = beatUnitInQuarters(childText(metronome, "beat-unit"));
-  const dots = elementChildren(metronome, "beat-unit-dot").length;
+  const unit = beatUnitInQuarters(beatUnitText);
   const dottedMultiplier = dots > 0 ? 2 - (1 / (2 ** dots)) : 1;
   return perMinute * unit * dottedMultiplier;
 }
 
-function measurePitch(note: Element, transpose: number): number | null {
-  const pitch = firstChild(note, "pitch");
-  const unpitched = firstChild(note, "unpitched");
+function computePitch(pitch: Element | undefined, unpitched: Element | undefined, transpose: number): number | null {
   const source = pitch ?? unpitched;
   if (!source) return null;
-  const step = childText(source, pitch ? "step" : "display-step") || "C";
-  const alter = pitch ? finiteNumber(childText(source, "alter"), 0) : 0;
-  const octave = finiteNumber(childText(source, pitch ? "octave" : "display-octave"), 4);
+  const isPitch = Boolean(pitch);
+  const stepTag = isPitch ? "step" : "display-step";
+  const octaveTag = isPitch ? "octave" : "display-octave";
+  let stepText = "";
+  let hasStep = false;
+  let alterText = "";
+  let hasAlter = false;
+  let octaveText = "";
+  let hasOctave = false;
+  const children = source.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const tag = child.localName;
+    if (!hasStep && tag === stepTag) {
+      hasStep = true;
+      stepText = child.textContent?.trim() ?? "";
+    } else if (isPitch && !hasAlter && tag === "alter") {
+      hasAlter = true;
+      alterText = child.textContent?.trim() ?? "";
+    } else if (!hasOctave && tag === octaveTag) {
+      hasOctave = true;
+      octaveText = child.textContent?.trim() ?? "";
+    }
+  }
+  const step = stepText || "C";
+  const alter = isPitch ? finiteNumber(alterText, 0) : 0;
+  const octave = finiteNumber(octaveText, 4);
   return (octave + 1) * 12 + (stepSemitones[step] ?? 0) + alter + transpose;
+}
+
+function hasActiveSlur(activeSlurs: Set<string>, prefix: string): boolean {
+  if (activeSlurs.size === 0) return false;
+  for (const key of activeSlurs) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
 }
 
 function parsePart(
@@ -438,53 +477,43 @@ function parsePart(
   let activeEndingNumbers: number[] = [];
   const activeSlurs = new Set<string>();
 
-  const measures = elementChildren(part, "measure").map((measure, sequenceIndex): ParsedMeasure => {
+  const measures: ParsedMeasure[] = [];
+  const partChildren = part.children;
+  for (let pIndex = 0; pIndex < partChildren.length; pIndex += 1) {
+    const measure = partChildren[pIndex];
+    if (measure.localName !== "measure") continue;
+    const sequenceIndex = measures.length;
     const startTempo = currentTempo;
-    const print = firstChild(measure, "print");
-    if (sequenceIndex > 0 && print?.getAttribute("new-page") === "yes") {
-      pageIndex += 1;
-      systemIndex = 0;
-    } else if (sequenceIndex > 0 && print?.getAttribute("new-system") === "yes") {
-      systemIndex += 1;
-    }
-
+    let print: Element | undefined;
     let hasTimeSignature = false;
-    for (const attributes of elementChildren(measure, "attributes")) {
-      const key = firstChild(attributes, "key");
-      if (key) keyFifths = finiteNumber(childText(key, "fifths"), 0);
-      const nextDivisions = finiteNumber(childText(attributes, "divisions"), 0);
-      if (nextDivisions > 0) divisions = nextDivisions;
-      const time = firstChild(attributes, "time");
-      if (time && time.getAttribute("print-object") !== "no") hasTimeSignature = true;
-      if (time) {
-        const counts = elementChildren(time, "beats").map((element) => element.textContent?.trim() ?? "");
-        const units = elementChildren(time, "beat-type").map((element) => Number(element.textContent));
-        const beats = counts.reduce((sum, count) => sum + parseBeatCount(count), 0);
-        const beatType = units[0];
-        timeSignature = counts.length === units.length && counts.length > 0
-          && counts.every((count) => /^[1-9]\d*(\s*\+\s*[1-9]\d*)*$/.test(count))
-          && Number.isSafeInteger(beats) && Number.isSafeInteger(beatType) && beatType > 0
-          && units.every((unit) => unit === beatType) ? { beats, beatType } : undefined;
-      }
-      if (time && !firstChild(time, "senza-misura")) {
-        const beats = parseBeatCount(childText(time, "beats"));
-        const beatType = finiteNumber(childText(time, "beat-type"), 4);
-        if (beats > 0 && beatType > 0) nominalMeasureDuration = beats * 4 / beatType;
-      }
-      if (forcedTranspose === undefined) {
-        const transposeElement = firstChild(attributes, "transpose");
-        if (transposeElement) {
-          transpose = finiteNumber(childText(transposeElement, "chromatic"), 0)
-            + finiteNumber(childText(transposeElement, "octave-change"), 0) * 12;
-        }
-      }
-    }
+    let endingStops = false;
+    let repeatForward = false;
+    let repeatBackward = false;
+    let repeatTimes = 2;
+    let multiRest = false;
+    let segno: string | undefined;
+    let coda: string | undefined;
+    let dalSegno: string | undefined;
+    let toCoda: string | undefined;
 
-    const endingElements = descendants(measure, "ending");
-    for (const ending of endingElements) {
-      if (ending.getAttribute("type") === "start") activeEndingNumbers = parseEndingNumbers(ending.getAttribute("number"));
-    }
-    const endingNumbers = [...activeEndingNumbers];
+    const recordSoundNavigation = (sound: Element): void => {
+      if (segno === undefined) {
+        const value = sound.getAttribute("segno")?.trim();
+        if (value) segno = value;
+      }
+      if (coda === undefined) {
+        const value = sound.getAttribute("coda")?.trim();
+        if (value) coda = value;
+      }
+      if (dalSegno === undefined) {
+        const value = sound.getAttribute("dalsegno")?.trim();
+        if (value) dalSegno = value;
+      }
+      if (toCoda === undefined) {
+        const value = sound.getAttribute("tocoda")?.trim();
+        if (value) toCoda = value;
+      }
+    };
 
     let cursor = 0;
     let furthest = 0;
@@ -492,69 +521,287 @@ function parsePart(
     const notes: ParsedNote[] = [];
     const slotQuarterByOnset = new Map<number, number>();
     const tempoEvents: ParsedMeasure["tempoEvents"] = [];
-    for (const item of elementChildren(measure)) {
-      if (item.localName === "direction") {
-        currentVelocity = directionVelocity(item, currentVelocity);
-        const tempo = directionTempo(item);
+
+    const measureChildren = measure.children;
+    for (let mIndex = 0; mIndex < measureChildren.length; mIndex += 1) {
+      const item = measureChildren[mIndex];
+      const tag = item.localName;
+
+      if (tag === "print") {
+        if (!print) print = item;
+        continue;
+      }
+
+      if (tag === "attributes") {
+        let keyEl: Element | undefined;
+        let divisionsEl: Element | undefined;
+        let timeEl: Element | undefined;
+        let transposeEl: Element | undefined;
+        const attrChildren = item.children;
+        for (let ai = 0; ai < attrChildren.length; ai += 1) {
+          const ac = attrChildren[ai];
+          const aTag = ac.localName;
+          if (!keyEl && aTag === "key") {
+            keyEl = ac;
+          } else if (!divisionsEl && aTag === "divisions") {
+            divisionsEl = ac;
+          } else if (!timeEl && aTag === "time") {
+            timeEl = ac;
+          } else if (!transposeEl && aTag === "transpose") {
+            transposeEl = ac;
+          } else if (aTag === "measure-style") {
+            const msChildren = ac.children;
+            for (let mi = 0; mi < msChildren.length; mi += 1) {
+              const mc = msChildren[mi];
+              if (mc.localName === "multiple-rest" && finiteNumber(mc.textContent?.trim(), 0) > 1) {
+                multiRest = true;
+              }
+            }
+          }
+        }
+        if (keyEl) keyFifths = finiteNumber(childText(keyEl, "fifths"), 0);
+        if (divisionsEl) {
+          const nextDivisions = finiteNumber(divisionsEl.textContent?.trim(), 0);
+          if (nextDivisions > 0) divisions = nextDivisions;
+        }
+        if (timeEl) {
+          if (timeEl.getAttribute("print-object") !== "no") hasTimeSignature = true;
+          const counts: string[] = [];
+          const units: number[] = [];
+          let firstBeatTypeText = "";
+          let hasBeatType = false;
+          let hasSenzaMisura = false;
+          const timeChildren = timeEl.children;
+          for (let ti = 0; ti < timeChildren.length; ti += 1) {
+            const tc = timeChildren[ti];
+            const tTag = tc.localName;
+            if (tTag === "beats") {
+              counts.push(tc.textContent?.trim() ?? "");
+            } else if (tTag === "beat-type") {
+              const raw = tc.textContent;
+              units.push(Number(raw));
+              if (!hasBeatType) {
+                hasBeatType = true;
+                firstBeatTypeText = raw?.trim() ?? "";
+              }
+            } else if (tTag === "senza-misura") {
+              hasSenzaMisura = true;
+            }
+          }
+          const beats = counts.reduce((sum, count) => sum + parseBeatCount(count), 0);
+          const beatType = units[0];
+          timeSignature = counts.length === units.length && counts.length > 0
+            && counts.every((count) => /^[1-9]\d*(\s*\+\s*[1-9]\d*)*$/.test(count))
+            && Number.isSafeInteger(beats) && Number.isSafeInteger(beatType) && beatType > 0
+            && units.every((unit) => unit === beatType) ? { beats, beatType } : undefined;
+          if (!hasSenzaMisura) {
+            const nominalBeats = parseBeatCount(counts[0] ?? "");
+            const nominalBeatType = finiteNumber(firstBeatTypeText, 4);
+            if (nominalBeats > 0 && nominalBeatType > 0) nominalMeasureDuration = nominalBeats * 4 / nominalBeatType;
+          }
+        }
+        if (forcedTranspose === undefined && transposeEl) {
+          transpose = finiteNumber(childText(transposeEl, "chromatic"), 0)
+            + finiteNumber(childText(transposeEl, "octave-change"), 0) * 12;
+        }
+        continue;
+      }
+
+      if (tag === "barline") {
+        const barChildren = item.children;
+        for (let bi = 0; bi < barChildren.length; bi += 1) {
+          const bc = barChildren[bi];
+          const bTag = bc.localName;
+          if (bTag === "ending") {
+            const endingType = bc.getAttribute("type");
+            if (endingType === "start") {
+              activeEndingNumbers = parseEndingNumbers(bc.getAttribute("number"));
+            } else if (endingType === "stop" || endingType === "discontinue") {
+              endingStops = true;
+            }
+          } else if (bTag === "repeat") {
+            const direction = bc.getAttribute("direction");
+            if (direction === "forward") repeatForward = true;
+            else if (direction === "backward") repeatBackward = true;
+            const times = finiteNumber(bc.getAttribute("times"), 2);
+            if (times > repeatTimes) repeatTimes = times;
+          }
+        }
+        continue;
+      }
+
+      if (tag === "sound") {
+        recordSoundNavigation(item);
+        continue;
+      }
+
+      if (tag === "direction") {
+        let firstSound: Element | undefined;
+        let firstMetronome: Element | undefined;
+        let offsetEl: Element | undefined;
+        let dynamicVelocity: number | undefined;
+        const dirChildren = item.children;
+        for (let di = 0; di < dirChildren.length; di += 1) {
+          const dc = dirChildren[di];
+          const dTag = dc.localName;
+          if (dTag === "sound") {
+            if (!firstSound) firstSound = dc;
+            recordSoundNavigation(dc);
+          } else if (!offsetEl && dTag === "offset") {
+            offsetEl = dc;
+          } else if (dTag === "direction-type") {
+            const dtChildren = dc.children;
+            for (let dti = 0; dti < dtChildren.length; dti += 1) {
+              const dtc = dtChildren[dti];
+              const dtTag = dtc.localName;
+              if (dtTag === "dynamics") {
+                if (dynamicVelocity === undefined) {
+                  const mark = dtc.children[0]?.localName;
+                  if (mark && dynamics[mark] !== undefined) dynamicVelocity = dynamics[mark];
+                }
+              } else if (!firstMetronome && dtTag === "metronome") {
+                firstMetronome = dtc;
+              }
+            }
+          }
+        }
+        const soundDynamics = finiteNumber(firstSound?.getAttribute("dynamics"), 0);
+        if (soundDynamics > 0) {
+          currentVelocity = Math.max(.08, Math.min(1, soundDynamics / 127));
+        } else if (dynamicVelocity !== undefined) {
+          currentVelocity = dynamicVelocity;
+        }
+        let tempo: number | null = null;
+        const soundTempo = finiteNumber(firstSound?.getAttribute("tempo"), 0);
+        if (soundTempo > 0) {
+          tempo = soundTempo;
+        } else if (firstMetronome) {
+          tempo = metronomeTempo(firstMetronome);
+        }
         if (tempo !== null) {
-          const directionOffset = finiteNumber(childText(item, "offset"), 0) / divisions;
+          const directionOffset = finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions;
           const offset = Math.max(0, cursor + directionOffset);
           tempoEvents.push({ offset, bpm: tempo });
           currentTempo = tempo;
         }
         continue;
       }
-      if (item.localName === "backup" || item.localName === "forward") {
+
+      if (tag === "backup" || tag === "forward") {
         const offset = finiteNumber(childText(item, "duration"), 0) / divisions;
-        cursor = item.localName === "backup" ? Math.max(0, cursor - offset) : cursor + offset;
+        cursor = tag === "backup" ? Math.max(0, cursor - offset) : cursor + offset;
         furthest = Math.max(furthest, cursor);
         continue;
       }
-      if (item.localName !== "note") continue;
 
-      const grace = Boolean(firstChild(item, "grace"));
-      const rawDuration = finiteNumber(childText(item, "duration"), 0) / divisions;
+      if (tag !== "note") continue;
+
+      let grace = false;
+      let chord = false;
+      let cue = false;
+      let durationEl: Element | undefined;
+      let voiceEl: Element | undefined;
+      let staffEl: Element | undefined;
+      let pitchEl: Element | undefined;
+      let unpitchedEl: Element | undefined;
+      let tieStart = false;
+      let tieStop = false;
+      let hasAccent = false;
+      let hasStrongAccent = false;
+      let hasStaccato = false;
+      let slurEntries: Array<{ number: string; type: string }> | null = null;
+
+      const noteChildren = item.children;
+      for (let ni = 0; ni < noteChildren.length; ni += 1) {
+        const nc = noteChildren[ni];
+        const nTag = nc.localName;
+        if (nTag === "pitch") {
+          if (!pitchEl) pitchEl = nc;
+        } else if (nTag === "duration") {
+          if (!durationEl) durationEl = nc;
+        } else if (nTag === "voice") {
+          if (!voiceEl) voiceEl = nc;
+        } else if (nTag === "staff") {
+          if (!staffEl) staffEl = nc;
+        } else if (nTag === "chord") {
+          chord = true;
+        } else if (nTag === "grace") {
+          grace = true;
+        } else if (nTag === "cue") {
+          cue = true;
+        } else if (nTag === "unpitched") {
+          if (!unpitchedEl) unpitchedEl = nc;
+        } else if (nTag === "tie") {
+          const tieType = nc.getAttribute("type");
+          if (tieType === "start") tieStart = true;
+          else if (tieType === "stop") tieStop = true;
+        } else if (nTag === "notations") {
+          const notChildren = nc.children;
+          for (let nti = 0; nti < notChildren.length; nti += 1) {
+            const ntc = notChildren[nti];
+            const ntTag = ntc.localName;
+            if (ntTag === "slur") {
+              if (!slurEntries) slurEntries = [];
+              slurEntries.push({
+                number: ntc.getAttribute("number") || "1",
+                type: ntc.getAttribute("type") || "",
+              });
+            } else if (ntTag === "tied") {
+              const tieType = ntc.getAttribute("type");
+              if (tieType === "start") tieStart = true;
+              else if (tieType === "stop") tieStop = true;
+            } else if (ntTag === "articulations") {
+              const artChildren = ntc.children;
+              for (let arti = 0; arti < artChildren.length; arti += 1) {
+                const artTag = artChildren[arti].localName;
+                if (artTag === "accent") hasAccent = true;
+                else if (artTag === "strong-accent") hasStrongAccent = true;
+                else if (artTag === "staccato") hasStaccato = true;
+              }
+            }
+          }
+        }
+      }
+
+      const rawDuration = finiteNumber(durationEl?.textContent?.trim(), 0) / divisions;
       const duration = rawDuration > 0 ? rawDuration : grace ? .16 : 0;
-      const chord = Boolean(firstChild(item, "chord"));
       const noteStart = chord ? lastNoteStart : cursor;
       // One engraved slot per distinct onset: a chord's members collapse onto
       // the slot their base note opened, and a rest is a `note` too, so it
       // claims a slot of its own.
       const slotKey = Math.round(noteStart * 1e6);
       slotQuarterByOnset.set(slotKey, Math.max(slotQuarterByOnset.get(slotKey) ?? 0, duration));
-      const voice = childText(item, "voice") || "1";
-      const staff = childText(item, "staff") || "1";
+      const voice = voiceEl?.textContent?.trim() || "1";
+      const staff = staffEl?.textContent?.trim() || "1";
       const slurPrefix = `${voice}:${staff}:`;
-      const slurElements = descendants(item, "slur");
-      const slurredBefore = Array.from(activeSlurs).some((key) => key.startsWith(slurPrefix));
-      const slurEntries = slurElements.map((slur) => ({
-        key: `${slurPrefix}${slur.getAttribute("number") || "1"}`,
-        type: slur.getAttribute("type") || "",
-      }));
-      for (const slur of slurEntries) {
-        if (slur.type === "stop") activeSlurs.delete(slur.key);
+      const slurredBefore = hasActiveSlur(activeSlurs, slurPrefix);
+      if (slurEntries) {
+        for (let si = 0; si < slurEntries.length; si += 1) {
+          if (slurEntries[si].type === "stop") activeSlurs.delete(`${slurPrefix}${slurEntries[si].number}`);
+        }
+        for (let si = 0; si < slurEntries.length; si += 1) {
+          const sType = slurEntries[si].type;
+          if (sType === "start" || sType === "continue") activeSlurs.add(`${slurPrefix}${slurEntries[si].number}`);
+        }
       }
-      for (const slur of slurEntries) {
-        if (slur.type === "start" || slur.type === "continue") activeSlurs.add(slur.key);
-      }
-      const slurred = slurredBefore || slurEntries.length > 0;
-      const legatoOut = Array.from(activeSlurs).some((key) => key.startsWith(slurPrefix));
-      if (!firstChild(item, "cue")) {
-        const midi = measurePitch(item, transpose);
+      const slurred = slurredBefore || slurEntries !== null;
+      const legatoOut = hasActiveSlur(activeSlurs, slurPrefix);
+      if (!cue) {
+        const midi = computePitch(pitchEl, unpitchedEl, transpose);
         if (midi !== null && duration > 0) {
-          const tieTypes = [
-            ...elementChildren(item, "tie").map((tie) => tie.getAttribute("type")),
-            ...descendants(item, "tied").map((tie) => tie.getAttribute("type")),
-          ];
+          let velocity = currentVelocity;
+          if (hasAccent) velocity *= 1.12;
+          if (hasStrongAccent) velocity *= 1.2;
+          if (hasStaccato) velocity *= .92;
           notes.push({
             start: noteStart,
             duration,
             midi,
-            velocity: noteVelocity(item, currentVelocity),
+            velocity: Math.max(.08, Math.min(1, velocity)),
             voice,
             staff,
-            tieStart: tieTypes.includes("start"),
-            tieStop: tieTypes.includes("stop"),
+            tieStart,
+            tieStop,
             slurred,
             legatoOut,
           });
@@ -567,6 +814,16 @@ function parsePart(
       furthest = Math.max(furthest, noteStart + duration);
     }
 
+    if (sequenceIndex > 0 && print?.getAttribute("new-page") === "yes") {
+      pageIndex += 1;
+      systemIndex = 0;
+    } else if (sequenceIndex > 0 && print?.getAttribute("new-system") === "yes") {
+      systemIndex += 1;
+    }
+
+    const endingNumbers = [...activeEndingNumbers];
+    if (endingStops) activeEndingNumbers = [];
+
     const printedLabel = measure.getAttribute("number")?.trim() || String(sequenceIndex + 1);
     const numericLabel = Number(printedLabel);
     const printedNumber = Number.isFinite(numericLabel) ? numericLabel : sequenceIndex + 1;
@@ -575,19 +832,10 @@ function parsePart(
     const duration = implicit
       ? Math.max(contentDuration, .25)
       : Math.max(contentDuration, nominalMeasureDuration, .25);
-    const repeatElements = descendants(measure, "repeat");
-    // <measure-style><multiple-rest>N</multiple-rest>: this measure prints as
-    // (the head of) one wide multi-measure rest symbol. N=1 prints normally.
-    const multiRest = descendants(measure, "multiple-rest")
-      .some((element) => finiteNumber(element.textContent?.trim(), 0) > 1);
     const systemLayout = print ? firstChild(print, "system-layout") : undefined;
     const systemMargins = systemLayout ? firstChild(systemLayout, "system-margins") : undefined;
 
-    for (const ending of endingElements) {
-      if (["stop", "discontinue"].includes(ending.getAttribute("type") ?? "")) activeEndingNumbers = [];
-    }
-
-    return {
+    measures.push({
       sequenceIndex,
       printedNumber,
       printedLabel,
@@ -597,14 +845,14 @@ function parsePart(
       notes,
       startTempo,
       tempoEvents,
-      repeatForward: repeatElements.some((repeat) => repeat.getAttribute("direction") === "forward"),
-      repeatBackward: repeatElements.some((repeat) => repeat.getAttribute("direction") === "backward"),
-      repeatTimes: Math.max(2, ...repeatElements.map((repeat) => finiteNumber(repeat.getAttribute("times"), 2))),
+      repeatForward,
+      repeatBackward,
+      repeatTimes,
       endingNumbers,
-      segno: navigationLabel(measure, "segno"),
-      coda: navigationLabel(measure, "coda"),
-      dalSegno: navigationLabel(measure, "dalsegno"),
-      toCoda: navigationLabel(measure, "tocoda"),
+      segno,
+      coda,
+      dalSegno,
+      toCoda,
       pageIndex,
       systemIndex,
       layoutVisible: sequenceIndex === 0 || measure.hasAttribute("width"),
@@ -618,8 +866,8 @@ function parsePart(
       topSystemDistance: finiteNumber(childText(systemLayout, "top-system-distance"), NaN),
       systemDistance: finiteNumber(childText(systemLayout, "system-distance"), NaN),
       systemHeader: { sequenceIndex, keyFifths, hasTimeSignature },
-    };
-  });
+    });
+  }
 
   return { info, measures };
 }
@@ -628,21 +876,36 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
   const xml = parseXml(xmlText);
   const root = xml.documentElement;
   const infos = scorePartInfo(xml);
-  const defaults = elementChildren(root, "defaults")[0];
+  const defaults = firstChild(root, "defaults");
   const pageLayout = defaults ? firstChild(defaults, "page-layout") : undefined;
-  const margins = pageLayout ? descendants(pageLayout, "page-margins")[0] : undefined;
-  const parts = elementChildren(root, "part").map((part, index) => {
-    const id = part.getAttribute("id") ?? `part-${index + 1}`;
+  const margins = pageLayout ? firstChild(pageLayout, "page-margins") : undefined;
+  const parts: ParsedPart[] = [];
+  const rootChildren = root.children;
+  for (let i = 0; i < rootChildren.length; i += 1) {
+    const child = rootChildren[i];
+    if (child.localName !== "part") continue;
+    const index = parts.length;
+    const id = child.getAttribute("id") ?? `part-${index + 1}`;
     const fallback: ScorePartInfo = {
       id,
       name: `聲部 ${index + 1}`,
       instrumentFamily: "other",
     };
-    return parsePart(part, infos.get(id) ?? fallback, forcedTranspose);
-  });
-  const firstTempo = parts
-    .flatMap((part) => part.measures.flatMap((measure) => measure.tempoEvents))
-    .find((tempo) => tempo.bpm > 0)?.bpm;
+    parts.push(parsePart(child, infos.get(id) ?? fallback, forcedTranspose));
+  }
+  let firstTempo: number | undefined;
+  outer: for (let p = 0; p < parts.length; p += 1) {
+    const partMeasures = parts[p].measures;
+    for (let m = 0; m < partMeasures.length; m += 1) {
+      const tempos = partMeasures[m].tempoEvents;
+      for (let t = 0; t < tempos.length; t += 1) {
+        if (tempos[t].bpm > 0) {
+          firstTempo = tempos[t].bpm;
+          break outer;
+        }
+      }
+    }
+  }
   return {
     parts,
     pageWidth: Math.max(1, finiteNumber(childText(pageLayout, "page-width"), 1000)),
@@ -753,10 +1016,23 @@ function isClarinetThree(info: ScorePartInfo): boolean {
   ].some((pattern) => pattern.test(value));
 }
 
-function backgroundMeasureFor(part: ParsedPart, mainMeasure: ParsedMeasure): ParsedMeasure | undefined {
+function backgroundMeasureFor(
+  part: ParsedPart,
+  mainMeasure: ParsedMeasure,
+  labelIndexCache: WeakMap<ParsedPart, Map<string, ParsedMeasure>>,
+): ParsedMeasure | undefined {
   const sameIndex = part.measures[mainMeasure.sequenceIndex];
   if (sameIndex?.printedLabel === mainMeasure.printedLabel) return sameIndex;
-  return part.measures.find((measure) => measure.printedLabel === mainMeasure.printedLabel) ?? sameIndex;
+  let byLabel = labelIndexCache.get(part);
+  if (!byLabel) {
+    byLabel = new Map<string, ParsedMeasure>();
+    for (let i = 0; i < part.measures.length; i += 1) {
+      const m = part.measures[i];
+      if (!byLabel.has(m.printedLabel)) byLabel.set(m.printedLabel, m);
+    }
+    labelIndexCache.set(part, byLabel);
+  }
+  return byLabel.get(mainMeasure.printedLabel) ?? sameIndex;
 }
 
 function appendNotes(
@@ -866,6 +1142,7 @@ export function songDataFromMusicXml(
     backgroundParts = backgroundScore.parts.filter((part) => part.info.id !== excludedId);
   }
   const backgroundTies = new Map<string, TieState>();
+  const backgroundLabelIndexCache = new WeakMap<ParsedPart, Map<string, ParsedMeasure>>();
 
   order.forEach((measureIndex, occurrenceIndex) => {
     const measure = clarinetPart.measures[measureIndex];
@@ -903,7 +1180,7 @@ export function songDataFromMusicXml(
     });
 
     for (const part of backgroundParts) {
-      const backgroundMeasure = backgroundMeasureFor(part, measure);
+      const backgroundMeasure = backgroundMeasureFor(part, measure, backgroundLabelIndexCache);
       if (!backgroundMeasure) continue;
       const scale = backgroundMeasure.duration > 0 ? measure.duration / backgroundMeasure.duration : 1;
       appendNotes(backgroundEvents, backgroundTies, backgroundMeasure.notes, {

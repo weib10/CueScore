@@ -45,6 +45,144 @@ type ActiveSong = {
   videoId: string | null;
 };
 
+type SongCacheEntry = {
+  manifestSignature: string;
+  xmlEtag: string | null;
+  xmlFingerprint: string;
+  mapPresent: boolean;
+  mapEtag: string | null;
+  mapFingerprint: string | null;
+  bgPresent: boolean;
+  bgEtag: string | null;
+  bgFingerprint: string | null;
+  data: PracticeSongData;
+};
+
+export const DEFAULT_SONG_CACHE_LIMIT = 4;
+
+export class SongDataLruCache<T> {
+  private readonly entries = new Map<string, T>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = DEFAULT_SONG_CACHE_LIMIT) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  peek(key: string): T | undefined {
+    return this.entries.get(key);
+  }
+
+  get(key: string): T | undefined {
+    if (!this.entries.has(key)) return undefined;
+    const value = this.entries.get(key)!;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  set(key: string, value: T): void {
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    }
+    this.entries.set(key, value);
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  delete(key: string): boolean {
+    return this.entries.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  keys(): string[] {
+    return Array.from(this.entries.keys());
+  }
+}
+
+export function manifestParseSignature(manifest: SongManifest): string {
+  return JSON.stringify({
+    id: manifest.id,
+    title: manifest.title,
+    bpm: manifest.bpm,
+    bpmIsFallback: Boolean(manifest.bpmIsFallback),
+    musicXml: manifest.musicXml ?? null,
+    measureMap: manifest.measureMap ?? null,
+    totalMusicXml: manifest.totalMusicXml ?? null,
+    clarinetPartId: manifest.clarinetPartId ?? null,
+    partPdf: manifest.partPdf ?? "",
+    totalPdf: manifest.totalPdf ?? null,
+    pageUrls: Array.isArray(manifest.pageUrls) ? manifest.pageUrls : [],
+    backgroundStatus: manifest.backgroundStatus ?? null,
+  });
+}
+
+export function contentFingerprint(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ ((code + i) & 0xffff), 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h2 ^= h2 >>> 15;
+  return `${text.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+function readResponseEtag(response: Response | null): string | null {
+  if (!response?.headers || typeof response.headers.get !== "function") return null;
+  const raw = response.headers.get("etag") ?? response.headers.get("ETag");
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return trimmed || null;
+}
+
+function cancelResponseBody(response: Response | null): void {
+  const body = response?.body;
+  if (body && typeof body.cancel === "function") {
+    void body.cancel().catch(() => undefined);
+  }
+}
+
+async function readTextSafe(response: Response): Promise<string | null> {
+  try {
+    if (typeof response.text === "function") {
+      return await response.text();
+    }
+    if (typeof response.json === "function") {
+      const parsed = await response.json();
+      return parsed === null || parsed === undefined ? null : JSON.stringify(parsed);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function syncPracticeStatus(
+  data: PracticeSongData,
+  practiceStatus: PracticeStatus | undefined,
+): PracticeSongData {
+  const normalized = normalizePracticeStatus(practiceStatus);
+  if (data.song.practiceStatus === normalized) return data;
+  return {
+    ...data,
+    song: {
+      ...data.song,
+      practiceStatus: normalized,
+    },
+  };
+}
+
 const busyStatuses = new Set(["queued", "rendering", "recognizing"]);
 
 const hostnameFromOrigin = (origin: string): string => {
@@ -167,8 +305,28 @@ export function LibraryApp() {
   const initialHashAppliedRef = useRef(false);
   const songsRef = useRef<SongManifest[]>([]);
   const activeSongIdRef = useRef<string | null>(null);
+  const openingSongIdRef = useRef<string | null>(null);
+  const openGenerationRef = useRef(0);
+  const openAbortRef = useRef<AbortController | null>(null);
+  const songCacheRef = useRef<SongDataLruCache<SongCacheEntry> | null>(null);
+  if (!songCacheRef.current) {
+    songCacheRef.current = new SongDataLruCache<SongCacheEntry>(DEFAULT_SONG_CACHE_LIMIT);
+  }
   songsRef.current = songs;
   activeSongIdRef.current = activeSong?.manifest?.id ?? null;
+
+  const invalidateSongCache = useCallback((songId: string) => {
+    songCacheRef.current?.delete(songId);
+  }, []);
+
+  const cancelPendingOpen = useCallback(() => {
+    openGenerationRef.current += 1;
+    openAbortRef.current?.abort();
+    openAbortRef.current = null;
+    openingRef.current = false;
+    openingSongIdRef.current = null;
+    setOpeningSongId(null);
+  }, []);
 
   const openImportModal = useCallback(() => {
     setImportError("");
@@ -194,6 +352,7 @@ export function LibraryApp() {
       const response = await fetch("/api/songs", { cache: "no-store" });
       const data = await readJsonSafe<Partial<ApiSongs> & ApiError>(response);
       if (response.status === 401 && data?.pairingRequired) {
+        songCacheRef.current?.clear();
         setSongs([]);
         setCanWrite(false);
         setPairingRequired(true);
@@ -206,6 +365,17 @@ export function LibraryApp() {
       const normalizedSongs = Array.isArray(data.songs)
         ? data.songs.map((song) => normalizeSongManifest(song))
         : [];
+      const cache = songCacheRef.current;
+      if (cache && cache.size > 0) {
+        const readyIds = new Set(
+          normalizedSongs
+            .filter((song) => Boolean(song.musicXml) && ["review", "confirmed"].includes(song.status))
+            .map((song) => song.id),
+        );
+        for (const cachedId of cache.keys()) {
+          if (!readyIds.has(cachedId)) cache.delete(cachedId);
+        }
+      }
       setSongs(normalizedSongs);
       setCanWrite(Boolean(data.canWrite));
       setPairingRequired(false);
@@ -254,36 +424,144 @@ export function LibraryApp() {
     return () => window.clearInterval(timer);
   }, [hasBusySong, refreshSongs]);
 
-  const loadSongData = useCallback(async (manifest: SongManifest): Promise<PracticeSongData> => {
+  const loadSongData = useCallback(async (
+    manifest: SongManifest,
+    options?: { signal?: AbortSignal; isCurrent?: () => boolean },
+  ): Promise<PracticeSongData | null> => {
     if (!manifest.musicXml || !["review", "confirmed"].includes(manifest.status)) {
       throw new Error("這份譜尚未完成 Clarinet 3 辨識");
     }
-    const response = await fetch(resolveSongAssetUrl(manifest.id, manifest.musicXml), { cache: "no-store" });
-    if (!response.ok) throw new Error("無法讀取辨識結果");
-    const [xmlText, measureMap, backgroundXmlText] = await Promise.all([
-      response.text(),
-      manifest.measureMap
-        ? fetch(resolveSongAssetUrl(manifest.id, manifest.measureMap), { cache: "no-store" })
-          .then((result) => result.ok ? readJsonSafe<OmrMeasureMap>(result) : null)
-          .catch(() => null)
+    const isCurrent = options?.isCurrent ?? (() => true);
+    const musicXmlUrl = resolveSongAssetUrl(manifest.id, manifest.musicXml);
+    const measureMapUrl = manifest.measureMap ? resolveSongAssetUrl(manifest.id, manifest.measureMap) : "";
+    const totalMusicXmlUrl = manifest.totalMusicXml ? resolveSongAssetUrl(manifest.id, manifest.totalMusicXml) : "";
+    const fetchOptions: RequestInit = options?.signal
+      ? { cache: "no-cache", signal: options.signal }
+      : { cache: "no-cache" };
+
+    const [xmlResponse, mapResponse, bgResponse] = await Promise.all([
+      fetch(musicXmlUrl, fetchOptions),
+      measureMapUrl
+        ? fetch(measureMapUrl, fetchOptions).catch(() => null)
         : Promise.resolve(null),
-      manifest.totalMusicXml
-        ? fetch(resolveSongAssetUrl(manifest.id, manifest.totalMusicXml), { cache: "no-store" })
-          .then((result) => result.ok ? result.text() : null)
-          .catch(() => null)
+      totalMusicXmlUrl
+        ? fetch(totalMusicXmlUrl, fetchOptions).catch(() => null)
         : Promise.resolve(null),
     ]);
+    if (!isCurrent()) {
+      cancelResponseBody(xmlResponse);
+      cancelResponseBody(mapResponse);
+      cancelResponseBody(bgResponse);
+      return null;
+    }
+    if (!xmlResponse.ok) {
+      cancelResponseBody(mapResponse);
+      cancelResponseBody(bgResponse);
+      throw new Error("無法讀取辨識結果");
+    }
+
+    const cache = songCacheRef.current;
+    const manifestSignature = manifestParseSignature(manifest);
+    const cached = cache?.peek(manifest.id);
+    const xmlEtag = readResponseEtag(xmlResponse);
+    const mapPresent = Boolean(mapResponse?.ok);
+    const bgPresent = Boolean(bgResponse?.ok);
+    const mapEtag = mapPresent ? readResponseEtag(mapResponse) : null;
+    const bgEtag = bgPresent ? readResponseEtag(bgResponse) : null;
+
+    const etagFastHit = Boolean(
+      cached
+      && cached.manifestSignature === manifestSignature
+      && xmlEtag !== null
+      && cached.xmlEtag === xmlEtag
+      && mapPresent === cached.mapPresent
+      && (!mapPresent || (mapEtag !== null && cached.mapEtag === mapEtag))
+      && bgPresent === cached.bgPresent
+      && (!bgPresent || (bgEtag !== null && cached.bgEtag === bgEtag)),
+    );
+    if (etagFastHit && cached && cache) {
+      cancelResponseBody(xmlResponse);
+      cancelResponseBody(mapResponse);
+      cancelResponseBody(bgResponse);
+      cache.get(manifest.id);
+      const synced = syncPracticeStatus(cached.data, manifest.practiceStatus);
+      cached.data = synced;
+      return synced;
+    }
+
+    const [xmlText, mapText, backgroundXmlText] = await Promise.all([
+      xmlResponse.text(),
+      mapPresent && mapResponse ? readTextSafe(mapResponse) : Promise.resolve(null),
+      bgPresent && bgResponse ? readTextSafe(bgResponse) : Promise.resolve(null),
+    ]);
+    if (!isCurrent()) return null;
+
+    const xmlFingerprint = contentFingerprint(xmlText);
+    const mapFingerprint = mapText !== null ? contentFingerprint(mapText) : null;
+    const bgFingerprint = backgroundXmlText !== null ? contentFingerprint(backgroundXmlText) : null;
+
+    const contentHit = Boolean(
+      cached
+      && cached.manifestSignature === manifestSignature
+      && cached.xmlFingerprint === xmlFingerprint
+      && cached.mapPresent === mapPresent
+      && cached.mapFingerprint === mapFingerprint
+      && cached.bgPresent === bgPresent
+      && cached.bgFingerprint === bgFingerprint,
+    );
+    if (contentHit && cached && cache) {
+      cached.xmlEtag = xmlEtag;
+      cached.mapEtag = mapEtag;
+      cached.bgEtag = bgEtag;
+      cache.get(manifest.id);
+      const synced = syncPracticeStatus(cached.data, manifest.practiceStatus);
+      cached.data = synced;
+      return synced;
+    }
+
+    let measureMap: OmrMeasureMap | null = null;
+    if (mapText && mapText.trim()) {
+      try {
+        measureMap = JSON.parse(mapText) as OmrMeasureMap;
+      } catch {
+        measureMap = null;
+      }
+    }
+
     await nextPaint();
-    return songDataFromMusicXml(xmlText, manifest, { measureMap, backgroundXmlText });
+    if (!isCurrent()) return null;
+    const data = songDataFromMusicXml(xmlText, manifest, { measureMap, backgroundXmlText });
+    cache?.set(manifest.id, {
+      manifestSignature,
+      xmlEtag,
+      xmlFingerprint,
+      mapPresent,
+      mapEtag,
+      mapFingerprint,
+      bgPresent,
+      bgEtag,
+      bgFingerprint,
+      data,
+    });
+    return data;
   }, []);
 
   const openImportedSong = useCallback(async (manifest: SongManifest) => {
     if (openingRef.current || pendingRef.current) return;
+    const generation = openGenerationRef.current + 1;
+    openGenerationRef.current = generation;
     openingRef.current = true;
+    openingSongIdRef.current = manifest.id;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    openAbortRef.current = controller;
     setOpeningSongId(manifest.id);
     setError(""); setNotice("");
     try {
-      const data = await loadSongData(manifest);
+      const data = await loadSongData(manifest, {
+        signal: controller?.signal,
+        isCurrent: () => openGenerationRef.current === generation,
+      });
+      if (!data || openGenerationRef.current !== generation) return;
       setActiveSong({
         data,
         manifest,
@@ -298,10 +576,15 @@ export function LibraryApp() {
         }
       }
     } catch (reason) {
+      if (openGenerationRef.current !== generation) return;
       setError(reason instanceof Error ? reason.message : "無法開啟曲目");
     } finally {
-      openingRef.current = false;
-      setOpeningSongId(null);
+      if (openGenerationRef.current === generation) {
+        openingRef.current = false;
+        openingSongIdRef.current = null;
+        openAbortRef.current = null;
+        setOpeningSongId(null);
+      }
     }
   }, [loadSongData]);
 
@@ -321,13 +604,15 @@ export function LibraryApp() {
     const handleHashChange = () => {
       const targetId = readSongHash();
       if (!targetId) {
+        cancelPendingOpen();
         setActiveSong(null);
         return;
       }
-      if (activeSongIdRef.current === targetId) return;
+      if (activeSongIdRef.current === targetId || openingSongIdRef.current === targetId) return;
       const match = songsRef.current.find((song) => (
         song.id === targetId && Boolean(song.musicXml) && ["review", "confirmed"].includes(song.status)
       ));
+      cancelPendingOpen();
       if (match) {
         void openImportedSong(match);
       } else {
@@ -340,7 +625,7 @@ export function LibraryApp() {
       window.removeEventListener?.("hashchange", handleHashChange);
       window.removeEventListener?.("popstate", handleHashChange);
     };
-  }, [openImportedSong]);
+  }, [cancelPendingOpen, openImportedSong]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -428,6 +713,8 @@ export function LibraryApp() {
       const result = await readJsonSafe<Partial<SongManifest> & { error?: string }>(response);
       if (!response.ok) throw new Error(result?.error || "無法更新練習狀態");
       const savedStatus = normalizePracticeStatus(result?.practiceStatus ?? nextStatus);
+      const cached = songCacheRef.current?.peek(manifest.id);
+      if (cached) cached.data = syncPracticeStatus(cached.data, savedStatus);
       setActiveSong((current) => (current?.manifest?.id === manifest.id ? {
         ...current,
         manifest: { ...current.manifest, practiceStatus: savedStatus },
@@ -453,8 +740,14 @@ export function LibraryApp() {
   const retrySong = (manifest: SongManifest) => runSongAction(
     manifest.id,
     "正在重新開始辨識…",
-    () => fetch(`/api/songs/${manifest.id}/retry-song`, { method: "POST" }),
-    () => `已重新開始辨識「${manifest.title}」`,
+    () => {
+      invalidateSongCache(manifest.id);
+      return fetch(`/api/songs/${manifest.id}/retry-song`, { method: "POST" });
+    },
+    () => {
+      invalidateSongCache(manifest.id);
+      return `已重新開始辨識「${manifest.title}」`;
+    },
     "無法重新辨識",
   );
 
@@ -467,8 +760,14 @@ export function LibraryApp() {
     return runSongAction(
       manifest.id,
       action === "cancel" ? "正在取消辨識，可能要等幾秒…" : "正在刪除曲目…",
-      () => fetch(`/api/songs/${manifest.id}/${action}`, { method: "POST" }),
-      () => action === "cancel" ? `已取消辨識「${manifest.title}」` : `已刪除「${manifest.title}」`,
+      () => {
+        if (action === "delete") invalidateSongCache(manifest.id);
+        return fetch(`/api/songs/${manifest.id}/${action}`, { method: "POST" });
+      },
+      () => {
+        if (action === "delete") invalidateSongCache(manifest.id);
+        return action === "cancel" ? `已取消辨識「${manifest.title}」` : `已刪除「${manifest.title}」`;
+      },
       "操作失敗",
     );
   };
@@ -498,12 +797,14 @@ export function LibraryApp() {
     if (pendingRef.current || openingRef.current) return;
     pendingRef.current = true;
     setImportingBackgroundId(manifest.id); setError(""); setNotice("");
+    invalidateSongCache(manifest.id);
     try {
       const form = new FormData();
       form.append("background", file);
       const response = await fetch(`/api/songs/${manifest.id}/import-background`, { method: "POST", body: form });
       const result = await readJsonSafe<Partial<SongManifest> & { error?: string }>(response);
       if (!response.ok) throw new Error(result?.error || "無法匯入總譜");
+      invalidateSongCache(manifest.id);
       setNotice(result?.clarinetPartId
         ? `已為「${manifest.title}」加入總譜背景`
         : "總譜已匯入；請再選擇總譜裡的 Clarinet 3 聲部");
@@ -521,12 +822,18 @@ export function LibraryApp() {
     return runSongAction(
       manifest.id,
       "正在設定 Clarinet 3 聲部…",
-      () => fetch(`/api/songs/${manifest.id}/select-clarinet`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ partId }),
-      }),
-      () => `已設定「${manifest.title}」的 Clarinet 3 聲部，播放時不會重複`,
+      () => {
+        invalidateSongCache(manifest.id);
+        return fetch(`/api/songs/${manifest.id}/select-clarinet`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ partId }),
+        });
+      },
+      () => {
+        invalidateSongCache(manifest.id);
+        return `已設定「${manifest.title}」的 Clarinet 3 聲部，播放時不會重複`;
+      },
       "無法設定 Clarinet 3 聲部",
     );
   };
@@ -618,6 +925,7 @@ export function LibraryApp() {
   const anyTaskRunning = Boolean(busyMessage);
 
   const exitActiveSong = useCallback(() => {
+    cancelPendingOpen();
     setActiveSong(null);
     if (typeof window !== "undefined" && window.location && parseSongHash(window.location.hash)) {
       const base = `${window.location.pathname ?? "/"}${window.location.search ?? ""}`;
@@ -630,7 +938,7 @@ export function LibraryApp() {
       }
     }
     if (!pendingRef.current) void refreshSongs();
-  }, [refreshSongs]);
+  }, [cancelPendingOpen, refreshSongs]);
 
   const ipadAccessUrl = showHelp ? getIpadAccessUrl(ipadUrl) : undefined;
 

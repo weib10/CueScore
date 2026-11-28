@@ -31,14 +31,60 @@ function partPrior(event: NoteEvent): number {
 }
 
 function unionDuration(events: NoteEvent[], startBeat: number, endBeat: number): number {
-  const ranges = events
-    .map((event) => [Math.max(startBeat, event.startBeat), Math.min(endBeat, event.startBeat + event.durationBeats)] as const)
-    .filter(([start, end]) => end > start)
-    .sort((a, b) => a[0] - b[0]);
+  const count = events.length;
+  if (!count) return 0;
+
+  // Fast path: events are already ordered by clamped start (common case from songParser).
+  let sorted = true;
+  let prevStart = Number.NEGATIVE_INFINITY;
   let total = 0;
-  let cursorStart = ranges[0]?.[0] ?? 0;
-  let cursorEnd = ranges[0]?.[1] ?? 0;
-  for (const [start, end] of ranges.slice(1)) {
+  let cursorStart = 0;
+  let cursorEnd = 0;
+  let hasRange = false;
+
+  for (let i = 0; i < count; i += 1) {
+    const event = events[i];
+    const start = event.startBeat > startBeat ? event.startBeat : startBeat;
+    const rawEnd = event.startBeat + event.durationBeats;
+    const end = rawEnd < endBeat ? rawEnd : endBeat;
+    if (end <= start) continue;
+    if (start < prevStart) {
+      sorted = false;
+      break;
+    }
+    prevStart = start;
+    if (!hasRange) {
+      cursorStart = start;
+      cursorEnd = end;
+      hasRange = true;
+    } else if (start <= cursorEnd + .01) {
+      if (end > cursorEnd) cursorEnd = end;
+    } else {
+      total += cursorEnd - cursorStart;
+      cursorStart = start;
+      cursorEnd = end;
+    }
+  }
+  if (sorted) {
+    return hasRange ? total + Math.max(0, cursorEnd - cursorStart) : 0;
+  }
+
+  // Fallback for unsorted events.
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < count; i += 1) {
+    const event = events[i];
+    const start = Math.max(startBeat, event.startBeat);
+    const end = Math.min(endBeat, event.startBeat + event.durationBeats);
+    if (end > start) ranges.push([start, end]);
+  }
+  if (!ranges.length) return 0;
+  ranges.sort((a, b) => a[0] - b[0]);
+  total = 0;
+  cursorStart = ranges[0][0];
+  cursorEnd = ranges[0][1];
+  for (let i = 1; i < ranges.length; i += 1) {
+    const start = ranges[i][0];
+    const end = ranges[i][1];
     if (start <= cursorEnd + .01) cursorEnd = Math.max(cursorEnd, end);
     else {
       total += cursorEnd - cursorStart;
@@ -49,32 +95,106 @@ function unionDuration(events: NoteEvent[], startBeat: number, endBeat: number):
   return total + Math.max(0, cursorEnd - cursorStart);
 }
 
-function melodicScore(events: NoteEvent[], startBeat: number, endBeat: number): number {
-  if (!events.length) return Number.NEGATIVE_INFINITY;
-  const prior = partPrior(events[0]);
+function countUniqueNumbers(values: number[]): number {
+  const len = values.length;
+  if (len <= 1) return len;
+  if (len <= 16) {
+    let unique = 0;
+    for (let i = 0; i < len; i += 1) {
+      const value = values[i];
+      let seen = false;
+      for (let j = 0; j < i; j += 1) {
+        if (values[j] === value) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) unique += 1;
+    }
+    return unique;
+  }
+  return new Set(values).size;
+}
+
+function cachedPartPrior(event: NoteEvent, priorCache: Map<string, number>): number {
+  const key = `${event.instrumentFamily ?? ""}\0${event.partName ?? ""}`;
+  const cached = priorCache.get(key);
+  if (cached !== undefined) return cached;
+  const computed = partPrior(event);
+  priorCache.set(key, computed);
+  return computed;
+}
+
+function melodicScore(
+  events: NoteEvent[],
+  startBeat: number,
+  endBeat: number,
+  priorCache: Map<string, number>,
+): number {
+  const count = events.length;
+  if (!count) return Number.NEGATIVE_INFINITY;
+  const prior = cachedPartPrior(events[0], priorCache);
   if (!Number.isFinite(prior)) return prior;
 
   const span = Math.max(.25, endBeat - startBeat);
-  const onsetGroups = new Map<number, NoteEvent[]>();
-  for (const event of events) {
-    const onset = Math.round(event.startBeat * 20) / 20;
-    const group = onsetGroups.get(onset) ?? [];
-    group.push(event);
-    onsetGroups.set(onset, group);
+  let velocitySum = 0;
+  let pitchSum = 0;
+  let durationSum = 0;
+
+  // Fast path: build sorted onset-max-midi line directly when onsets are non-decreasing.
+  let line: number[] = [];
+  let onsetsSorted = true;
+  let lastOnset = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < count; i += 1) {
+    const event = events[i];
+    velocitySum += event.velocity;
+    pitchSum += event.midi;
+    durationSum += event.durationBeats;
+    if (onsetsSorted) {
+      const onset = Math.round(event.startBeat * 20) / 20;
+      if (onset < lastOnset) {
+        onsetsSorted = false;
+      } else if (onset === lastOnset) {
+        const tailIdx = line.length - 1;
+        if (event.midi > line[tailIdx]) line[tailIdx] = event.midi;
+      } else {
+        line.push(event.midi);
+        lastOnset = onset;
+      }
+    }
   }
-  const line = Array.from(onsetGroups.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([, notes]) => Math.max(...notes.map((note) => note.midi)));
-  const intervals = line.slice(1).map((pitch, index) => Math.abs(pitch - line[index]));
-  const movingRatio = intervals.length ? intervals.filter((interval) => interval > 0).length / intervals.length : 0;
-  const singableRatio = intervals.length ? intervals.filter((interval) => interval > 0 && interval <= 7).length / intervals.length : 0;
-  const uniquePitches = new Set(line).size;
-  const onsetCount = onsetGroups.size;
-  const monophonicity = onsetCount / Math.max(onsetCount, events.length);
+  if (!onsetsSorted) {
+    const onsetMaxMidi = new Map<number, number>();
+    for (let i = 0; i < count; i += 1) {
+      const event = events[i];
+      const onset = Math.round(event.startBeat * 20) / 20;
+      const prev = onsetMaxMidi.get(onset);
+      if (prev === undefined || event.midi > prev) onsetMaxMidi.set(onset, event.midi);
+    }
+    line = Array.from(onsetMaxMidi.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, midi]) => midi);
+  }
+
+  const onsetCount = line.length;
+  const intervalCount = onsetCount > 1 ? onsetCount - 1 : 0;
+  let movingCount = 0;
+  let singableCount = 0;
+  for (let i = 1; i < onsetCount; i += 1) {
+    const interval = Math.abs(line[i] - line[i - 1]);
+    if (interval > 0) {
+      movingCount += 1;
+      if (interval <= 7) singableCount += 1;
+    }
+  }
+  const movingRatio = intervalCount ? movingCount / intervalCount : 0;
+  const singableRatio = intervalCount ? singableCount / intervalCount : 0;
+  const uniquePitches = countUniqueNumbers(line);
+  const monophonicity = onsetCount / Math.max(onsetCount, count);
   const coverage = clamp(unionDuration(events, startBeat, endBeat) / span);
-  const averageVelocity = events.reduce((sum, event) => sum + event.velocity, 0) / events.length;
-  const averagePitch = events.reduce((sum, event) => sum + event.midi, 0) / events.length;
-  const averageDuration = events.reduce((sum, event) => sum + event.durationBeats, 0) / events.length;
+  const averageVelocity = velocitySum / count;
+  const averagePitch = pitchSum / count;
+  const averageDuration = durationSum / count;
   const onsetRate = onsetCount / span;
 
   let score = prior;
@@ -91,6 +211,73 @@ function melodicScore(events: NoteEvent[], startBeat: number, endBeat: number): 
   return score;
 }
 
+function findFirstMeasureEndingAfter(
+  timeline: MeasureOccurrence[],
+  beat: number,
+  hint: number,
+): number {
+  const length = timeline.length;
+  if (hint >= 0 && hint < length) {
+    if (timeline[hint].endBeat > beat && (hint === 0 || timeline[hint - 1].endBeat <= beat)) {
+      return hint;
+    }
+    const next = hint + 1;
+    if (next < length && timeline[hint].endBeat <= beat && timeline[next].endBeat > beat) {
+      return next;
+    }
+  }
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (timeline[mid].endBeat <= beat) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+type MeasureOverlapBucket = {
+  partIds: number[];
+  partEvents: NoteEvent[][];
+  partPos: Map<number, number>;
+};
+
+function pushOverlapEvent(
+  buckets: Array<MeasureOverlapBucket | undefined>,
+  measureIndex: number,
+  partIdx: number,
+  event: NoteEvent,
+): void {
+  let bucket = buckets[measureIndex];
+  if (!bucket) {
+    bucket = { partIds: [], partEvents: [], partPos: new Map() };
+    buckets[measureIndex] = bucket;
+  }
+  let pos = bucket.partPos.get(partIdx);
+  if (pos === undefined) {
+    pos = bucket.partIds.length;
+    bucket.partPos.set(partIdx, pos);
+    bucket.partIds.push(partIdx);
+    bucket.partEvents.push([event]);
+  } else {
+    bucket.partEvents[pos].push(event);
+  }
+}
+
+function pushStartEvent(
+  startBuckets: Array<NoteEvent[] | undefined>,
+  measureIndex: number,
+  event: NoteEvent,
+): void {
+  let list = startBuckets[measureIndex];
+  if (!list) {
+    list = [event];
+    startBuckets[measureIndex] = list;
+  } else {
+    list.push(event);
+  }
+}
+
 /**
  * Pick one likely foreground part per printed-measure occurrence. A small
  * Viterbi-style switch cost keeps the result phrase-like instead of changing
@@ -101,65 +288,162 @@ export function applyAutomaticMelodyBalance(
   events: NoteEvent[],
   timeline: MeasureOccurrence[],
 ): Array<string | null> {
-  for (const event of events) event.ensembleGain = 1;
-  if (!events.length || !timeline.length) return timeline.map(() => null);
+  const eventCount = events.length;
+  for (let i = 0; i < eventCount; i += 1) events[i].ensembleGain = 1;
+  const measureCount = timeline.length;
+  if (!eventCount || !measureCount) return timeline.map(() => null);
 
-  const emissions = timeline.map((occurrence) => {
-    const grouped = new Map<string, NoteEvent[]>();
-    for (const event of events) {
-      if (!event.partId || event.startBeat >= occurrence.endBeat || event.startBeat + event.durationBeats <= occurrence.startBeat) continue;
-      const group = grouped.get(event.partId) ?? [];
-      group.push(event);
-      grouped.set(event.partId, group);
+  let monotonicNonOverlapping = true;
+  for (let i = 0; i < measureCount; i += 1) {
+    const occurrence = timeline[i];
+    if (occurrence.startBeat > occurrence.endBeat || (i > 0 && timeline[i - 1].endBeat > occurrence.startBeat)) {
+      monotonicNonOverlapping = false;
+      break;
     }
-    return new Map(Array.from(grouped, ([partId, partEvents]) => [
-      partId,
-      melodicScore(partEvents, occurrence.startBeat, occurrence.endBeat),
-    ]));
-  });
+  }
 
-  let previous = new Map<string, number>([[noLeader, 0]]);
-  const backPointers: Array<Map<string, string>> = [];
-  for (const measureScores of emissions) {
-    const states = [noLeader, ...Array.from(measureScores.keys())];
-    const current = new Map<string, number>();
-    const pointers = new Map<string, string>();
-    for (const state of states) {
-      const emission = state === noLeader ? .72 : measureScores.get(state) ?? Number.NEGATIVE_INFINITY;
-      let bestScore = Number.NEGATIVE_INFINITY;
-      let bestPrevious = noLeader;
-      for (const [previousState, previousScore] of previous) {
-        const changed = previousState !== state;
-        const switchCost = !changed ? 0 : previousState === noLeader || state === noLeader ? .09 : .24;
-        const candidate = previousScore - switchCost;
-        if (candidate > bestScore) {
-          bestScore = candidate;
-          bestPrevious = previousState;
+  // Map distinct partIds to dense integers 1..K (0 is reserved for noLeader).
+  const partIdToIdx = new Map<string, number>();
+  const idxToPartId: string[] = [noLeader];
+  let lastPartId = "";
+  let lastPartIdx = 0;
+  const getPartIdx = (partId: string): number => {
+    if (partId === lastPartId) return lastPartIdx;
+    let idx = partIdToIdx.get(partId);
+    if (idx === undefined) {
+      idx = idxToPartId.length;
+      idxToPartId.push(partId);
+      partIdToIdx.set(partId, idx);
+    }
+    lastPartId = partId;
+    lastPartIdx = idx;
+    return idx;
+  };
+
+  const overlapBuckets = new Array<MeasureOverlapBucket | undefined>(measureCount);
+  const startBuckets = new Array<NoteEvent[] | undefined>(measureCount);
+
+  if (monotonicNonOverlapping) {
+    let hint = 0;
+    for (let i = 0; i < eventCount; i += 1) {
+      const event = events[i];
+      const partId = event.partId;
+      if (!partId) continue;
+      const startBeat = event.startBeat;
+      const endBeat = startBeat + event.durationBeats;
+      const first = findFirstMeasureEndingAfter(timeline, startBeat, hint);
+      if (first >= measureCount) continue;
+      hint = first;
+
+      // Preserve the original two distinct predicates:
+      // 1) emissions use interval overlap (startBeat < occ.endBeat && endBeat > occ.startBeat);
+      // 2) ensembleGain assignment uses start containment (startBeat >= occ.startBeat && startBeat < occ.endBeat).
+      const firstOcc = timeline[first];
+      if (startBeat >= firstOcc.startBeat && startBeat < firstOcc.endBeat) {
+        pushStartEvent(startBuckets, first, event);
+      }
+      const partIdx = getPartIdx(partId);
+      for (let m = first; m < measureCount; m += 1) {
+        const occ = timeline[m];
+        if (occ.startBeat >= endBeat) break;
+        if (startBeat < occ.endBeat && endBeat > occ.startBeat) {
+          pushOverlapEvent(overlapBuckets, m, partIdx, event);
         }
       }
-      current.set(state, bestScore + emission);
-      pointers.set(state, bestPrevious);
     }
-    previous = current;
-    backPointers.push(pointers);
-  }
-
-  let state = Array.from(previous).sort((a, b) => b[1] - a[1])[0]?.[0] ?? noLeader;
-  const leaders = new Array<string>(timeline.length).fill(noLeader);
-  for (let index = timeline.length - 1; index >= 0; index -= 1) {
-    leaders[index] = state;
-    state = backPointers[index].get(state) ?? noLeader;
-  }
-
-  timeline.forEach((occurrence, index) => {
-    const leader = leaders[index];
-    if (!leader) return;
-    for (const event of events) {
-      if (event.partId === leader && event.startBeat >= occurrence.startBeat && event.startBeat < occurrence.endBeat) {
-        event.ensembleGain = 1.38;
+  } else {
+    for (let i = 0; i < eventCount; i += 1) {
+      const event = events[i];
+      const partId = event.partId;
+      if (!partId) continue;
+      const startBeat = event.startBeat;
+      const endBeat = startBeat + event.durationBeats;
+      const partIdx = getPartIdx(partId);
+      for (let m = 0; m < measureCount; m += 1) {
+        const occ = timeline[m];
+        if (startBeat >= occ.startBeat && startBeat < occ.endBeat) {
+          pushStartEvent(startBuckets, m, event);
+        }
+        if (startBeat < occ.endBeat && endBeat > occ.startBeat) {
+          pushOverlapEvent(overlapBuckets, m, partIdx, event);
+        }
       }
     }
-  });
-  return leaders.map((leader) => leader || null);
+  }
+
+  // Dense-array Viterbi DP preserving exact state order and tie-breaking.
+  const priorCache = new Map<string, number>();
+  const numStates = idxToPartId.length;
+  let prevStateIds = [0];
+  let prevScores = [0];
+  const backPointers = new Int32Array(measureCount * numStates);
+
+  for (let m = 0; m < measureCount; m += 1) {
+    const bucket = overlapBuckets[m];
+    const occ = timeline[m];
+    const partCount = bucket ? bucket.partIds.length : 0;
+    const currStateIds = new Array<number>(partCount + 1);
+    const currScores = new Array<number>(partCount + 1);
+    currStateIds[0] = 0;
+    const rowOffset = m * numStates;
+    const prevLen = prevStateIds.length;
+
+    for (let s = 0; s <= partCount; s += 1) {
+      const stateId = s === 0 ? 0 : bucket!.partIds[s - 1];
+      currStateIds[s] = stateId;
+      const emission = s === 0
+        ? .72
+        : melodicScore(bucket!.partEvents[s - 1], occ.startBeat, occ.endBeat, priorCache);
+      let bestScore = Number.NEGATIVE_INFINITY;
+      let bestPrevious = 0;
+      for (let pi = 0; pi < prevLen; pi += 1) {
+        const prevId = prevStateIds[pi];
+        const switchCost = prevId === stateId ? 0 : (prevId === 0 || stateId === 0 ? .09 : .24);
+        const candidate = prevScores[pi] - switchCost;
+        if (candidate > bestScore) {
+          bestScore = candidate;
+          bestPrevious = prevId;
+        }
+      }
+      currScores[s] = bestScore + emission;
+      backPointers[rowOffset + stateId] = bestPrevious;
+    }
+    prevStateIds = currStateIds;
+    prevScores = currScores;
+  }
+
+  let bestFinalIdx = 0;
+  let bestFinalScore = prevScores[0];
+  for (let i = 1; i < prevScores.length; i += 1) {
+    if (prevScores[i] > bestFinalScore) {
+      bestFinalScore = prevScores[i];
+      bestFinalIdx = i;
+    }
+  }
+  let stateId = prevStateIds[bestFinalIdx] ?? 0;
+  const leaderIds = new Int32Array(measureCount);
+  for (let index = measureCount - 1; index >= 0; index -= 1) {
+    leaderIds[index] = stateId;
+    stateId = backPointers[index * numStates + stateId];
+  }
+
+  const result = new Array<string | null>(measureCount);
+  for (let index = 0; index < measureCount; index += 1) {
+    const leaderId = leaderIds[index];
+    if (leaderId === 0) {
+      result[index] = null;
+      continue;
+    }
+    const leaderName = idxToPartId[leaderId];
+    result[index] = leaderName;
+    const measureEvents = startBuckets[index];
+    if (!measureEvents) continue;
+    for (let e = 0; e < measureEvents.length; e += 1) {
+      if (measureEvents[e].partId === leaderName) {
+        measureEvents[e].ensembleGain = 1.38;
+      }
+    }
+  }
+  return result;
 }
 

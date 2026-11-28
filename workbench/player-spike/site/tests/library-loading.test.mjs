@@ -80,7 +80,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 // The score parse waits for a paint first, which costs a few timer turns.
 const settledAfterPaint = async () => { for (let turn = 0; turn < 4; turn += 1) await settled(); };
 
-async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000" }) {
+async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "" }) {
   const source = await readFile(librarySourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
     compilerOptions: {
@@ -92,7 +92,9 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   }).outputText;
 
   const requests = [];
+  const requestDetails = [];
   const confirmations = [];
+  const listeners = new Map();
   const fakeWindow = {
     requestAnimationFrame: (callback) => { setTimeout(callback, 0); return 1; },
     setTimeout,
@@ -100,14 +102,35 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     setInterval: () => 1,
     clearInterval: () => undefined,
     confirm: (question) => { confirmations.push(question); return true; },
-    location: { origin },
+    location: { origin, pathname: "/", search: "", hash },
+    history: {
+      pushState: (_state, _title, url) => {
+        fakeWindow.location.hash = typeof url === "string" && url.includes("#") ? url.slice(url.indexOf("#")) : "";
+      },
+      replaceState: (_state, _title, url) => {
+        fakeWindow.location.hash = typeof url === "string" && url.includes("#") ? url.slice(url.indexOf("#")) : "";
+      },
+    },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener: (type, fn) => {
+      listeners.get(type)?.delete(fn);
+    },
   };
   const context = vm.createContext({
+    AbortController,
     console,
+    FormData: class FakeFormData {
+      constructor() { this.fields = []; }
+      append(name, value) { this.fields.push([name, value]); }
+    },
     setTimeout,
     clearTimeout,
     fetch: (url, options) => {
       requests.push({ url, method: options?.method ?? "GET" });
+      requestDetails.push({ url: String(url), method: options?.method ?? "GET", cache: options?.cache, signal: options?.signal });
       return handleRequest(url, options);
     },
     window: fakeWindow,
@@ -115,6 +138,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
 
   const { hooks, render } = createHookRuntime();
   const parsedSongs = [];
+  const parsedCalls = [];
   const practicePlayerType = function FakePracticePlayer() {};
   const practiceStatusModule = await compilePracticeStatusModule(context);
   const modules = new Map([
@@ -138,9 +162,19 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     ["./songParser", syntheticModule(context, {
       normalizeSongManifest: songParserMod.normalizeSongManifest,
       resolveSongAssetUrl: songParserMod.resolveSongAssetUrl,
-      songDataFromMusicXml: (xmlText) => {
+      songDataFromMusicXml: (xmlText, manifest, options) => {
         parsedSongs.push(xmlText);
-        return { song: { songId: "song-1" } };
+        parsedCalls.push({ xmlText, manifest, options });
+        return {
+          song: {
+            songId: manifest?.id ?? "song-1",
+            title: manifest?.title ?? "公開測試曲",
+            musicXml: xmlText,
+            practiceStatus: manifest?.practiceStatus ?? "todo",
+          },
+          backgroundXmlText: options?.backgroundXmlText ?? null,
+          measureMap: options?.measureMap ?? null,
+        };
       },
     })],
   ]);
@@ -157,16 +191,42 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   await libraryModule.evaluate();
 
   const rerender = () => render(libraryModule.namespace.LibraryApp, {});
-  return { confirmations, parsedSongs, practicePlayerType, requests, rerender, tree: rerender() };
+  const dispatchHashChange = (nextHash) => {
+    fakeWindow.location.hash = nextHash;
+    for (const fn of listeners.get("hashchange") ?? []) fn();
+  };
+  return {
+    confirmations,
+    dispatchHashChange,
+    exports: libraryModule.namespace,
+    fakeWindow,
+    parsedCalls,
+    parsedSongs,
+    practicePlayerType,
+    requestDetails,
+    requests,
+    rerender,
+    tree: rerender(),
+  };
 }
 
-const jsonResponse = (body, { ok = true, status = 200 } = {}) => ({
+const jsonResponse = (body, { ok = true, status = 200, etag = null } = {}) => ({
   ok,
   status,
+  headers: etag ? { get: (name) => (String(name).toLowerCase() === "etag" ? etag : null) } : undefined,
   json: async () => body,
   text: async () => JSON.stringify(body),
 });
-const textResponse = (body) => ({ ok: true, status: 200, text: async () => body, json: async () => ({}) });
+const textResponse = (body, { ok = true, status = 200, etag = null, onTextRead = null } = {}) => ({
+  ok,
+  status,
+  headers: etag ? { get: (name) => (String(name).toLowerCase() === "etag" ? etag : null) } : undefined,
+  text: async () => {
+    onTextRead?.();
+    return body;
+  },
+  json: async () => ({}),
+});
 
 test("library help displays the iPad address without using a loopback link", async () => {
   const lanUrl = "http://192.168.0.55:3000/";
@@ -708,4 +768,363 @@ test("ErrorBoundary renders children normally and shows Chinese error card with 
   resetBtn.props.onClick();
   assert.equal(resetCalls, 1);
   assert.equal(boundary.state.error, null);
+});
+
+test("loadSongData fetches musicXml, measureMap, and totalMusicXml in parallel using cache:'no-cache' while /api/songs stays 'no-store'", async () => {
+  const fullSong = {
+    ...reviewedSong,
+    measureMap: "measure-map.json",
+    totalMusicXml: "total-score.musicxml",
+  };
+  let releaseMainXml = () => {};
+  const mainXmlGate = new Promise((resolve) => { releaseMainXml = resolve; });
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [fullSong], canWrite: true });
+      if (target.endsWith("/clarinet3.musicxml")) {
+        await mainXmlGate;
+        return textResponse("<score-partwise>main</score-partwise>");
+      }
+      if (target.endsWith("/measure-map.json")) {
+        return jsonResponse({ schemaVersion: 1, measures: [] });
+      }
+      if (target.endsWith("/total-score.musicxml")) {
+        return textResponse("<score-partwise>total</score-partwise>");
+      }
+      throw new Error(`Unexpected request: ${target}`);
+    },
+  });
+  await settled();
+
+  const openBtn = findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習");
+  openBtn.props.onClick();
+  await settled();
+
+  // Before clarinet3.musicxml resolves, measureMap and totalMusicXml must ALREADY be in flight!
+  const assetFetches = library.requestDetails.filter((req) => req.url.startsWith("/library/song-1/"));
+  assert.deepEqual(
+    assetFetches.map((req) => req.url).sort(),
+    [
+      "/library/song-1/clarinet3.musicxml",
+      "/library/song-1/measure-map.json",
+      "/library/song-1/total-score.musicxml",
+    ],
+    "all three score assets must be fetched in parallel before clarinet3.musicxml resolves",
+  );
+  assert.ok(assetFetches.every((req) => req.cache === "no-cache"), "score assets must use conditional cache:'no-cache'");
+  const apiSongsReq = library.requestDetails.find((req) => req.url === "/api/songs");
+  assert.equal(apiSongsReq?.cache, "no-store", "/api/songs must remain cache:'no-store'");
+
+  releaseMainXml();
+  await settledAfterPaint();
+  assert.equal(library.parsedSongs.length, 1);
+  assert.equal(library.parsedCalls[0].options.backgroundXmlText, "<score-partwise>total</score-partwise>");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(library.parsedCalls[0].options.measureMap)),
+    { schemaVersion: 1, measures: [] },
+  );
+});
+
+test("LRU cache skips text reads and re-parsing on ETag hit, syncs practiceStatus, and invalidates immediately on ETag or content change", async () => {
+  let currentPracticeStatus = "todo";
+  let currentEtag = '"etag-v1"';
+  let currentXml = "<score-partwise>v1</score-partwise>";
+  let textReads = 0;
+
+  const makeSong = () => ({
+    ...reviewedSong,
+    practiceStatus: currentPracticeStatus,
+    measureMap: "measure-map.json",
+    totalMusicXml: "total-score.musicxml",
+  });
+
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [makeSong()], canWrite: true });
+      if (target.endsWith("/clarinet3.musicxml")) {
+        return textResponse(currentXml, { etag: currentEtag, onTextRead: () => { textReads += 1; } });
+      }
+      if (target.endsWith("/measure-map.json")) {
+        return jsonResponse({ schemaVersion: 1, measures: [] }, { etag: '"map-v1"' });
+      }
+      if (target.endsWith("/total-score.musicxml")) {
+        return textResponse("<score-partwise>bg</score-partwise>", { etag: '"bg-v1"', onTextRead: () => { textReads += 1; } });
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+
+  const openFirst = () => findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習");
+
+  // 1. Cold open parses once and reads XML texts.
+  openFirst().props.onClick();
+  await settledAfterPaint();
+  let player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.ok(player);
+  assert.equal(library.parsedSongs.length, 1);
+  assert.equal(textReads, 2);
+
+  // 2. Back to library, update practiceStatus on manifest, reopen with identical ETags -> ETag fast hit (0 text reads, 0 re-parse).
+  currentPracticeStatus = "practicing";
+  player.props.onBack();
+  await settled();
+  openFirst().props.onClick();
+  await settledAfterPaint();
+  player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.ok(player);
+  assert.equal(library.parsedSongs.length, 1, "ETag fast hit must reuse cached PracticeSongData without re-parsing");
+  assert.equal(textReads, 2, "ETag fast hit must skip reading response.text()");
+  assert.equal(player.props.data.song.practiceStatus, "practicing", "practiceStatus must sync from latest manifest");
+
+  // 3. Hot-edit score with new ETag and content -> immediate cache invalidation & re-parse.
+  player.props.onBack();
+  await settled();
+  currentEtag = '"etag-v2"';
+  currentXml = "<score-partwise>v2-edited</score-partwise>";
+  openFirst().props.onClick();
+  await settledAfterPaint();
+  player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.equal(library.parsedSongs.length, 2, "changed ETag + content must trigger immediate re-parse");
+  assert.equal(player.props.data.song.musicXml, "<score-partwise>v2-edited</score-partwise>");
+
+  // 4. Fallback path without ETag: identical content hits cache; 1-char edit invalidates immediately.
+  player.props.onBack();
+  await settled();
+  currentEtag = null;
+  openFirst().props.onClick();
+  await settledAfterPaint();
+  player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.equal(library.parsedSongs.length, 2, "identical content without ETag must still hit content-fingerprint cache");
+
+  player.props.onBack();
+  await settled();
+  currentXml = "<score-partwise>v2-editeD</score-partwise>";
+  openFirst().props.onClick();
+  await settledAfterPaint();
+  player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.equal(library.parsedSongs.length, 3, "1-character content edit without ETag must invalidate cache immediately");
+  assert.equal(player.props.data.song.musicXml, "<score-partwise>v2-editeD</score-partwise>");
+});
+
+test("LRU cache evicts least-recently-used songs past capacity 4 and clears on delete, retry-song, import-background, and select-clarinet", async () => {
+  const makeSongs = () => Array.from({ length: 6 }, (_, idx) => ({
+    ...reviewedSong,
+    id: `song-${idx + 1}`,
+    title: `曲目 ${idx + 1}`,
+    totalMusicXml: "total.musicxml",
+    clarinetPartId: "P1",
+    detectedParts: [
+      { id: "P1", name: "Clarinet 3" },
+      { id: "P2", name: "Clarinet 2" },
+    ],
+  }));
+  let songsList = makeSongs();
+
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: songsList, canWrite: true });
+      if (target.endsWith("/clarinet3.musicxml")) return textResponse(`<score-partwise>${target}</score-partwise>`, { etag: `"${target}"` });
+      if (target.endsWith("/total.musicxml")) return textResponse(`<score-partwise>bg-${target}</score-partwise>`, { etag: `"bg-${target}"` });
+      return jsonResponse({ ok: true, clarinetPartId: "P2" });
+    },
+  });
+  await settled();
+
+  const findCardByTitle = (tree, title) => findElement(tree, (node) => (
+    node.type === "article"
+    && String(node.props?.className ?? "").includes("song-card")
+    && Boolean(findByText(node, title))
+  ));
+
+  const openAndBack = async (index) => {
+    const card = findCardByTitle(library.rerender(), `曲目 ${index}`);
+    assert.ok(card, `card for 曲目 ${index} must exist`);
+    const openBtn = findElement(card, (node) => node.type === "button" && node.props.children === "開啟練習");
+    openBtn.props.onClick();
+    await settledAfterPaint();
+    const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    assert.equal(player.props.data.song.songId, `song-${index}`);
+    player.props.onBack();
+    await settled();
+  };
+
+  // Open 6 songs sequentially -> cache holds {song-3, song-4, song-5, song-6}; song-1 & song-2 evicted.
+  for (let i = 1; i <= 6; i += 1) {
+    await openAndBack(i);
+  }
+  assert.equal(library.parsedSongs.length, 6);
+
+  // Reopen song-3 (still cached) -> no new parse, promotes song-3 to MRU.
+  await openAndBack(3);
+  assert.equal(library.parsedSongs.length, 6, "song-3 should still be cached within capacity 4");
+
+  // Reopen song-1 (was evicted) -> triggers a new parse and evicts song-4 (oldest remaining).
+  await openAndBack(1);
+  assert.equal(library.parsedSongs.length, 7, "evicted song-1 must re-parse");
+
+  await openAndBack(4);
+  assert.equal(library.parsedSongs.length, 8, "song-4 was evicted when song-1 re-entered");
+
+  // Explicit invalidation 1: select-clarinet on song-3 (currently cached)
+  const card3 = findCardByTitle(library.rerender(), "曲目 3");
+  const select3 = findElement(card3, (node) => node.type === "select");
+  await select3.props.onChange({ target: { value: "P2" } });
+  await settled();
+  await openAndBack(3);
+  assert.equal(library.parsedSongs.length, 9, "select-clarinet must invalidate cache for that songId");
+
+  // Explicit invalidation 2: import-background on song-3
+  const card3ForBg = findCardByTitle(library.rerender(), "曲目 3");
+  const bgInput = findElement(card3ForBg, (node) => node.type === "input" && node.props.type === "file");
+  await bgInput.props.onChange({ currentTarget: { files: [{ name: "new-total.musicxml" }], value: "x" } });
+  await settled();
+  await openAndBack(3);
+  assert.equal(library.parsedSongs.length, 10, "import-background must invalidate cache for that songId");
+
+  // Explicit invalidation 3: delete on song-3 (even if song-3 later reappears with same ETag)
+  const card3ForDelete = findCardByTitle(library.rerender(), "曲目 3");
+  const deleteBtn = findElement(card3ForDelete, (node) => node.type === "button" && node.props.children === "刪除曲目");
+  await deleteBtn.props.onClick();
+  await settled();
+  await openAndBack(3);
+  assert.equal(library.parsedSongs.length, 11, "delete must invalidate cache for that songId");
+
+  // Explicit invalidation 4: retry-song on song-3 (simulate error status -> retry -> review again)
+  songsList = songsList.map((s) => (s.id === "song-3" ? { ...s, status: "error" } : s));
+  // Trigger a refresh via opening another cached song's back? Instead use a separate render for retry-song cleanly:
+  let song3Status = "review";
+  const retryLib = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") {
+        return jsonResponse({ songs: [{ ...reviewedSong, status: song3Status }], canWrite: true });
+      }
+      if (target.endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise>retry</score-partwise>", { etag: '"r1"' });
+      if (target === "/api/songs/song-1/retry-song") {
+        song3Status = "review";
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  await settledAfterPaint();
+  assert.equal(retryLib.parsedSongs.length, 1);
+  // Flip status to error on next refresh after backing out, click 重新辨識, then reopen -> must re-parse even with same ETag.
+  song3Status = "error";
+  findElement(retryLib.rerender(), (node) => node.type === retryLib.practicePlayerType).props.onBack();
+  await settled();
+  const retryBtn = findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "重新辨識");
+  assert.ok(retryBtn);
+  await retryBtn.props.onClick();
+  await settled();
+  findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  await settledAfterPaint();
+  assert.equal(retryLib.parsedSongs.length, 2, "retry-song must invalidate cached entry");
+});
+
+test("race protection prevents a stale song load from overwriting the library or a newer selected song", async () => {
+  const songA = { ...reviewedSong, id: "song-a", title: "慢曲 A" };
+  const songB = { ...reviewedSong, id: "song-b", title: "快曲 B" };
+  let releaseA = () => {};
+  const gateA = new Promise((resolve) => { releaseA = resolve; });
+
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [songA, songB], canWrite: true });
+      if (target.includes("/song-a/")) {
+        await gateA;
+        return textResponse("<score-partwise>A</score-partwise>");
+      }
+      if (target.includes("/song-b/")) {
+        return textResponse("<score-partwise>B</score-partwise>");
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+
+  // Start opening slow song A, then navigate via hash to song B before A resolves.
+  const cardA = findElement(library.rerender(), (node) => node.type === "article" && Boolean(findByText(node, "慢曲 A")));
+  findElement(cardA, (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  await settled();
+
+  library.dispatchHashChange("#song=song-b");
+  await settledAfterPaint();
+  let player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.ok(player, "song B must open without being blocked by superseded song A");
+  assert.equal(player.props.data.song.songId, "song-b");
+
+  // Now stale song A resolves -> must NOT overwrite song B or invoke parser for A!
+  releaseA();
+  await settledAfterPaint();
+  player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.equal(player.props.data.song.songId, "song-b", "stale song A must not overwrite active song B");
+  assert.deepEqual(library.parsedSongs, ["<score-partwise>B</score-partwise>"]);
+
+  // Also test leaving back to library while a song is loading: stale response must not reopen player.
+  let releaseLeave = () => {};
+  const gateLeave = new Promise((resolve) => { releaseLeave = resolve; });
+  const leaveLib = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [songA], canWrite: true });
+      await gateLeave;
+      return textResponse("<score-partwise>A-late</score-partwise>");
+    },
+  });
+  await settled();
+  findElement(leaveLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  await settled();
+  leaveLib.dispatchHashChange("");
+  releaseLeave();
+  await settledAfterPaint();
+  assert.equal(
+    findElement(leaveLib.rerender(), (node) => node.type === leaveLib.practicePlayerType),
+    null,
+    "stale open after navigating back to library must not reopen player",
+  );
+  assert.equal(leaveLib.parsedSongs.length, 0);
+});
+
+test("SongDataLruCache, manifestParseSignature, and contentFingerprint uphold cache invariants directly", async () => {
+  const library = await renderLibrary({
+    handleRequest: async () => jsonResponse({ songs: [], canWrite: true }),
+  });
+  const { SongDataLruCache, manifestParseSignature, contentFingerprint } = library.exports;
+
+  const cache = new SongDataLruCache(4);
+  for (let i = 1; i <= 6; i += 1) cache.set(`s${i}`, i);
+  assert.equal(cache.size, 4);
+  assert.deepEqual([...cache.keys()], ["s3", "s4", "s5", "s6"]);
+  assert.equal(cache.get("s3"), 3);
+  cache.set("s7", 7);
+  assert.deepEqual([...cache.keys()], ["s5", "s6", "s3", "s7"]);
+
+  const baseSig = manifestParseSignature(reviewedSong);
+  assert.equal(
+    manifestParseSignature({ ...reviewedSong, practiceStatus: "archived" }),
+    baseSig,
+    "practiceStatus alone must not invalidate parse signature",
+  );
+  assert.notEqual(
+    manifestParseSignature({ ...reviewedSong, clarinetPartId: "P9" }),
+    baseSig,
+    "clarinetPartId change must invalidate parse signature",
+  );
+  assert.notEqual(
+    manifestParseSignature({ ...reviewedSong, bpm: 120 }),
+    baseSig,
+    "bpm change must invalidate parse signature",
+  );
+
+  const sample = "A".repeat(10000) + "B" + "C".repeat(10000);
+  const sampleMutated = "A".repeat(10000) + "X" + "C".repeat(10000);
+  assert.notEqual(contentFingerprint(sample), contentFingerprint(sampleMutated));
 });
