@@ -99,6 +99,7 @@ async function mountPracticePlayer(props) {
   fakeWindow.localStorage = context.localStorage;
 
   const audioEngines = [];
+  let sharedAudioEngine = null;
   class FakePracticeAudioEngine {
     constructor() {
       this.stopCalls = 0;
@@ -110,6 +111,7 @@ async function mountPracticePlayer(props) {
       audioEngines.push(this);
     }
     isPrepared() { return this.prepared; }
+    cancelUnusedPreloads() {}
     async preload() { this.prepared = true; }
     async prepare() { this.prepared = true; }
     setVolumes(clarinet, background, metronome) {
@@ -122,6 +124,7 @@ async function mountPracticePlayer(props) {
     }
     currentBeat() { return this.beat; }
     stop() { this.stopCalls += 1; }
+    dispose() { this.stop(); }
   }
 
   const { hooks, render } = createHookRuntime();
@@ -141,7 +144,14 @@ async function mountPracticePlayer(props) {
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
-    ["./audioEngine", syntheticModule(context, { PracticeAudioEngine: FakePracticeAudioEngine })],
+    ["./audioEngine", syntheticModule(context, {
+      PracticeAudioEngine: FakePracticeAudioEngine,
+      getSharedAudioEngine: () => (sharedAudioEngine ??= new FakePracticeAudioEngine()),
+      disposeSharedAudioEngine: () => {
+        sharedAudioEngine?.dispose();
+        sharedAudioEngine = null;
+      },
+    })],
     ["./IndependentMetronome", syntheticModule(context, { IndependentMetronome: function FakeIndependentMetronome() {} })],
     ["./metronome", await compileTsModule(new URL("../app/metronome.ts", import.meta.url), "metronome.ts", context)],
     ["./PdfScore", syntheticModule(context, { PdfScore: function FakePdfScore() {} })],

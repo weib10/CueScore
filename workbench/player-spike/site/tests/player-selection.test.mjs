@@ -90,6 +90,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
   context.window = fakeWindow;
   fakeWindow.localStorage = context.localStorage;
   const audioEngines = [];
+  let sharedAudioEngine = null;
   const metronomeEngines = [];
   let releasePrepare = () => {};
   let releaseMetronome = () => {};
@@ -103,6 +104,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     }
 
     isPrepared() { return this.prepared; }
+    cancelUnusedPreloads() {}
 
     async preload() {
       this.preloadCalls = (this.preloadCalls ?? 0) + 1;
@@ -125,6 +127,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     async play() { this.playCalls += 1; }
     currentBeat() { return 0; }
     stop() { this.stopCalls += 1; }
+    dispose() { this.stop(); }
   }
   const { hooks, render } = createHookRuntime();
   const youtubePlayerType = function FakeYouTubePlayer() {};
@@ -156,7 +159,14 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     ["react", syntheticModule(context, { ...hooks, useId: () => "test-id" })],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
-    ["./audioEngine", syntheticModule(context, { PracticeAudioEngine: FakePracticeAudioEngine })],
+    ["./audioEngine", syntheticModule(context, {
+      PracticeAudioEngine: FakePracticeAudioEngine,
+      getSharedAudioEngine: () => (sharedAudioEngine ??= new FakePracticeAudioEngine()),
+      disposeSharedAudioEngine: () => {
+        sharedAudioEngine?.dispose();
+        sharedAudioEngine = null;
+      },
+    })],
     ["./IndependentMetronome", syntheticModule(context, { IndependentMetronome: metronomeType })],
     ["./metronome", syntheticModule(context, {
       IndependentMetronomeAudio: FakeIndependentMetronomeAudio,

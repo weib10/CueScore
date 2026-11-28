@@ -80,6 +80,30 @@ type EngineOptions = {
   tempoMap?: TempoPoint[];
 };
 
+export type PracticeAudioEngineOptions = {
+  decodeTimeoutMs?: number;
+};
+
+const DEFAULT_DECODE_TIMEOUT_MS = 15_000;
+
+function createAbortError(): Error {
+  if (typeof DOMException === "function") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === "object"
+    && "name" in error
+    && (error as { name?: unknown }).name === "AbortError",
+  );
+}
+
 export class PracticeAudioEngine {
   private context: AudioContext | null = null;
   private clarinetGain: GainNode | null = null;
@@ -90,6 +114,10 @@ export class PracticeAudioEngine {
   private sampleBuffers = new Map<SampleBankId, AudioBuffer>();
   private samplePromises = new Map<SampleBankId, Promise<void>>();
   private failedBanks = new Set<SampleBankId>();
+  private abortControllers = new Map<SampleBankId, AbortController>();
+  private contextGeneration = 0;
+  private lastVolumes: { clarinet: number; background: number; metronome: number } | null = null;
+  private readonly decodeTimeoutMs: number;
   private schedulerTimer: number | null = null;
   private queuedEvents: NoteEvent[] = [];
   private nextEventIndex = 0;
@@ -102,6 +130,13 @@ export class PracticeAudioEngine {
   private speed = 1;
   private tempoMap: TempoPoint[] = [{ beat: 0, bpm: 84 }];
 
+  constructor(options?: PracticeAudioEngineOptions) {
+    const timeout = options?.decodeTimeoutMs;
+    this.decodeTimeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
+      ? timeout
+      : DEFAULT_DECODE_TIMEOUT_MS;
+  }
+
   /**
    * Download and decode the instrument samples without touching playback.
    * The banks are several megabytes, so warming them while the score is still
@@ -110,22 +145,65 @@ export class PracticeAudioEngine {
    */
   async preload(events: NoteEvent[] = []): Promise<void> {
     this.ensureContext();
-    await this.loadRequestedBanks(events);
+    await this.loadRequestedBanks(events, true);
   }
 
   /** True once every sample this score needs is decoded and ready to schedule. */
   isPrepared(events: NoteEvent[] = []): boolean {
-    if (!this.context) return false;
+    if (!this.context || (this.context.state as string) === "closed") return false;
     for (const bank of this.requestedBanks(events)) {
-      if (!this.sampleBuffers.has(bank) && !this.failedBanks.has(bank)) return false;
+      if (!this.sampleBuffers.has(bank)) return false;
     }
     return true;
   }
 
   async prepare(events: NoteEvent[] = []): Promise<void> {
     this.ensureContext();
-    if (this.context && this.context.state !== "running") await this.context.resume();
-    await this.loadRequestedBanks(events);
+    if (this.context && (this.context.state as string) !== "running") await this.context.resume();
+    await this.loadRequestedBanks(events, true);
+  }
+
+  /**
+   * Abort in-flight downloads for accompaniment banks not required by the
+   * active score. Clarinet is always retained because every score needs it.
+   */
+  cancelUnusedPreloads(activeEvents: NoteEvent[] = []): void {
+    const keep = this.requestedBanks(activeEvents);
+    for (const [bankId, controller] of Array.from(this.abortControllers.entries())) {
+      if (keep.has(bankId)) continue;
+      this.abortControllers.delete(bankId);
+      this.samplePromises.delete(bankId);
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+  }
+
+  dispose(): void {
+    this.stop();
+    const context = this.context;
+    this.resetContextState();
+    this.lastVolumes = null;
+    if (context && (context.state as string) !== "closed") {
+      try {
+        void Promise.resolve(context.close()).catch(() => {});
+      } catch { /* ignore */ }
+    }
+  }
+
+  private resetContextState(): void {
+    this.stopSources();
+    for (const controller of this.abortControllers.values()) {
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+    this.abortControllers.clear();
+    this.contextGeneration += 1;
+    this.context = null;
+    this.clarinetGain = null;
+    this.backgroundGain = null;
+    this.metronomeGain = null;
+    this.periodicWave = null;
+    this.sampleBuffers.clear();
+    this.samplePromises.clear();
+    this.failedBanks.clear();
   }
 
   private requestedBanks(events: NoteEvent[]): Set<SampleBankId> {
@@ -137,11 +215,14 @@ export class PracticeAudioEngine {
     return requested;
   }
 
-  private async loadRequestedBanks(events: NoteEvent[]): Promise<void> {
-    await Promise.all(Array.from(this.requestedBanks(events), (bank) => this.loadSampleBank(bank)));
+  private async loadRequestedBanks(events: NoteEvent[], retryFailed: boolean): Promise<void> {
+    await Promise.all(Array.from(this.requestedBanks(events), (bank) => this.loadSampleBank(bank, retryFailed)));
   }
 
   private ensureContext(): void {
+    if (this.context && (this.context.state as string) === "closed") {
+      this.resetContextState();
+    }
     if (!this.context) {
       this.context = new AudioContext({ latencyHint: "interactive" });
       const compressor = this.context.createDynamicsCompressor();
@@ -159,6 +240,11 @@ export class PracticeAudioEngine {
       this.clarinetGain = this.context.createGain();
       this.backgroundGain = this.context.createGain();
       this.metronomeGain = this.context.createGain();
+      if (this.lastVolumes) {
+        this.clarinetGain.gain.value = this.lastVolumes.clarinet * 1.06;
+        this.backgroundGain.gain.value = this.lastVolumes.background * .43;
+        this.metronomeGain.gain.value = this.lastVolumes.metronome * .34;
+      }
 
       // Keep the soloist centred and present without making the ensemble harsh.
       const clarinetPresence = this.context.createBiquadFilter();
@@ -185,44 +271,146 @@ export class PracticeAudioEngine {
   }
 
   setVolumes(clarinet: number, background: number, metronome: number): void {
-    if (!this.context) return;
+    this.lastVolumes = { clarinet, background, metronome };
+    if (!this.context || (this.context.state as string) === "closed") return;
     const now = this.context.currentTime;
     this.clarinetGain?.gain.setTargetAtTime(clarinet * 1.06, now, .025);
     this.backgroundGain?.gain.setTargetAtTime(background * .43, now, .025);
     this.metronomeGain?.gain.setTargetAtTime(metronome * .34, now, .02);
   }
 
-  private async loadSampleBank(bankId: SampleBankId): Promise<void> {
-    if (!this.context || this.sampleBuffers.has(bankId)) return;
-    if (!this.samplePromises.has(bankId)) {
+  private decodeWithTimeout(
+    context: AudioContext,
+    encoded: ArrayBuffer,
+    signal?: AbortSignal,
+  ): Promise<AudioBuffer> {
+    return new Promise<AudioBuffer>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(createAbortError());
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`Audio decode timed out after ${this.decodeTimeoutMs}ms`));
+      }, this.decodeTimeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      Promise.resolve()
+        .then(() => context.decodeAudioData(encoded))
+        .then(
+          (decoded) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(decoded);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(error);
+          },
+        );
+    });
+  }
+
+  private async loadSampleBank(bankId: SampleBankId, retryFailed = false): Promise<void> {
+    if (!this.context || (this.context.state as string) === "closed") return;
+    if (this.sampleBuffers.has(bankId)) {
+      this.failedBanks.delete(bankId);
+      return;
+    }
+    if (retryFailed) {
+      this.failedBanks.delete(bankId);
+    } else if (this.failedBanks.has(bankId)) {
+      return;
+    }
+    let promise = this.samplePromises.get(bankId);
+    if (!promise) {
       const context = this.context;
+      const generation = this.contextGeneration;
       const definition = sampleBanks[bankId];
-      const promise = fetch(definition.url)
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      if (controller) this.abortControllers.set(bankId, controller);
+      const createdPromise: Promise<void> = (
+        controller
+          ? fetch(definition.url, { signal: controller.signal })
+          : fetch(definition.url)
+      )
         .then((response) => {
           if (!response.ok) throw new Error(`${bankId} sample HTTP ${response.status}`);
           return response.arrayBuffer();
         })
-        .then((encoded) => context.decodeAudioData(encoded))
-        .then((decoded) => { this.sampleBuffers.set(bankId, decoded); })
-        .catch(() => {
-          // Playback must remain usable offline even if an old cached build is
-          // missing the new asset; scheduleNote will use the synth fallback.
+        .then((encoded) => {
+          if (controller?.signal.aborted) throw createAbortError();
+          if (this.contextGeneration !== generation || this.context !== context || (context.state as string) === "closed") {
+            throw createAbortError();
+          }
+          return this.decodeWithTimeout(context, encoded, controller?.signal);
+        })
+        .then((decoded) => {
+          if (
+            this.contextGeneration !== generation
+            || this.context !== context
+            || this.samplePromises.get(bankId) !== createdPromise
+          ) {
+            return;
+          }
+          this.sampleBuffers.set(bankId, decoded);
+          this.failedBanks.delete(bankId);
+        })
+        .catch((error) => {
+          if (
+            this.contextGeneration !== generation
+            || this.context !== context
+            || this.samplePromises.get(bankId) !== createdPromise
+          ) {
+            return;
+          }
           this.sampleBuffers.delete(bankId);
-          this.failedBanks.add(bankId);
+          if (!controller?.signal.aborted && !isAbortError(error)) {
+            // Playback must remain usable offline even if an old cached build is
+            // missing the new asset; scheduleNote will use the synth fallback,
+            // while a later preload() or prepare() can retry.
+            this.failedBanks.add(bankId);
+          }
+        })
+        .finally(() => {
+          if (this.samplePromises.get(bankId) === createdPromise) {
+            this.samplePromises.delete(bankId);
+          }
+          if (controller && this.abortControllers.get(bankId) === controller) {
+            this.abortControllers.delete(bankId);
+          }
         });
+      promise = createdPromise;
       this.samplePromises.set(bankId, promise);
     }
-    await this.samplePromises.get(bankId);
+    await promise;
   }
 
   private playRequest = 0;
 
   async play(options: EngineOptions): Promise<void> {
     const request = ++this.playRequest;
-    await this.prepare(options.events);
+    this.ensureContext();
+    if (this.context && (this.context.state as string) !== "running") await this.context.resume();
+    await this.loadRequestedBanks(options.events, false);
     if (request !== this.playRequest) return;
     this.stopSources();
-    if (!this.context) return;
+    if (!this.context || (this.context.state as string) === "closed") return;
     this.anchorTime = this.context.currentTime + .045;
     this.anchorBeat = options.startBeat;
     this.bpm = options.bpm;
@@ -239,7 +427,7 @@ export class PracticeAudioEngine {
   }
 
   currentBeat(): number {
-    if (!this.context) return this.anchorBeat;
+    if (!this.context || (this.context.state as string) === "closed") return this.anchorBeat;
     const scoreSeconds = this.anchorScoreSeconds
       + Math.max(0, this.context.currentTime - this.anchorTime) * this.speed;
     return beatAtScoreSeconds(scoreSeconds, this.tempoMap, this.bpm);
@@ -445,4 +633,35 @@ export class PracticeAudioEngine {
     input.connect(panner);
     panner.connect(output);
   }
+}
+
+let sharedAudioEngine: PracticeAudioEngine | null = null;
+let pagehideListenerRegistered = false;
+
+function registerPagehideCleanup(): void {
+  if (pagehideListenerRegistered) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  pagehideListenerRegistered = true;
+  window.addEventListener("pagehide", (event: PageTransitionEvent) => {
+    if (!sharedAudioEngine) return;
+    if (event?.persisted) {
+      sharedAudioEngine.stop();
+    } else {
+      disposeSharedAudioEngine();
+    }
+  });
+}
+
+export function getSharedAudioEngine(): PracticeAudioEngine {
+  registerPagehideCleanup();
+  if (!sharedAudioEngine) {
+    sharedAudioEngine = new PracticeAudioEngine();
+  }
+  return sharedAudioEngine;
+}
+
+export function disposeSharedAudioEngine(): void {
+  const engine = sharedAudioEngine;
+  sharedAudioEngine = null;
+  engine?.dispose();
 }

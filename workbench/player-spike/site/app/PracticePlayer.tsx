@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { PracticeAudioEngine } from "./audioEngine";
+import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -392,8 +392,8 @@ export function PracticePlayer({
   }, [activeVideoId, youtubeLoading, youtubeOpen]);
 
   const ensureEngine = useCallback(async () => {
-    if (!engineRef.current) engineRef.current = new PracticeAudioEngine();
-    const engine = engineRef.current;
+    const engine = getSharedAudioEngine();
+    engineRef.current = engine;
     // Only the first preparation downloads megabytes of samples.  Later calls
     // (seek, tempo change) resolve immediately and must not flash a spinner.
     const downloading = !engine.isPrepared(allEvents);
@@ -411,8 +411,9 @@ export function PracticePlayer({
   useEffect(() => {
     // Warm the instrument samples while the score is being read, so the first
     // tap on play does not sit silent for several seconds on the iPad.
-    if (!engineRef.current) engineRef.current = new PracticeAudioEngine();
-    const engine = engineRef.current;
+    const engine = getSharedAudioEngine();
+    engineRef.current = engine;
+    engine.cancelUnusedPreloads(allEvents);
     if (engine.isPrepared(allEvents)) {
       // Also clears the flag if an earlier score's preload was cancelled after
       // it had already finished, which would otherwise strand the spinner.
@@ -852,6 +853,7 @@ export function PracticePlayer({
 
   useEffect(() => () => {
     scorePlayRequest.current++;
+    pendingPlayRef.current = false;
     metronomeRequest.current++;
     confirmVideoPause.current?.(false);
     metronomeAudioRef.current?.dispose();
@@ -860,6 +862,8 @@ export function PracticePlayer({
     youtubePlayingRef.current = false;
     stopAnimation();
     engineRef.current?.stop();
+    engineRef.current?.cancelUnusedPreloads([]);
+    engineRef.current = null;
     youtubeRef.current?.pause();
   }, [stopAnimation]);
 

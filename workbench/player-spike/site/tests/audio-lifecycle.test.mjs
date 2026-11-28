@@ -1,0 +1,750 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
+
+const audioEngineSourceUrl = new URL("../app/audioEngine.ts", import.meta.url);
+const scoreSyncSourceUrl = new URL("../app/scoreSync.ts", import.meta.url);
+const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
+const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
+const metronomeSourceUrl = new URL("../app/metronome.ts", import.meta.url);
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flushMicrotasks = async (turns = 6) => {
+  for (let i = 0; i < turns; i += 1) await settled();
+};
+
+function syntheticModule(context, exports) {
+  return new vm.SyntheticModule(Object.keys(exports), function initialize() {
+    for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+  }, { context });
+}
+
+async function compileTsModule(url, fileName, context, link) {
+  const source = await readFile(url, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName,
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: url.href,
+  });
+  await mod.link(link ?? (() => { throw new Error(`Unexpected import in ${fileName}`); }));
+  await mod.evaluate();
+  return mod;
+}
+
+function createMountableHookRuntime() {
+  const { hooks, render } = createHookRuntime();
+  const cleanups = new Map();
+  let effectSlot = 0;
+  const wrappedHooks = {
+    ...hooks,
+    useEffect(callback, deps) {
+      const slot = effectSlot;
+      effectSlot += 1;
+      return hooks.useEffect(() => {
+        const cleanup = callback();
+        cleanups.set(slot, cleanup ?? null);
+        return () => {
+          cleanups.delete(slot);
+          cleanup?.();
+        };
+      }, deps);
+    },
+  };
+  return {
+    hooks: wrappedHooks,
+    render(component, props) {
+      return render((currentProps) => {
+        effectSlot = 0;
+        return component(currentProps);
+      }, props);
+    },
+    unmount() {
+      const pending = Array.from(cleanups.values());
+      cleanups.clear();
+      for (const cleanup of pending) cleanup?.();
+    },
+  };
+}
+
+function makeAudioParam(initial = 0) {
+  return {
+    value: initial,
+    setValueAtTime(v) { this.value = v; },
+    exponentialRampToValueAtTime(v) { this.value = v; },
+    setTargetAtTime(v) { this.value = v; },
+  };
+}
+
+function createAudioHarness({
+  fetchImpl,
+  decodeImpl,
+  capTimeoutMs = null,
+  omitWindowListeners = false,
+} = {}) {
+  const contexts = [];
+  const fetchCalls = [];
+  const decodeCalls = [];
+  const recordedTimeoutDelays = [];
+  const windowListeners = new Map();
+  const storedValues = new Map();
+
+  class FakeAudioContext {
+    constructor(options) {
+      this.options = options;
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.destination = { kind: "destination" };
+      this.resumeCalls = 0;
+      this.closeCalls = 0;
+      this.gainNodes = [];
+      this.oscillators = [];
+      this.bufferSources = [];
+      this.decodeCalls = 0;
+      contexts.push(this);
+    }
+
+    createDynamicsCompressor() {
+      return {
+        threshold: makeAudioParam(0),
+        knee: makeAudioParam(0),
+        ratio: makeAudioParam(1),
+        attack: makeAudioParam(0),
+        release: makeAudioParam(0),
+        connect() {},
+      };
+    }
+
+    createGain() {
+      const node = { gain: makeAudioParam(1), connect() {} };
+      this.gainNodes.push(node);
+      return node;
+    }
+
+    createBiquadFilter() {
+      return {
+        type: "lowpass",
+        frequency: makeAudioParam(1000),
+        Q: makeAudioParam(1),
+        gain: makeAudioParam(0),
+        connect() {},
+      };
+    }
+
+    createStereoPanner() {
+      return { pan: makeAudioParam(0), connect() {} };
+    }
+
+    createPeriodicWave(real, imag, opts) {
+      return { real, imag, opts };
+    }
+
+    createOscillator() {
+      const osc = {
+        type: "sine",
+        frequency: makeAudioParam(440),
+        periodicWave: null,
+        started: false,
+        immediateStopCalls: 0,
+        setPeriodicWave(wave) { this.periodicWave = wave; },
+        connect() {},
+        start() { this.started = true; },
+        stop(when) { if (when === undefined) this.immediateStopCalls += 1; },
+        addEventListener() {},
+      };
+      this.oscillators.push(osc);
+      return osc;
+    }
+
+    createBufferSource() {
+      const source = {
+        buffer: null,
+        playbackRate: makeAudioParam(1),
+        loop: false,
+        loopStart: 0,
+        loopEnd: 0,
+        started: false,
+        immediateStopCalls: 0,
+        connect() {},
+        start() { this.started = true; },
+        stop(when) { if (when === undefined) this.immediateStopCalls += 1; },
+        addEventListener() {},
+      };
+      this.bufferSources.push(source);
+      return source;
+    }
+
+    async resume() {
+      this.resumeCalls += 1;
+      if (this.state !== "closed") this.state = "running";
+    }
+
+    async close() {
+      this.closeCalls += 1;
+      this.state = "closed";
+    }
+
+    decodeAudioData(encoded) {
+      this.decodeCalls += 1;
+      decodeCalls.push({ context: this, encoded });
+      if (decodeImpl) return decodeImpl(encoded, this);
+      return Promise.resolve({ duration: 10, length: 44100, sampleRate: 44100, encoded });
+    }
+  }
+
+  const fakeFetch = (url, init = {}) => {
+    const record = { url, signal: init?.signal ?? null, aborted: false };
+    fetchCalls.push(record);
+    if (init?.signal) {
+      init.signal.addEventListener("abort", () => { record.aborted = true; }, { once: true });
+    }
+    if (fetchImpl) return fetchImpl(url, init, record);
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      async arrayBuffer() {
+        return new ArrayBuffer(16);
+      },
+    });
+  };
+
+  const wrappedSetTimeout = (fn, delay = 0) => {
+    recordedTimeoutDelays.push(delay);
+    const effective = capTimeoutMs !== null ? Math.min(delay, capTimeoutMs) : delay;
+    return setTimeout(fn, effective);
+  };
+
+  const fakeWindow = omitWindowListeners ? {
+    location: { origin: "http://127.0.0.1:3000" },
+    setTimeout: wrappedSetTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => undefined,
+  } : {
+    location: { origin: "http://127.0.0.1:3000" },
+    addEventListener(type, handler) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+      windowListeners.get(type).add(handler);
+    },
+    removeEventListener(type, handler) {
+      windowListeners.get(type)?.delete(handler);
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => undefined,
+    setTimeout: wrappedSetTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => undefined,
+  };
+
+  const context = vm.createContext({
+    AbortController,
+    AudioContext: FakeAudioContext,
+    DOMException,
+    Float32Array,
+    cancelAnimationFrame: () => undefined,
+    clearTimeout,
+    console,
+    document: { addEventListener() {}, removeEventListener() {} },
+    fetch: fakeFetch,
+    localStorage: {
+      getItem: (key) => storedValues.get(key) ?? null,
+      setItem: (key, value) => storedValues.set(key, value),
+    },
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => 1,
+    setTimeout: wrappedSetTimeout,
+    window: fakeWindow,
+  });
+  fakeWindow.localStorage = context.localStorage;
+
+  return {
+    context,
+    contexts,
+    fetchCalls,
+    decodeCalls,
+    recordedTimeoutDelays,
+    dispatchWindowEvent(type, event) {
+      for (const handler of windowListeners.get(type) ?? []) handler(event);
+    },
+    listenerCount(type) {
+      return windowListeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+async function loadAudioModule(harness) {
+  const scoreSyncModule = await compileTsModule(scoreSyncSourceUrl, "scoreSync.ts", harness.context);
+  const audioModule = await compileTsModule(audioEngineSourceUrl, "audioEngine.ts", harness.context, (specifier) => {
+    if (specifier === "./scoreSync") return scoreSyncModule;
+    throw new Error(`Unexpected import in audioEngine.ts: ${specifier}`);
+  });
+  return audioModule.namespace;
+}
+
+async function createPlayerSession(harness, audioNamespace) {
+  const practiceStatusModule = await compileTsModule(practiceStatusSourceUrl, "practiceStatus.ts", harness.context);
+  const metronomeModule = await compileTsModule(metronomeSourceUrl, "metronome.ts", harness.context);
+  const audioMod = syntheticModule(harness.context, audioNamespace);
+  let activeHooks = null;
+  const reactProxy = {
+    useCallback: (...args) => activeHooks.useCallback(...args),
+    useEffect: (...args) => activeHooks.useEffect(...args),
+    useMemo: (...args) => activeHooks.useMemo(...args),
+    useRef: (...args) => activeHooks.useRef(...args),
+    useState: (...args) => activeHooks.useState(...args),
+    useId: () => "lifecycle-test-id",
+  };
+  const modules = new Map([
+    ["react", syntheticModule(harness.context, reactProxy)],
+    ["react/jsx-runtime", syntheticModule(harness.context, jsxRuntime())],
+    ["./ThemeSwitch", syntheticModule(harness.context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["./audioEngine", audioMod],
+    ["./IndependentMetronome", syntheticModule(harness.context, { IndependentMetronome: function FakeMetronome() {} })],
+    ["./metronome", metronomeModule],
+    ["./PdfScore", syntheticModule(harness.context, { PdfScore: function FakePdfScore() {} })],
+    ["./RecognizedScore", syntheticModule(harness.context, { RecognizedScore: function FakeRecognizedScore() {} })],
+    ["./practiceStatus", practiceStatusModule],
+    ["./TotalScoreReview", syntheticModule(harness.context, { TotalScoreReview: function FakeTotalScore() {} })],
+    ["./testSong", syntheticModule(harness.context, {
+      backgroundEvents: [],
+      clarinetEvents: [],
+      measureRects: [],
+      metronomeEvents: [],
+      testSong: {},
+      timeline: [],
+    })],
+    ["./YouTubePlayer", syntheticModule(harness.context, { YouTubePlayer: function FakeYouTubePlayer() {} })],
+    ["./youtubeTypes", syntheticModule(harness.context, {
+      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
+      orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
+    })],
+  ]);
+
+  const playerModule = await compileTsModule(playerSourceUrl, "PracticePlayer.tsx", harness.context, (specifier) => {
+    const dep = modules.get(specifier);
+    if (!dep) throw new Error(`Unexpected import in PracticePlayer.tsx: ${specifier}`);
+    return dep;
+  });
+
+  return {
+    mount(props) {
+      const runtime = createMountableHookRuntime();
+      let currentProps = props;
+      const rerender = (nextProps = currentProps) => {
+        currentProps = nextProps;
+        activeHooks = runtime.hooks;
+        return runtime.render(playerModule.namespace.PracticePlayer, currentProps);
+      };
+      const tree = rerender(props);
+      return {
+        tree,
+        rerender,
+        unmount() {
+          activeHooks = runtime.hooks;
+          runtime.unmount();
+        },
+      };
+    },
+  };
+}
+
+function makeSongData(songId, backgroundEvents = []) {
+  return {
+    song: {
+      songId,
+      title: `Synthetic ${songId}`,
+      subtitle: "Clarinet 3",
+      bpm: 96,
+      totalBeats: 4,
+      pdfUrl: `/${songId}.pdf`,
+      hasBackground: backgroundEvents.length > 0,
+    },
+    timeline: [
+      { occurrenceId: `${songId}-m1`, printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 },
+    ],
+    measureRects: [],
+    clarinetEvents: [
+      { startBeat: 0, durationBeats: 1, midi: 60, velocity: 0.8, track: "clarinet" },
+    ],
+    backgroundEvents,
+    metronomeEvents: [],
+  };
+}
+
+const fluteEvent = {
+  startBeat: 0,
+  durationBeats: 1,
+  midi: 72,
+  velocity: 0.7,
+  track: "background",
+  midiProgram: 74,
+  partId: "P2",
+  partName: "Flute",
+  instrumentFamily: "woodwind",
+};
+
+const trumpetEvent = {
+  startBeat: 1,
+  durationBeats: 1,
+  midi: 67,
+  velocity: 0.7,
+  track: "background",
+  midiProgram: 57,
+  partId: "P3",
+  partName: "Trumpet",
+  instrumentFamily: "brass",
+};
+
+test("10 consecutive song switches reuse one AudioContext and decode each bank once", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+
+  const songs = [
+    makeSongData("solo-1"),
+    makeSongData("solo-2"),
+    makeSongData("ens-1", [fluteEvent]),
+    makeSongData("solo-3"),
+    makeSongData("ens-2", [fluteEvent, trumpetEvent]),
+    makeSongData("solo-4"),
+    makeSongData("ens-3", [fluteEvent]),
+    makeSongData("ens-4", [fluteEvent, trumpetEvent]),
+    makeSongData("solo-5"),
+    makeSongData("solo-6"),
+  ];
+
+  const loadedBanks = new Set();
+  for (let i = 0; i < songs.length; i += 1) {
+    const data = songs[i];
+    const allEvents = [...data.clarinetEvents, ...data.backgroundEvents, ...data.metronomeEvents];
+    const needed = new Set(["clarinet"]);
+    for (const ev of data.backgroundEvents) {
+      if (ev.midiProgram === 74) needed.add("flute");
+      if (ev.midiProgram === 57) needed.add("trumpet");
+    }
+    const alreadyCached = Array.from(needed).every((b) => loadedBanks.has(b));
+
+    const mounted = session.mount({ data });
+    if (alreadyCached) {
+      assert.equal(audio.getSharedAudioEngine().isPrepared(allEvents), true, `switch #${i + 1} should already be prepared`);
+      const loadingBanner = findElement(mounted.tree, (node) => (
+        typeof node.props?.className === "string" && node.props.className.includes("audio-status is-loading")
+      ));
+      assert.equal(loadingBanner, null, `switch #${i + 1} must not flash audio loading banner`);
+      const playButton = findElement(mounted.tree, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+      assert.ok(playButton && playButton.props["aria-busy"] === false, `switch #${i + 1} play button must be immediately ready`);
+    } else {
+      await flushMicrotasks();
+      const readyTree = mounted.rerender();
+      const playButton = findElement(readyTree, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+      assert.ok(playButton, `switch #${i + 1} should finish loading`);
+      for (const bank of needed) loadedBanks.add(bank);
+    }
+    mounted.unmount();
+  }
+
+  assert.equal(harness.contexts.length, 1, "10 song switches must create only 1 AudioContext");
+  assert.equal(harness.contexts[0].closeCalls, 0, "song switching must keep the shared AudioContext open");
+  assert.equal(
+    harness.fetchCalls.filter((c) => c.url === "/audio/clarinet-sprite.wav").length,
+    1,
+    "clarinet-sprite.wav must be fetched exactly once across 10 switches",
+  );
+  assert.equal(
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/flute.wav").length,
+    1,
+    "flute.wav must be fetched exactly once",
+  );
+  assert.equal(
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/trumpet.wav").length,
+    1,
+    "trumpet.wav must be fetched exactly once",
+  );
+  assert.equal(harness.decodeCalls.length, 3, "only the 3 unique banks should be decoded");
+});
+
+test("disposeSharedAudioEngine closes AudioContext cleanly and pagehide handles persisted vs non-persisted", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+
+  const engine1 = audio.getSharedAudioEngine();
+  await engine1.preload();
+  assert.equal(harness.contexts.length, 1);
+  assert.equal(harness.listenerCount("pagehide"), 1, "pagehide listener must register once");
+
+  // bfcache pagehide (persisted === true) must only stop, never close the context.
+  await engine1.play({ bpm: 90, speed: 1, startBeat: 0, stopBeat: 4, events: [makeSongData("p1").clarinetEvents[0]] });
+  const playingSource = harness.contexts[0].bufferSources[0];
+  assert.ok(playingSource && playingSource.started && playingSource.immediateStopCalls === 0);
+  harness.dispatchWindowEvent("pagehide", { persisted: true });
+  assert.equal(playingSource.immediateStopCalls, 1, "persisted pagehide must stop active sources");
+  assert.equal(harness.contexts[0].closeCalls, 0, "persisted pagehide must not close AudioContext");
+  assert.equal(audio.getSharedAudioEngine(), engine1, "persisted pagehide keeps shared instance");
+
+  // Final pagehide (persisted === false) disposes and closes the AudioContext once.
+  harness.dispatchWindowEvent("pagehide", { persisted: false });
+  assert.equal(harness.contexts[0].closeCalls, 1, "non-persisted pagehide must close AudioContext");
+
+  // Re-acquiring after disposal yields a clean new instance and AudioContext.
+  const engine2 = audio.getSharedAudioEngine();
+  assert.notEqual(engine2, engine1);
+  assert.equal(harness.listenerCount("pagehide"), 1, "pagehide listener must still be registered only once");
+  await engine2.preload();
+  assert.equal(harness.contexts.length, 2);
+  assert.equal(harness.contexts[1].closeCalls, 0);
+
+  // Explicit disposeSharedAudioEngine closes once and is idempotent.
+  audio.disposeSharedAudioEngine();
+  audio.disposeSharedAudioEngine();
+  assert.equal(harness.contexts[1].closeCalls, 1, "explicit dispose closes AudioContext exactly once");
+
+  // SSR / no window.addEventListener environment must not throw.
+  const ssrHarness = createAudioHarness({ omitWindowListeners: true });
+  const ssrAudio = await loadAudioModule(ssrHarness);
+  const ssrEngine = ssrAudio.getSharedAudioEngine();
+  await ssrEngine.preload();
+  ssrAudio.disposeSharedAudioEngine();
+  assert.equal(ssrHarness.contexts[0].closeCalls, 1);
+});
+
+test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recover on retry", async () => {
+  // Part A: cancelUnusedPreloads aborts an in-flight accompaniment bank on unmount,
+  // and a later song using that bank downloads and decodes cleanly.
+  let releaseFlute = null;
+  let fluteAttempts = 0;
+  const abortHarness = createAudioHarness({
+    fetchImpl(url, init) {
+      if (url === "/audio/instruments/flute.wav") {
+        fluteAttempts += 1;
+        if (fluteAttempts === 1) {
+          return new Promise((resolve, reject) => {
+            releaseFlute = resolve;
+            init.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            }, { once: true });
+          });
+        }
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        async arrayBuffer() { return new ArrayBuffer(16); },
+      });
+    },
+  });
+  const abortAudio = await loadAudioModule(abortHarness);
+  const abortSession = await createPlayerSession(abortHarness, abortAudio);
+
+  const fluteSong = makeSongData("flute-1", [fluteEvent]);
+  const mounted1 = abortSession.mount({ data: fluteSong });
+  await flushMicrotasks();
+  assert.equal(fluteAttempts, 1);
+  assert.ok(releaseFlute, "flute fetch should be in flight");
+
+  // User leaves song before flute finishes downloading.
+  mounted1.unmount();
+  await flushMicrotasks();
+  const fluteCall1 = abortHarness.fetchCalls.find((c) => c.url === "/audio/instruments/flute.wav");
+  assert.equal(fluteCall1.aborted, true, "unmounting must abort unused accompaniment fetch");
+  assert.equal(
+    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.clarinetEvents, ...fluteSong.backgroundEvents]),
+    false,
+    "aborted bank must not report prepared",
+  );
+  assert.equal(
+    abortAudio.getSharedAudioEngine().isPrepared(fluteSong.clarinetEvents),
+    true,
+    "clarinet stays prepared across accompaniment abort",
+  );
+
+  // Opening a flute song again retries flute and finishes cleanly.
+  const mounted2 = abortSession.mount({ data: makeSongData("flute-2", [fluteEvent]) });
+  await flushMicrotasks();
+  const readyFluteTree = mounted2.rerender();
+  assert.equal(fluteAttempts, 2, "aborted accompaniment bank must be retried on next open");
+  assert.ok(
+    findElement(readyFluteTree, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
+    "player recovers from prior abort without getting stuck loading",
+  );
+  assert.equal(
+    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.clarinetEvents, ...fluteSong.backgroundEvents]),
+    true,
+  );
+  mounted2.unmount();
+
+  // Part B: Direct AbortError + Network error + HTTP 503 on clarinet never permanently lock failedBanks.
+  let clarinetAttempt = 0;
+  const retryHarness = createAudioHarness({
+    fetchImpl(url) {
+      if (url === "/audio/clarinet-sprite.wav") {
+        clarinetAttempt += 1;
+        if (clarinetAttempt === 1) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          return Promise.reject(err);
+        }
+        if (clarinetAttempt === 2) {
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        if (clarinetAttempt === 3) {
+          return Promise.resolve({ ok: false, status: 503, async arrayBuffer() { return new ArrayBuffer(0); } });
+        }
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        async arrayBuffer() { return new ArrayBuffer(16); },
+      });
+    },
+  });
+  const retryAudio = await loadAudioModule(retryHarness);
+  const retrySession = await createPlayerSession(retryHarness, retryAudio);
+
+  // Attempt 1 (AbortError) via PracticePlayer mount: audioLoading must settle back to false.
+  const m1 = retrySession.mount({ data: makeSongData("retry-1") });
+  await flushMicrotasks();
+  const t1 = m1.rerender();
+  assert.ok(
+    findElement(t1, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
+    "AbortError must not leave audioLoading stuck",
+  );
+  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(), false);
+  m1.unmount();
+
+  // Attempt 2 (Network TypeError) via next song mount: audioLoading settles back to false.
+  const m2 = retrySession.mount({ data: makeSongData("retry-2") });
+  await flushMicrotasks();
+  const t2 = m2.rerender();
+  assert.ok(
+    findElement(t2, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
+    "Network error must not leave audioLoading stuck",
+  );
+  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(), false);
+  m2.unmount();
+
+  // Attempt 3 (HTTP 503) via preload(), followed by Attempt 4 (HTTP 200) via prepare().
+  const engine = retryAudio.getSharedAudioEngine();
+  await engine.preload();
+  assert.equal(engine.isPrepared(), false);
+  await engine.prepare();
+  assert.equal(clarinetAttempt, 4);
+  assert.equal(engine.isPrepared(), true, "bank must succeed once network recovers");
+});
+
+test("decodeAudioData timeout prevents hanging spinner and falls back to synth playback", async () => {
+  // Part A: Direct PracticeAudioEngine with short decodeTimeoutMs (50ms).
+  let hangDecode = true;
+  const directHarness = createAudioHarness({
+    decodeImpl() {
+      if (hangDecode) return new Promise(() => {});
+      return Promise.resolve({ duration: 10, length: 44100, sampleRate: 44100 });
+    },
+  });
+  const directAudio = await loadAudioModule(directHarness);
+  const engine = new directAudio.PracticeAudioEngine({ decodeTimeoutMs: 50 });
+
+  const startMs = Date.now();
+  await engine.preload([makeSongData("timeout-direct").clarinetEvents[0]]);
+  const elapsedMs = Date.now() - startMs;
+  assert.ok(elapsedMs < 1000, `preload should resolve quickly after 50ms timeout (took ${elapsedMs}ms)`);
+  assert.equal(engine.isPrepared(), false, "timed-out bank is not marked prepared");
+  assert.equal(directHarness.decodeCalls.length, 1);
+
+  // Playing right after decode timeout must immediately fall back to synth without re-stalling on decodeAudioData.
+  await engine.play({
+    bpm: 100,
+    speed: 1,
+    startBeat: 0,
+    stopBeat: 4,
+    events: [makeSongData("timeout-direct").clarinetEvents[0]],
+  });
+  assert.equal(directHarness.decodeCalls.length, 1, "play immediately after failed preload uses synth fallback without stalling again");
+  assert.equal(directHarness.contexts[0].oscillators.length, 1, "synth fallback must schedule oscillator note");
+  assert.ok(directHarness.contexts[0].oscillators[0].periodicWave, "clarinet fallback uses periodicWave");
+  assert.equal(directHarness.contexts[0].bufferSources.length, 0);
+  engine.stop();
+
+  // Once decodeAudioData recovers, prepare() retries and switches back to sampled playback.
+  hangDecode = false;
+  await engine.prepare([makeSongData("timeout-direct").clarinetEvents[0]]);
+  assert.equal(engine.isPrepared(), true);
+  assert.equal(directHarness.decodeCalls.length, 2);
+  await engine.play({
+    bpm: 100,
+    speed: 1,
+    startBeat: 0,
+    stopBeat: 4,
+    events: [makeSongData("timeout-direct").clarinetEvents[0]],
+  });
+  assert.equal(directHarness.contexts[0].bufferSources.length, 1, "recovered bank schedules AudioBufferSourceNode");
+  engine.dispose();
+
+  // Part B: PracticePlayer UI spinner recovers when default 15s decode timeout fires.
+  const uiHarness = createAudioHarness({
+    capTimeoutMs: 30,
+    decodeImpl() { return new Promise(() => {}); },
+  });
+  const uiAudio = await loadAudioModule(uiHarness);
+  const uiSession = await createPlayerSession(uiHarness, uiAudio);
+  const mounted = uiSession.mount({ data: makeSongData("timeout-ui") });
+
+  assert.ok(
+    findElement(mounted.tree, (node) => node.type === "button" && node.props["aria-label"] === "載入完成後開始播放"),
+    "spinner shows while decode is pending",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const afterTimeoutTree = mounted.rerender();
+  assert.ok(uiHarness.recordedTimeoutDelays.includes(15_000), "default decode timeout should be 15000ms");
+  const playBtn = findElement(afterTimeoutTree, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+  assert.ok(playBtn && playBtn.props["aria-busy"] === false, "audioLoading must return to false after decode timeout");
+  mounted.unmount();
+});
+
+test("Safari interrupted state resumes in place and closed state rebuilds AudioContext", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const songEvents = makeSongData("safari-state").clarinetEvents;
+
+  await engine.preload(songEvents);
+  engine.setVolumes(0.75, 0.5, 1);
+  assert.equal(harness.contexts.length, 1);
+  assert.equal(harness.fetchCalls.length, 1);
+  assert.equal(engine.isPrepared(songEvents), true);
+
+  // Safari 'interrupted': resume existing context without rebuilding or refetching.
+  harness.contexts[0].state = "interrupted";
+  assert.equal(engine.isPrepared(songEvents), true, "interrupted context still retains decoded buffers");
+  await engine.prepare(songEvents);
+  assert.equal(harness.contexts.length, 1, "interrupted state must not create a new AudioContext");
+  assert.equal(harness.contexts[0].resumeCalls, 1, "interrupted state must call resume()");
+  assert.equal(harness.contexts[0].state, "running");
+  assert.equal(harness.fetchCalls.length, 1, "interrupted state must reuse decoded buffers without refetching");
+
+  // Safari 'closed': isPrepared becomes false, prepare() rebuilds context, preserves volumes, resumes and reloads.
+  harness.contexts[0].state = "closed";
+  assert.equal(engine.isPrepared(songEvents), false, "closed AudioContext must report not prepared");
+  await engine.prepare(songEvents);
+  assert.equal(harness.contexts.length, 2, "closed AudioContext must be rebuilt cleanly");
+  assert.equal(harness.contexts[1].resumeCalls, 1, "rebuilt AudioContext must be resumed in prepare()");
+  assert.equal(harness.contexts[1].state, "running");
+  assert.equal(harness.fetchCalls.length, 2, "rebuilt AudioContext must reload sample buffers");
+  assert.equal(engine.isPrepared(songEvents), true);
+  // Check preserved gain values on rebuilt AudioContext (index 0 is masterGain, 1..3 are clarinet/background/metronome).
+  assert.ok(Math.abs(harness.contexts[1].gainNodes[1].gain.value - 0.75 * 1.06) < 1e-6, "clarinet volume preserved on rebuild");
+  assert.ok(Math.abs(harness.contexts[1].gainNodes[2].gain.value - 0.5 * 0.43) < 1e-6, "background volume preserved on rebuild");
+  assert.ok(Math.abs(harness.contexts[1].gainNodes[3].gain.value - 1 * 0.34) < 1e-6, "metronome volume preserved on rebuild");
+  audio.disposeSharedAudioEngine();
+});
