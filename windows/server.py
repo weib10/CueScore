@@ -17,8 +17,10 @@ from __future__ import annotations
 import cgi
 import concurrent.futures
 import functools
+import gzip
 import hashlib
 import hmac
+import html
 import io
 import ipaddress
 import json
@@ -2264,8 +2266,137 @@ def ensure_shared_library_permissions() -> None:
             pass
 
 
+GZIP_MIN_BYTES = 1024
+GZIP_COMPRESS_LEVEL = 5
+STREAM_CHUNK_BYTES = 65536
+COMPRESSIBLE_SUFFIXES = frozenset({
+    ".musicxml",
+    ".xml",
+    ".json",
+    ".js",
+    ".mjs",
+    ".css",
+    ".html",
+    ".txt",
+    ".svg",
+})
+_ETAG_TOKEN = re.compile(r'(?:W/)?"([^"]*)"')
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+def is_compressible_path(path: Path) -> bool:
+    """Return whether a static or library file benefits from gzip encoding."""
+    return path.suffix.lower() in COMPRESSIBLE_SUFFIXES
+
+
+def accepts_gzip(header_value: str | None) -> bool:
+    """Return whether an HTTP Accept-Encoding header permits gzip."""
+    if not header_value:
+        return False
+    explicit_q: float | None = None
+    wildcard_q: float | None = None
+    for raw_item in header_value.split(","):
+        parts = [part.strip() for part in raw_item.split(";") if part.strip()]
+        if not parts:
+            continue
+        coding = parts[0].lower()
+        q = 1.0
+        for param in parts[1:]:
+            if "=" not in param:
+                continue
+            key, val = param.split("=", 1)
+            if key.strip().lower() == "q":
+                try:
+                    q = float(val.strip())
+                except ValueError:
+                    q = 0.0
+        if coding in {"gzip", "x-gzip"}:
+            explicit_q = q
+        elif coding == "*":
+            wildcard_q = q
+    if explicit_q is not None:
+        return explicit_q > 0.0
+    if wildcard_q is not None:
+        return wildcard_q > 0.0
+    return False
+
+
+def build_file_etag(stat_result: os.stat_result, *, gzipped: bool) -> str:
+    """Derive a representation-specific weak ETag from file metadata."""
+    suffix = "-gz" if gzipped else ""
+    return f'W/"{stat_result.st_size}-{stat_result.st_mtime_ns}{suffix}"'
+
+
+def _etag_opaque(etag: str) -> str | None:
+    match = _ETAG_TOKEN.fullmatch(etag.strip())
+    return match.group(1) if match else None
+
+
+def if_none_match_matches(header_value: str | None, current_etag: str) -> bool:
+    """Evaluate RFC 9110 If-None-Match using weak comparison."""
+    if not header_value:
+        return False
+    stripped = header_value.strip()
+    if stripped == "*":
+        return True
+    target_opaque = _etag_opaque(current_etag)
+    if target_opaque is None:
+        return False
+    pos = 0
+    length = len(stripped)
+    while pos < length:
+        while pos < length and stripped[pos] in " \t,":
+            pos += 1
+        if pos >= length:
+            break
+        match = _ETAG_TOKEN.match(stripped, pos)
+        if not match:
+            next_comma = stripped.find(",", pos)
+            if next_comma < 0:
+                break
+            pos = next_comma + 1
+            continue
+        end = match.end()
+        while end < length and stripped[end] in " \t":
+            end += 1
+        if end == length or stripped[end] == ",":
+            if match.group(1) == target_opaque:
+                return True
+            pos = end + 1
+        else:
+            next_comma = stripped.find(",", end)
+            if next_comma < 0:
+                break
+            pos = next_comma + 1
+    return False
+
+
+def static_cache_policy(canonical_path: str) -> tuple[str, bool]:
+    """Return (Cache-Control header, allow_etag) for a resolved public-site path."""
+    lowered = canonical_path.lower()
+    if lowered.startswith("/chunks/") and lowered.endswith(".js"):
+        return "private, max-age=31536000, immutable", True
+    if (lowered.startswith("/audio/") and lowered.endswith(".wav")) or lowered == "/pdf.worker.min.mjs":
+        return "private, max-age=86400", True
+    return "no-store", False
+
+
+def gzip_file_handle(handle: Any) -> bytes:
+    """Compress an open binary file in fixed-size chunks without reading it whole."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=GZIP_COMPRESS_LEVEL, mtime=0) as gz:
+        while True:
+            chunk = handle.read(STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            gz.write(chunk)
+    return buffer.getvalue()
+
+
 class PracticeHandler(SimpleHTTPRequestHandler):
     server_version = "ClarinetPracticeRoom/1.0"
+    protocol_version = "HTTP/1.1"
+    timeout = 30
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(SITE), **kwargs)
@@ -2273,17 +2404,152 @@ class PracticeHandler(SimpleHTTPRequestHandler):
     def log_message(self, format_string: str, *args: Any) -> None:
         print(f"{self.client_address[0]} - {format_string % args}", flush=True)
 
+    def handle_one_request(self) -> None:
+        # Clear per-request state before reading the next Keep-Alive request.
+        self._tailscale_hosts = frozenset()
+        self._has_cache_control = False
+        self._request_body_consumed = False
+        self._head_only = False
+        try:
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = ""
+                self.request_version = ""
+                self.command = ""
+                self.send_error(HTTPStatus.REQUEST_URI_TOO_LONG)
+                return
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                return
+            mname = "do_" + self.command
+            if not hasattr(self, mname):
+                self.send_error(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    f"Unsupported method ({self.command!r})",
+                )
+                return
+            method = getattr(self, mname)
+            method()
+            self.wfile.flush()
+        except TimeoutError:
+            self.close_connection = True
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
+
+    def _get_header(self, name: str) -> str | None:
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return None
+        get_all = getattr(headers, "get_all", None)
+        if callable(get_all):
+            values = get_all(name)
+            if values:
+                return ", ".join(str(v) for v in values)
+            return None
+        value = headers.get(name)
+        if value is not None:
+            return str(value)
+        if isinstance(headers, dict):
+            lowered = name.lower()
+            for key, item in headers.items():
+                if str(key).lower() == lowered:
+                    return str(item)
+        return None
+
+    def _has_request_body(self) -> bool:
+        if self._get_header("Transfer-Encoding"):
+            return True
+        raw_length = self._get_header("Content-Length")
+        if raw_length is None or not raw_length.strip():
+            return False
+        try:
+            return int(raw_length.strip()) > 0
+        except ValueError:
+            return True
+
+    def _should_close_after_error(self, status: int) -> bool:
+        return (
+            int(status) >= 400
+            and not getattr(self, "_request_body_consumed", False)
+            and self._has_request_body()
+        )
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self._has_cache_control = False
+        super().send_response(code, message)
+
+    def send_header(self, keyword: str, value: str) -> None:
+        if keyword.lower() == "cache-control":
+            self._has_cache_control = True
+        super().send_header(keyword, value)
+
     def end_headers(self) -> None:
-        # The practice-room server is long-lived, while app.js/app.css are
-        # replaced during local upgrades.  Never let another laptop keep an
-        # old interface that no longer matches the running API.
-        self.send_header("Cache-Control", "no-store")
+        # Default to no-store so upgraded UI entrypoints, APIs, and errors are
+        # never cached unless a route explicitly selects a stricter static tier.
+        if not getattr(self, "_has_cache_control", False):
+            self.send_header("Cache-Control", "no-store")
         # YouTube embeds now require an HTTP Referer.  Preserve only the local
         # site's origin when crossing to YouTube, without exposing URL paths.
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self._has_cache_control = False
         super().end_headers()
+
+    def send_error(
+        self,
+        code: int,
+        message: str | None = None,
+        explain: str | None = None,
+    ) -> None:
+        try:
+            shortmsg, longmsg = self.responses[code]
+        except KeyError:
+            shortmsg, longmsg = "???", "???"
+        if message is None:
+            message = shortmsg
+        if explain is None:
+            explain = longmsg
+        self.log_error("code %d, message %s", code, message)
+        keep_alive = (
+            not getattr(self, "close_connection", True)
+            and int(code) == HTTPStatus.NOT_FOUND
+            and getattr(self, "command", None) in {"GET", "HEAD"}
+            and not self._has_request_body()
+        )
+        body: bytes | None = None
+        if int(code) >= 200 and int(code) not in (
+            HTTPStatus.NO_CONTENT,
+            HTTPStatus.RESET_CONTENT,
+            HTTPStatus.NOT_MODIFIED,
+        ):
+            content = self.error_message_format % {
+                "code": int(code),
+                "message": html.escape(message, quote=False),
+                "explain": html.escape(explain, quote=False),
+            }
+            body = content.encode("utf-8", "replace")
+        try:
+            self.send_response(code, message)
+            self.send_header("Cache-Control", "no-store")
+            if not keep_alive:
+                self.send_header("Connection", "close")
+            if body is not None:
+                self.send_header("Content-Type", self.error_content_type)
+                self.send_header("Content-Length", str(len(body)))
+            else:
+                self.send_header("Content-Length", "0")
+            self.end_headers()
+            if (
+                body
+                and not getattr(self, "_head_only", False)
+                and getattr(self, "command", "GET") != "HEAD"
+            ):
+                self.wfile.write(body)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def json_response(
         self,
@@ -2292,20 +2558,35 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        for name, header_value in (headers or {}).items():
-            self.send_header(name, header_value)
-        self.end_headers()
-        self.wfile.write(body)
+        use_gzip = len(body) >= GZIP_MIN_BYTES and accepts_gzip(self._get_header("Accept-Encoding"))
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=GZIP_COMPRESS_LEVEL, mtime=0)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            if self._should_close_after_error(status) or getattr(self, "close_connection", False):
+                self.send_header("Connection", "close")
+            for name, header_value in (headers or {}).items():
+                self.send_header(name, header_value)
+            self.end_headers()
+            if not getattr(self, "_head_only", False) and getattr(self, "command", "GET") != "HEAD":
+                self.wfile.write(body)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def read_json(self) -> dict[str, Any]:
         content_length = int(self.headers.get("Content-Length", "0"))
         if content_length <= 0 or content_length > MAX_JSON_UPLOAD:
             raise ValueError("設定內容過大或為空")
+        raw = self.rfile.read(content_length)
+        self._request_body_consumed = len(raw) == content_length
         try:
-            value = json.loads(self.rfile.read(content_length).decode("utf-8"))
+            value = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("設定格式損壞") from error
         if not isinstance(value, dict):
@@ -2361,14 +2642,169 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         self.json_response({"error": "這個操作只能在執行播放器的 PC 上使用"}, HTTPStatus.FORBIDDEN)
         return False
 
-    def do_GET(self) -> None:
+    def _serve_file(
+        self,
+        target: Path,
+        *,
+        mime: str,
+        cache_control: str,
+        allow_etag: bool,
+        head_only: bool,
+    ) -> None:
+        try:
+            handle = target.open("rb")
+        except OSError:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            with handle:
+                st = os.fstat(handle.fileno())
+                compressible = is_compressible_path(target)
+                use_gzip = (
+                    compressible
+                    and st.st_size >= GZIP_MIN_BYTES
+                    and accepts_gzip(self._get_header("Accept-Encoding"))
+                )
+                etag = build_file_etag(st, gzipped=use_gzip) if allow_etag else None
+                if etag is not None and if_none_match_matches(self._get_header("If-None-Match"), etag):
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("Cache-Control", cache_control)
+                    self.send_header("ETag", etag)
+                    if compressible:
+                        self.send_header("Vary", "Accept-Encoding")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if use_gzip:
+                    payload = gzip_file_handle(handle)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Cache-Control", cache_control)
+                    if etag is not None:
+                        self.send_header("ETag", etag)
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    if not head_only:
+                        self.wfile.write(payload)
+                    return
+
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", cache_control)
+                if etag is not None:
+                    self.send_header("ETag", etag)
+                if compressible:
+                    self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(st.st_size))
+                self.end_headers()
+                if not head_only:
+                    shutil.copyfileobj(handle, self.wfile, STREAM_CHUNK_BYTES)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
+
+    def _serve_library_path(self, raw_path: str, *, head_only: bool) -> None:
+        if not self.require_library_access():
+            return
+        unquoted = urllib.parse.unquote(raw_path.removeprefix("/library/"))
+        if "\x00" in unquoted:
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        if not unquoted or unquoted.endswith("/") or unquoted.endswith("\\"):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        relative = Path(unquoted)
+        if relative.is_absolute() or ".." in relative.parts:
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        library_root = LIBRARY.resolve()
+        try:
+            target = (LIBRARY / relative).resolve()
+        except OSError:
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        if not target.is_relative_to(library_root) or not target.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        self._serve_file(
+            target,
+            mime=mime,
+            cache_control="private, no-cache",
+            allow_etag=True,
+            head_only=head_only,
+        )
+
+    def _serve_static_path(self, parsed: urllib.parse.ParseResult, *, head_only: bool) -> None:
+        site_root = Path(getattr(self, "directory", str(SITE))).resolve()
+        unquoted = urllib.parse.unquote(parsed.path or "/")
+        if "\x00" in unquoted:
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        rel_text = unquoted.lstrip("/")
+        if not rel_text:
+            target = (site_root / "index.html").resolve()
+        else:
+            relative = Path(rel_text)
+            if relative.is_absolute() or ".." in relative.parts:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                candidate = (site_root / relative).resolve()
+            except OSError:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            if not candidate.is_relative_to(site_root):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            if candidate.is_dir():
+                if not parsed.path.endswith("/"):
+                    location = parsed.path + "/"
+                    if parsed.query:
+                        location = f"{location}?{parsed.query}"
+                    try:
+                        self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                        self.send_header("Location", location)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    except _CLIENT_DISCONNECT_ERRORS:
+                        self.close_connection = True
+                    return
+                target = (candidate / "index.html").resolve()
+            elif unquoted.endswith("/") or unquoted.endswith("\\"):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            else:
+                target = candidate
+        if not target.is_relative_to(site_root) or not target.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        canonical = "/" + target.relative_to(site_root).as_posix()
+        cache_control, allow_etag = static_cache_policy(canonical)
+        mime = self.guess_type(str(target))
+        self._serve_file(
+            target,
+            mime=mime,
+            cache_control=cache_control,
+            allow_etag=allow_etag,
+            head_only=head_only,
+        )
+
+    def _handle_read(self, *, head_only: bool) -> None:
+        self._head_only = head_only
         if not self.require_private_request_target():
             return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/favicon.ico":
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            try:
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except _CLIENT_DISCONNECT_ERRORS:
+                self.close_connection = True
             return
         if parsed.path == "/api/health":
             self.json_response(health_payload(
@@ -2391,37 +2827,18 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             })
             return
         if parsed.path.startswith("/library/"):
-            if not self.require_library_access():
-                return
-            relative = Path(urllib.parse.unquote(parsed.path.removeprefix("/library/")))
-            if relative.is_absolute() or ".." in relative.parts:
-                self.send_error(HTTPStatus.BAD_REQUEST)
-                return
-            target = (LIBRARY / relative).resolve()
-            if not target.is_relative_to(LIBRARY.resolve()) or not target.is_file():
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
-            mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            data = target.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self._serve_library_path(parsed.path, head_only=head_only)
             return
-        super().do_GET()
+        self._serve_static_path(parsed, head_only=head_only)
+
+    def do_GET(self) -> None:
+        self._handle_read(head_only=False)
 
     def do_HEAD(self) -> None:
-        if not self.require_private_request_target():
-            return
-        if urllib.parse.urlparse(self.path).path == "/favicon.ico":
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        super().do_HEAD()
+        self._handle_read(head_only=True)
 
     def do_POST(self) -> None:
+        self._head_only = False
         if not self.require_private_request_target():
             return
         parsed = urllib.parse.urlparse(self.path)
@@ -2683,6 +3100,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 headers=self.headers,
                 environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
             )
+            remaining = content_length - getattr(form, "bytes_read", content_length)
+            if 0 < remaining <= 4096:
+                remaining -= len(self.rfile.read(remaining))
+            self._request_body_consumed = remaining == 0
+            if remaining != 0:
+                self.close_connection = True
             field = form["background"] if "background" in form else None
             if field is None or not getattr(field, "file", None):
                 raise ValueError("請選擇總譜 MusicXML")
@@ -2704,6 +3127,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 headers=self.headers,
                 environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
             )
+            remaining = content_length - getattr(form, "bytes_read", content_length)
+            if 0 < remaining <= 4096:
+                remaining -= len(self.rfile.read(remaining))
+            self._request_body_consumed = remaining == 0
+            if remaining != 0:
+                self.close_connection = True
             part_field = form["part"] if "part" in form else None
             if part_field is None or not getattr(part_field, "file", None):
                 raise ValueError("請選擇 Clarinet 3 分部譜 PDF")

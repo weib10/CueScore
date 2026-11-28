@@ -1,0 +1,811 @@
+#!/usr/bin/env python3
+"""Integration and unit tests for CueScore HTTP/1.1 transport, caching, gzip, and streaming."""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import gc
+import gzip
+import hashlib
+import http.client
+import importlib.util
+import io
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import time
+import tracemalloc
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+
+TEST_ROOT = tempfile.TemporaryDirectory(prefix="clarinet-http-transport-")
+atexit.register(TEST_ROOT.cleanup)
+os.environ["CLARINET_ROOT"] = TEST_ROOT.name
+SERVER_PATH = Path(__file__).with_name("server.py")
+SPEC = importlib.util.spec_from_file_location("clarinet_server_http_transport", SERVER_PATH)
+assert SPEC and SPEC.loader
+server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(server)
+
+
+def build_synthetic_musicxml(target_bytes: int) -> bytes:
+    """Generate a deterministic synthetic score-partwise MusicXML >= target_bytes."""
+    header = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<score-partwise version="3.1">\n'
+        '  <part-list><score-part id="P1"><part-name>Synthetic Clarinet</part-name></score-part></part-list>\n'
+        '  <part id="P1">\n'
+    )
+    measure_template = (
+        '    <measure number="{n}">\n'
+        '      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+        '      <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+        '      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+        '      <note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+        '    </measure>\n'
+    )
+    footer = '  </part>\n</score-partwise>\n'
+    chunks = [header]
+    size = len(header) + len(footer)
+    measure_number = 1
+    while size < target_bytes:
+        block = measure_template.format(n=measure_number)
+        chunks.append(block)
+        size += len(block)
+        measure_number += 1
+    chunks.append(footer)
+    return "".join(chunks).encode("utf-8")
+
+
+class _LoopbackServerFixture:
+    """Manage a real loopback ThreadingHTTPServer over a disposable site & library."""
+
+    def __init__(self, handler_cls: type[server.PracticeHandler] = server.PracticeHandler) -> None:
+        self._temp = tempfile.TemporaryDirectory(prefix="clarinet-http-case-")
+        self.root = Path(self._temp.name)
+        self.site = self.root / "public-site"
+        self.library = self.root / "library"
+        self.site.mkdir(parents=True)
+        self.library.mkdir(parents=True)
+        self._handler_cls = handler_cls
+        self.httpd: server.ThreadingHTTPServer | None = None
+        self.thread: threading.Thread | None = None
+        self._patches: list[Any] = []
+        self.port = 0
+
+    def start(self) -> None:
+        self._patches = [
+            mock.patch.object(server, "ROOT", self.root),
+            mock.patch.object(server, "SITE", self.site),
+            mock.patch.object(server, "LIBRARY", self.library),
+            mock.patch.object(server, "YOUTUBE_LIBRARY_FILE", self.root / "youtube-library.json"),
+            mock.patch.object(server, "ACCESS_TOKEN_FILE", self.root / "access-control.json"),
+            mock.patch.object(server, "_ACCESS_TOKEN", None),
+        ]
+        for patcher in self._patches:
+            patcher.start()
+        self.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler_cls)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        self.thread.start()
+
+    def stop(self) -> None:
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            if self.thread is not None:
+                self.thread.join(5)
+            self.httpd.server_close()
+            self.httpd = None
+        for patcher in reversed(self._patches):
+            patcher.stop()
+        self._patches.clear()
+        self._temp.cleanup()
+
+    def connection(self, timeout: float = 10.0) -> http.client.HTTPConnection:
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+
+
+class HeaderHelperTests(unittest.TestCase):
+    def test_accepts_gzip_parses_quality_values_and_wildcards(self) -> None:
+        self.assertTrue(server.accepts_gzip("gzip, deflate, br"))
+        self.assertTrue(server.accepts_gzip("GZIP"))
+        self.assertTrue(server.accepts_gzip("deflate, gzip;q=0.5"))
+        self.assertTrue(server.accepts_gzip("x-gzip"))
+        self.assertTrue(server.accepts_gzip("*"))
+        self.assertTrue(server.accepts_gzip("*;q=0.1"))
+        self.assertFalse(server.accepts_gzip(None))
+        self.assertFalse(server.accepts_gzip(""))
+        self.assertFalse(server.accepts_gzip("br, deflate"))
+        self.assertFalse(server.accepts_gzip("gzip;q=0"))
+        self.assertFalse(server.accepts_gzip("gzip; q=0.000"))
+        self.assertFalse(server.accepts_gzip("*;q=0.5, gzip;q=0"))
+        self.assertFalse(server.accepts_gzip("*;q=0"))
+
+    def test_if_none_match_weak_comparison_multi_list_and_wildcard(self) -> None:
+        etag = 'W/"1024-999999-gz"'
+        self.assertTrue(server.if_none_match_matches("*", etag))
+        self.assertTrue(server.if_none_match_matches('W/"1024-999999-gz"', etag))
+        self.assertTrue(server.if_none_match_matches('"1024-999999-gz"', etag))
+        self.assertTrue(server.if_none_match_matches('"other", W/"1024-999999-gz", "third"', etag))
+        self.assertTrue(server.if_none_match_matches('W/"a,b", W/"1024-999999-gz"', etag))
+        self.assertFalse(server.if_none_match_matches('W/"1024-999999"', etag))
+        self.assertFalse(server.if_none_match_matches("", etag))
+        self.assertFalse(server.if_none_match_matches(None, etag))
+        self.assertFalse(server.if_none_match_matches('W/"1024-999999-gz"trailing', etag))
+
+
+class HttpTransportIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fixture = _LoopbackServerFixture()
+        self.addCleanup(self.fixture.stop)
+
+        site = self.fixture.site
+        (site / "index.html").write_text("<!doctype html><html><body>Synthetic</body></html>\n", encoding="utf-8")
+        (site / "app.js").write_text("// synthetic app\n" + ("const x = 1;\n" * 200), encoding="utf-8")
+        (site / "app.css").write_text("body { margin: 0; }\n" * 100, encoding="utf-8")
+        (site / "pdf.worker.min.mjs").write_text("export const worker = true;\n" * 150, encoding="utf-8")
+        (site / "cuescore-source.tar.gz").write_bytes(gzip.compress(b"synthetic archive content" * 200, mtime=0))
+        (site / "chunks").mkdir(parents=True)
+        (site / "chunks" / "chunk-ABC.js").write_text("export const chunk = 1;\n" * 150, encoding="utf-8")
+        (site / "audio" / "instruments").mkdir(parents=True)
+        (site / "audio" / "clarinet-sprite.wav").write_bytes(b"RIFF" + (b"\x00\x01\x02\x03" * 2048))
+        (site / "audio" / "instruments" / "flute.wav").write_bytes(b"RIFF" + (b"\x04\x05\x06\x07" * 1024))
+
+        song_dir = self.fixture.library / "synth-song-01"
+        (song_dir / "pages").mkdir(parents=True)
+        self.small_txt = b"small synthetic text"
+        (song_dir / "note.txt").write_bytes(self.small_txt)
+        self.page_png = b"\x89PNG\r\n\x1a\n" + (b"\x10\x20\x30\x40" * 1024)
+        (song_dir / "pages" / "page-1.png").write_bytes(self.page_png)
+        self.part_xml = build_synthetic_musicxml(20_000)
+        (song_dir / "clarinet3.musicxml").write_bytes(self.part_xml)
+        (song_dir / "manifest.json").write_text(json.dumps({
+            "id": "synth-song-01",
+            "title": "Synthetic Etude 1",
+            "createdAt": "2026-01-01T00:00:00+00:00",
+            "status": "review",
+            "musicXml": "clarinet3.musicxml",
+            "pageUrls": ["pages/page-1.png"],
+        }), encoding="utf-8")
+
+        self.fixture.start()
+
+    def _assert_security_headers(self, response: http.client.HTTPResponse) -> None:
+        self.assertEqual(response.getheader("Referrer-Policy"), "strict-origin-when-cross-origin")
+        self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(response.getheader("X-Frame-Options"), "SAMEORIGIN")
+        cache_headers = response.headers.get_all("Cache-Control")
+        self.assertIsNotNone(cache_headers)
+        self.assertEqual(len(cache_headers), 1, f"expected single Cache-Control header, got {cache_headers!r}")
+
+    def test_keep_alive_reuses_single_tcp_connection_across_mixed_statuses(self) -> None:
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+
+        # Prime ETag first, then run 10+ mixed requests over the exact same socket.
+        conn.request("GET", "/library/synth-song-01/pages/page-1.png")
+        first = conn.getresponse()
+        first_body = first.read()
+        self.assertEqual(first.version, 11)
+        self.assertEqual(first.status, 200)
+        self.assertEqual(first_body, self.page_png)
+        etag = first.getheader("ETag")
+        self.assertTrue(etag)
+        initial_sock = conn.sock
+        self.assertIsNotNone(initial_sock)
+        initial_local_port = initial_sock.getsockname()[1]
+
+        requests = [
+            ("GET", "/api/health", {}, 200),
+            ("GET", "/api/songs", {"Accept-Encoding": "gzip"}, 200),
+            ("GET", "/library/synth-song-01/pages/page-1.png", {"If-None-Match": etag}, 304),
+            ("HEAD", "/library/synth-song-01/pages/page-1.png", {}, 200),
+            ("HEAD", "/library/synth-song-01/clarinet3.musicxml", {"Accept-Encoding": "gzip"}, 200),
+            ("GET", "/favicon.ico", {}, 204),
+            ("GET", "/does-not-exist-static.js", {}, 404),
+            ("GET", "/library/synth-song-01/missing.png", {}, 404),
+            ("GET", "/chunks/chunk-ABC.js", {"Accept-Encoding": "gzip"}, 200),
+            ("GET", "/app.js", {"Accept-Encoding": "gzip"}, 200),
+        ]
+        for method, path, headers, expected_status in requests:
+            with self.subTest(method=method, path=path):
+                conn.request(method, path, headers=headers)
+                resp = conn.getresponse()
+                body = resp.read()
+                self.assertEqual(resp.version, 11)
+                self.assertEqual(resp.status, expected_status)
+                self._assert_security_headers(resp)
+                if method == "HEAD" or expected_status in (204, 304):
+                    self.assertEqual(body, b"")
+                self.assertIs(conn.sock, initial_sock, "TCP socket was replaced instead of reused")
+                self.assertEqual(conn.sock.getsockname()[1], initial_local_port)
+
+    def test_four_tier_cache_control_headers_and_no_store_invariants(self) -> None:
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+
+        cases = [
+            ("/", "no-store", False),
+            ("/index.html", "no-store", False),
+            ("/app.js", "no-store", False),
+            ("/app.css", "no-store", False),
+            ("/api/health", "no-store", False),
+            ("/api/songs", "no-store", False),
+            ("/cuescore-source.tar.gz", "no-store", False),
+            ("/chunks/chunk-ABC.js", "private, max-age=31536000, immutable", True),
+            ("/audio/clarinet-sprite.wav", "private, max-age=86400", True),
+            ("/audio/instruments/flute.wav", "private, max-age=86400", True),
+            ("/pdf.worker.min.mjs", "private, max-age=86400", True),
+            ("/library/synth-song-01/pages/page-1.png", "private, no-cache", True),
+            ("/library/synth-song-01/clarinet3.musicxml", "private, no-cache", True),
+        ]
+        for path, expected_cc, expect_etag in cases:
+            with self.subTest(path=path):
+                conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200)
+                self._assert_security_headers(resp)
+                self.assertEqual(resp.getheader("Cache-Control"), expected_cc)
+                if expect_etag:
+                    self.assertTrue(resp.getheader("ETag"))
+                else:
+                    self.assertIsNone(resp.getheader("ETag"))
+
+        # Verify no-store assets never turn into 304 even with If-None-Match: *.
+        for path in ("/", "/app.js", "/api/songs", "/cuescore-source.tar.gz"):
+            with self.subTest(no_store_if_none_match=path):
+                conn.request("GET", path, headers={"If-None-Match": "*"})
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(resp.getheader("ETag"))
+
+        # Verify 404 errors stay no-store with no ETag.
+        conn.request("GET", "/library/synth-song-01/missing.xml", headers={"If-None-Match": "*"})
+        err_resp = conn.getresponse()
+        err_resp.read()
+        self.assertEqual(err_resp.status, 404)
+        self._assert_security_headers(err_resp)
+        self.assertEqual(err_resp.getheader("Cache-Control"), "no-store")
+        self.assertIsNone(err_resp.getheader("ETag"))
+
+    def test_etag_304_hot_update_invalidation_and_head_consistency(self) -> None:
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+        xml_path = "/library/synth-song-01/clarinet3.musicxml"
+        disk_file = self.fixture.library / "synth-song-01" / "clarinet3.musicxml"
+
+        # 1. Initial GET with gzip -> 200 + ETag (-gz).
+        conn.request("GET", xml_path, headers={"Accept-Encoding": "gzip"})
+        r1 = conn.getresponse()
+        body1 = r1.read()
+        self.assertEqual(r1.status, 200)
+        self.assertEqual(r1.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(r1.getheader("Vary"), "Accept-Encoding")
+        etag_gz = r1.getheader("ETag")
+        self.assertTrue(etag_gz and etag_gz.endswith('-gz"'))
+        self.assertEqual(gzip.decompress(body1), self.part_xml)
+
+        # 2. HEAD with gzip matches GET headers byte-for-byte without sending body.
+        conn.request("HEAD", xml_path, headers={"Accept-Encoding": "gzip"})
+        head_resp = conn.getresponse()
+        head_body = head_resp.read()
+        self.assertEqual(head_resp.status, 200)
+        self.assertEqual(head_body, b"")
+        self.assertEqual(head_resp.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(head_resp.getheader("Content-Length"), str(len(body1)))
+        self.assertEqual(head_resp.getheader("ETag"), etag_gz)
+        self.assertEqual(head_resp.getheader("Cache-Control"), "private, no-cache")
+        self.assertEqual(head_resp.getheader("Vary"), "Accept-Encoding")
+
+        # 3. Matching If-None-Match -> 304 with Content-Length: 0, empty body, security & cache headers.
+        conn.request("GET", xml_path, headers={"Accept-Encoding": "gzip", "If-None-Match": etag_gz})
+        r304 = conn.getresponse()
+        self.assertEqual(r304.status, 304)
+        self.assertEqual(r304.read(), b"")
+        self.assertEqual(r304.getheader("Content-Length"), "0")
+        self.assertEqual(r304.getheader("ETag"), etag_gz)
+        self.assertEqual(r304.getheader("Cache-Control"), "private, no-cache")
+        self.assertEqual(r304.getheader("Vary"), "Accept-Encoding")
+        self._assert_security_headers(r304)
+
+        # 4. Different encoding (no gzip) with gzipped ETag does NOT match -> 200 uncompressed + distinct ETag.
+        conn.request("GET", xml_path, headers={"If-None-Match": etag_gz})
+        r_plain = conn.getresponse()
+        plain_body = r_plain.read()
+        self.assertEqual(r_plain.status, 200)
+        self.assertIsNone(r_plain.getheader("Content-Encoding"))
+        self.assertEqual(plain_body, self.part_xml)
+        etag_plain = r_plain.getheader("ETag")
+        self.assertTrue(etag_plain and not etag_plain.endswith('-gz"'))
+        self.assertNotEqual(etag_plain, etag_gz)
+
+        # 5. Hot-update file on disk -> old ETag immediately invalidated, returns 200 + new ETag + new content.
+        updated_xml = self.part_xml + b"<!-- hot-updated -->\n"
+        disk_file.write_bytes(updated_xml)
+        conn.request("GET", xml_path, headers={"Accept-Encoding": "gzip", "If-None-Match": etag_gz})
+        r_updated = conn.getresponse()
+        updated_body = r_updated.read()
+        self.assertEqual(r_updated.status, 200)
+        new_etag = r_updated.getheader("ETag")
+        self.assertNotEqual(new_etag, etag_gz)
+        self.assertEqual(gzip.decompress(updated_body), updated_xml)
+
+        # 6. Same-size hot update with changed mtime also invalidates ETag immediately.
+        same_size_xml = updated_xml[:-len(b"<!-- hot-updated -->\n")] + b"<!-- hot-change2 -->\n"
+        self.assertEqual(len(same_size_xml), len(updated_xml))
+        old_mtime_ns = disk_file.stat().st_mtime_ns
+        disk_file.write_bytes(same_size_xml)
+        os.utime(disk_file, ns=(old_mtime_ns + 5_000_000, old_mtime_ns + 5_000_000))
+        conn.request("GET", xml_path, headers={"Accept-Encoding": "gzip", "If-None-Match": new_etag})
+        r_same_size = conn.getresponse()
+        same_size_body = r_same_size.read()
+        self.assertEqual(r_same_size.status, 200)
+        self.assertNotEqual(r_same_size.getheader("ETag"), new_etag)
+        self.assertEqual(gzip.decompress(same_size_body), same_size_xml)
+
+    def test_gzip_compression_5mb_musicxml_api_songs_and_binary_exclusions(self) -> None:
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+
+        # 5 MB synthetic MusicXML
+        big_xml = build_synthetic_musicxml(5 * 1024 * 1024)
+        (self.fixture.library / "synth-song-01" / "total-score.musicxml").write_bytes(big_xml)
+        xml_url = "/library/synth-song-01/total-score.musicxml"
+
+        conn.request("GET", xml_url, headers={"Accept-Encoding": "gzip, deflate"})
+        r_gz = conn.getresponse()
+        gz_bytes = r_gz.read()
+        self.assertEqual(r_gz.status, 200)
+        self.assertEqual(r_gz.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(r_gz.getheader("Vary"), "Accept-Encoding")
+        self.assertEqual(int(r_gz.getheader("Content-Length") or "0"), len(gz_bytes))
+        self.assertLessEqual(len(gz_bytes), len(big_xml) * 0.15, "expected >=85% gzip reduction on MusicXML")
+        self.assertEqual(gzip.decompress(gz_bytes), big_xml)
+
+        # Accept-Encoding: gzip;q=0 and omitted -> uncompressed, Vary still present.
+        for headers in ({"Accept-Encoding": "gzip;q=0"}, {}):
+            with self.subTest(headers=headers):
+                conn.request("GET", xml_url, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.getheader("Content-Encoding"))
+                self.assertEqual(resp.getheader("Vary"), "Accept-Encoding")
+                self.assertEqual(raw, big_xml)
+
+        # Small compressible file (<1024 bytes) -> not compressed, Vary still present.
+        conn.request("GET", "/library/synth-song-01/note.txt", headers={"Accept-Encoding": "gzip"})
+        r_small = conn.getresponse()
+        small_body = r_small.read()
+        self.assertEqual(r_small.status, 200)
+        self.assertIsNone(r_small.getheader("Content-Encoding"))
+        self.assertEqual(r_small.getheader("Vary"), "Accept-Encoding")
+        self.assertEqual(small_body, self.small_txt)
+
+        # Binary media (.png, .wav, .tar.gz) -> never compressed even with Accept-Encoding: gzip.
+        for binary_url in (
+            "/library/synth-song-01/pages/page-1.png",
+            "/audio/clarinet-sprite.wav",
+            "/cuescore-source.tar.gz",
+        ):
+            with self.subTest(binary_url=binary_url):
+                conn.request("GET", binary_url, headers={"Accept-Encoding": "gzip"})
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.getheader("Content-Encoding"))
+                self.assertIsNone(resp.getheader("Vary"))
+
+        # /api/songs with 32 synthetic songs -> gzip compressed and no-store.
+        for index in range(2, 33):
+            song_id = f"synth-song-{index:02d}"
+            project = self.fixture.library / song_id
+            project.mkdir(parents=True, exist_ok=True)
+            (project / "manifest.json").write_text(json.dumps({
+                "id": song_id,
+                "title": f"Synthetic Concert Piece Number {index:02d}",
+                "createdAt": f"2026-01-{min(index, 28):02d}T00:00:00+00:00",
+                "status": "review",
+                "musicXml": "clarinet3.musicxml",
+                "totalMusicXml": "total-score.musicxml",
+                "pageUrls": [f"pages/page-{p}.png" for p in range(1, 5)],
+                "detectedParts": [
+                    {"id": f"P{p}", "name": f"Part {p}", "instrumentName": f"Instrument {p}"}
+                    for p in range(1, 12)
+                ],
+            }), encoding="utf-8")
+
+        conn.request("GET", "/api/songs", headers={"Accept-Encoding": "identity"})
+        r_songs_raw = conn.getresponse()
+        raw_songs_bytes = r_songs_raw.read()
+        self.assertEqual(r_songs_raw.status, 200)
+        self.assertIsNone(r_songs_raw.getheader("Content-Encoding"))
+        self.assertEqual(r_songs_raw.getheader("Vary"), "Accept-Encoding")
+        self.assertEqual(r_songs_raw.getheader("Cache-Control"), "no-store")
+
+        conn.request("GET", "/api/songs", headers={"Accept-Encoding": "gzip"})
+        r_songs_gz = conn.getresponse()
+        gz_songs_bytes = r_songs_gz.read()
+        self.assertEqual(r_songs_gz.status, 200)
+        self.assertEqual(r_songs_gz.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(r_songs_gz.getheader("Vary"), "Accept-Encoding")
+        self.assertEqual(r_songs_gz.getheader("Cache-Control"), "no-store")
+        self.assertLess(len(gz_songs_bytes), len(raw_songs_bytes) * 0.35)
+        self.assertEqual(json.loads(gzip.decompress(gz_songs_bytes)), json.loads(raw_songs_bytes))
+
+    def test_streaming_30mb_library_pdf_keeps_server_memory_under_2mb(self) -> None:
+        big_pdf = self.fixture.library / "synth-song-01" / "big.pdf"
+        block = b"%PDF-1.4\n" + (b"0123456789ABCDEF" * 4096)  # ~64 KB block
+        expected_hash = hashlib.sha256()
+        total_written = 0
+        target_size = 30 * 1024 * 1024
+        with big_pdf.open("wb") as handle:
+            while total_written < target_size:
+                chunk = block[: min(len(block), target_size - total_written)]
+                handle.write(chunk)
+                expected_hash.update(chunk)
+                total_written += len(chunk)
+
+        conn = self.fixture.connection(timeout=30.0)
+        self.addCleanup(conn.close)
+
+        # Warm up handler & socket before measuring peak allocation delta.
+        conn.request("GET", "/api/health")
+        conn.getresponse().read()
+
+        gc.collect()
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before_current, _ = tracemalloc.get_traced_memory()
+            conn.request("GET", "/library/synth-song-01/big.pdf")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(resp.getheader("Content-Encoding"))
+            self.assertEqual(int(resp.getheader("Content-Length") or "0"), target_size)
+
+            received_hash = hashlib.sha256()
+            received_bytes = 0
+            while True:
+                piece = resp.read(65536)
+                if not piece:
+                    break
+                received_hash.update(piece)
+                received_bytes += len(piece)
+            _, peak_memory = tracemalloc.get_traced_memory()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+
+        peak_delta = peak_memory - before_current
+        self.assertEqual(received_bytes, target_size)
+        self.assertEqual(received_hash.hexdigest(), expected_hash.hexdigest())
+        self.assertLess(
+            peak_delta,
+            2 * 1024 * 1024,
+            f"streaming 30 MB PDF exceeded 2 MB peak delta: {peak_delta:,} bytes",
+        )
+
+    def test_mid_stream_client_disconnect_produces_zero_tracebacks_and_server_stays_healthy(self) -> None:
+        big_pdf = self.fixture.library / "synth-song-01" / "disconnect.pdf"
+        block = b"%PDF-1.4\n" + (b"X" * 65527)
+        with big_pdf.open("wb") as handle:
+            for _ in range(128):  # 8 MB so server is actively streaming when reset occurs
+                handle.write(block)
+        big_wav = self.fixture.site / "audio" / "disconnect.wav"
+        wav_block = b"RIFF" + (b"\x01\x02\x03\x04" * 16383)
+        with big_wav.open("wb") as handle:
+            for _ in range(128):  # 8 MB static file
+                handle.write(wav_block)
+
+        captured_stderr = io.StringIO()
+        linger_fmt = "HH" if os.name == "nt" else "ii"
+        with contextlib.redirect_stderr(captured_stderr):
+            for path, body_target in (
+                ("/library/synth-song-01/disconnect.pdf", 0),
+                ("/library/synth-song-01/disconnect.pdf", 65536),
+                ("/audio/disconnect.wav", 65536),
+            ):
+                raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                raw_sock.settimeout(5.0)
+                raw_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+                raw_sock.connect(("127.0.0.1", self.fixture.port))
+                raw_sock.sendall(
+                    f"GET {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.fixture.port}\r\n\r\n".encode("ascii")
+                )
+                received = b""
+                while b"\r\n\r\n" not in received:
+                    chunk = raw_sock.recv(4096)
+                    if not chunk:
+                        break
+                    received += chunk
+                body_seen = len(received.split(b"\r\n\r\n", 1)[1]) if b"\r\n\r\n" in received else 0
+                while body_seen < body_target:
+                    chunk = raw_sock.recv(8192)
+                    if not chunk:
+                        break
+                    body_seen += len(chunk)
+                raw_sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(linger_fmt, 1, 0))
+                raw_sock.close()
+
+            # Also reset an idle Keep-Alive connection after one completed request.
+            idle_sock = socket.create_connection(("127.0.0.1", self.fixture.port), timeout=5.0)
+            idle_sock.sendall(
+                f"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{self.fixture.port}\r\n\r\n".encode("ascii")
+            )
+            idle_sock.recv(4096)
+            idle_sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(linger_fmt, 1, 0))
+            idle_sock.close()
+
+            time.sleep(0.25)
+
+        stderr_text = captured_stderr.getvalue()
+        self.assertNotIn("Traceback", stderr_text)
+        self.assertNotIn("ConnectionResetError", stderr_text)
+        self.assertNotIn("BrokenPipeError", stderr_text)
+        self.assertNotIn("ConnectionAbortedError", stderr_text)
+
+        # Follow-up normal request still succeeds cleanly.
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/health")
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(payload["ok"])
+
+    def test_static_cached_tiers_support_304_multi_etag_directory_redirect_and_head_api(self) -> None:
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+
+        for path, expected_cc, expect_vary in (
+            ("/chunks/chunk-ABC.js", "private, max-age=31536000, immutable", True),
+            ("/audio/clarinet-sprite.wav", "private, max-age=86400", False),
+            ("/pdf.worker.min.mjs", "private, max-age=86400", True),
+        ):
+            with self.subTest(static_304=path):
+                conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
+                r1 = conn.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 200)
+                etag = r1.getheader("ETag")
+                self.assertTrue(etag)
+                # Multi-ETag list + weak/strong matching over live HTTP.
+                conn.request(
+                    "GET",
+                    path,
+                    headers={"Accept-Encoding": "gzip", "If-None-Match": f'"stale", {etag}, "other"'},
+                )
+                r2 = conn.getresponse()
+                self.assertEqual(r2.status, 304)
+                self.assertEqual(r2.read(), b"")
+                self.assertEqual(r2.getheader("Content-Length"), "0")
+                self.assertEqual(r2.getheader("Cache-Control"), expected_cc)
+                self.assertEqual(r2.getheader("ETag"), etag)
+                self._assert_security_headers(r2)
+                if expect_vary:
+                    self.assertEqual(r2.getheader("Vary"), "Accept-Encoding")
+                else:
+                    self.assertIsNone(r2.getheader("Vary"))
+
+        # Directory redirect sends Content-Length: 0 and keeps Keep-Alive open; bare directory returns 404.
+        sock_before = conn.sock
+        conn.request("GET", "/chunks")
+        r_redir = conn.getresponse()
+        self.assertEqual(r_redir.status, 301)
+        self.assertEqual(r_redir.read(), b"")
+        self.assertEqual(r_redir.getheader("Location"), "/chunks/")
+        self.assertEqual(r_redir.getheader("Content-Length"), "0")
+        self.assertEqual(r_redir.getheader("Cache-Control"), "no-store")
+        self.assertIs(conn.sock, sock_before)
+
+        conn.request("GET", "/chunks/")
+        r_dir = conn.getresponse()
+        r_dir.read()
+        self.assertEqual(r_dir.status, 404)
+        self.assertEqual(r_dir.getheader("Cache-Control"), "no-store")
+        self.assertIs(conn.sock, sock_before)
+
+        # HEAD /api/songs matches GET /api/songs headers with empty body.
+        conn.request("GET", "/api/songs", headers={"Accept-Encoding": "gzip"})
+        r_get_api = conn.getresponse()
+        get_api_body = r_get_api.read()
+        conn.request("HEAD", "/api/songs", headers={"Accept-Encoding": "gzip"})
+        r_head_api = conn.getresponse()
+        head_api_body = r_head_api.read()
+        self.assertEqual(r_head_api.status, 200)
+        self.assertEqual(head_api_body, b"")
+        self.assertEqual(r_head_api.getheader("Content-Encoding"), r_get_api.getheader("Content-Encoding"))
+        self.assertEqual(r_head_api.getheader("Content-Length"), str(len(get_api_body)))
+        self.assertEqual(r_head_api.getheader("Cache-Control"), "no-store")
+        self.assertEqual(r_head_api.getheader("Vary"), "Accept-Encoding")
+
+    def test_path_traversal_and_early_post_rejection_enforce_security_boundaries(self) -> None:
+        (self.fixture.root / "outside-secret.txt").write_bytes(b"outside")
+        for traversal in (
+            "/library/../outside-secret.txt",
+            "/library/%2e%2e/outside-secret.txt",
+            "/../outside-secret.txt",
+            "/chunks/../app.js",
+        ):
+            with self.subTest(traversal=traversal):
+                conn = self.fixture.connection()
+                try:
+                    conn.request("GET", traversal)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    self.assertIn(resp.status, (400, 404))
+                    self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                    self.assertIsNone(resp.getheader("ETag"))
+                    self.assertNotIn(b"outside", body)
+                finally:
+                    conn.close()
+
+        # Early-rejected POST with unread body sends Connection: close to prevent Keep-Alive desync.
+        class LanHandler(server.PracticeHandler):
+            def setup(self) -> None:
+                super().setup()
+                self.client_address = ("192.168.0.88", self.client_address[1])
+
+        lan_fixture = _LoopbackServerFixture(handler_cls=LanHandler)
+        self.addCleanup(lan_fixture.stop)
+        lan_fixture.start()
+        lan_conn = lan_fixture.connection()
+        self.addCleanup(lan_conn.close)
+        lan_conn.request(
+            "POST",
+            "/api/import",
+            body=b"unread-upload-payload" * 100,
+            headers={"Host": f"192.168.0.10:{lan_fixture.port}", "Content-Type": "application/octet-stream"},
+        )
+        post_resp = lan_conn.getresponse()
+        post_resp.read()
+        self.assertEqual(post_resp.status, 403)
+        self.assertEqual(post_resp.getheader("Cache-Control"), "no-store")
+        self.assertEqual((post_resp.getheader("Connection") or "").lower(), "close")
+
+
+class _SocketEndpointProxy:
+    """Delegate socket operations to a real socket while simulating local endpoint IP."""
+
+    def __init__(self, real_socket: socket.socket, local_ip: str) -> None:
+        self._socket = real_socket
+        self._local_ip = local_ip
+
+    def getsockname(self) -> tuple[str, int]:
+        _, port = self._socket.getsockname()
+        return (self._local_ip, port)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._socket, name)
+
+
+class SecurityBoundaryTransportTests(unittest.TestCase):
+    def test_tailscale_verification_is_not_cached_on_reused_keep_alive_connection(self) -> None:
+        daemon_state = {
+            "status": {
+                "BackendState": "Running",
+                "TailscaleIPs": ["100.70.0.1"],
+                "Self": {"DNSName": "practice.example.ts.net."},
+            },
+            "whois": {
+                "Node": {"Addresses": ["100.70.0.2/32"]},
+            },
+        }
+        calls: list[tuple[str, ...]] = []
+
+        def fake_tailscale(*args: str) -> dict[str, Any]:
+            calls.append(args)
+            return daemon_state["status"] if args[0] == "status" else daemon_state["whois"]
+
+        class TailscaleSimulatedHandler(server.PracticeHandler):
+            def setup(self) -> None:
+                super().setup()
+                self.client_address = ("100.70.0.2", self.client_address[1])
+                self.connection = _SocketEndpointProxy(self.connection, "100.70.0.1")
+
+        fixture = _LoopbackServerFixture(handler_cls=TailscaleSimulatedHandler)
+        self.addCleanup(fixture.stop)
+        song_dir = fixture.library / "ts-song"
+        song_dir.mkdir(parents=True)
+        (song_dir / "part.musicxml").write_bytes(build_synthetic_musicxml(2048))
+
+        with mock.patch.object(server, "tailscale_json", side_effect=fake_tailscale):
+            fixture.start()
+            conn = fixture.connection()
+            self.addCleanup(conn.close)
+            host = f"practice.example.ts.net:{fixture.port}"
+
+            # Request 1: verified Tailscale peer gets 200 + ETag.
+            conn.request("GET", "/library/ts-song/part.musicxml", headers={"Host": host, "Accept-Encoding": "gzip"})
+            r1 = conn.getresponse()
+            r1.read()
+            self.assertEqual(r1.status, 200)
+            etag = r1.getheader("ETag")
+            self.assertTrue(etag)
+            sock1 = conn.sock
+            calls_after_1 = len(calls)
+            self.assertGreaterEqual(calls_after_1, 2)
+
+            # Request 2 on SAME Keep-Alive socket: re-verifies Tailscale and returns 304.
+            conn.request(
+                "GET",
+                "/library/ts-song/part.musicxml",
+                headers={"Host": host, "Accept-Encoding": "gzip", "If-None-Match": etag},
+            )
+            r2 = conn.getresponse()
+            self.assertEqual(r2.status, 304)
+            self.assertEqual(r2.read(), b"")
+            self.assertIs(conn.sock, sock1)
+            calls_after_2 = len(calls)
+            self.assertGreater(calls_after_2, calls_after_1)
+
+            # Daemon stops: Request 3 on SAME socket MUST NOT use any cache or return 304.
+            daemon_state["status"] = {}
+            conn.request(
+                "GET",
+                "/library/ts-song/part.musicxml",
+                headers={"Host": host, "Accept-Encoding": "gzip", "If-None-Match": etag},
+            )
+            r3 = conn.getresponse()
+            r3.read()
+            self.assertEqual(r3.status, 403)
+            self.assertEqual(r3.getheader("Cache-Control"), "no-store")
+            self.assertIsNone(r3.getheader("ETag"))
+            self.assertGreater(len(calls), calls_after_2)
+
+    def test_unpaired_lan_client_never_gets_304_or_etag_for_library(self) -> None:
+        class LanSimulatedHandler(server.PracticeHandler):
+            def setup(self) -> None:
+                super().setup()
+                self.client_address = ("192.168.0.88", self.client_address[1])
+
+        fixture = _LoopbackServerFixture(handler_cls=LanSimulatedHandler)
+        self.addCleanup(fixture.stop)
+        song_dir = fixture.library / "private-song"
+        song_dir.mkdir(parents=True)
+        asset = song_dir / "score.musicxml"
+        asset.write_bytes(build_synthetic_musicxml(2048))
+        real_etag = server.build_file_etag(asset.stat(), gzipped=False)
+        fixture.start()
+
+        conn = fixture.connection()
+        self.addCleanup(conn.close)
+        host = f"192.168.0.10:{fixture.port}"
+
+        for method in ("GET", "HEAD"):
+            for path, inm in (
+                ("/library/private-song/score.musicxml", "*"),
+                ("/library/private-song/score.musicxml", real_etag),
+                ("/library/private-song/nonexistent.musicxml", "*"),
+            ):
+                with self.subTest(method=method, path=path, inm=inm):
+                    conn.request(method, path, headers={"Host": host, "If-None-Match": inm})
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    self.assertEqual(resp.status, 401)
+                    self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                    self.assertIsNone(resp.getheader("ETag"))
+                    if method == "HEAD":
+                        self.assertEqual(body, b"")
+
+
+if __name__ == "__main__":
+    unittest.main()
