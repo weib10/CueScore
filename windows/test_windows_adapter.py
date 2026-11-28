@@ -60,7 +60,7 @@ class WindowsAdapterTests(unittest.TestCase):
             try:
                 for client in clients:
                     client.settimeout(4)
-                    self.assertIn(b' 200 ', client.recv(1024))
+                    self.assertEqual(client.makefile('rb').readline().split()[1], b'200')
             finally:
                 httpd.shutdown()
                 worker.join()
