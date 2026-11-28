@@ -2761,7 +2761,10 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 return
             if candidate.is_dir():
                 if not parsed.path.endswith("/"):
-                    location = parsed.path + "/"
+                    location = urllib.parse.quote(
+                        "/" + candidate.relative_to(site_root).as_posix() + "/",
+                        safe="/",
+                    )
                     if parsed.query:
                         location = f"{location}?{parsed.query}"
                     try:

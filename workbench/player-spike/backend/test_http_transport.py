@@ -616,6 +616,15 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         self.assertEqual(r_redir.getheader("Cache-Control"), "no-store")
         self.assertIs(conn.sock, sock_before)
 
+        conn.request("GET", "///chunks?v=1")
+        r_redir_norm = conn.getresponse()
+        self.assertEqual(r_redir_norm.status, 301)
+        self.assertEqual(r_redir_norm.read(), b"")
+        self.assertEqual(r_redir_norm.getheader("Location"), "/chunks/?v=1")
+        self.assertEqual(r_redir_norm.getheader("Content-Length"), "0")
+        self.assertEqual(r_redir_norm.getheader("Cache-Control"), "no-store")
+        self.assertIs(conn.sock, sock_before)
+
         conn.request("GET", "/chunks/")
         r_dir = conn.getresponse()
         r_dir.read()
