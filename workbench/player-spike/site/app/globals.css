@@ -200,7 +200,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .pdf-document, .recognized-score-document { position: relative; width: min(100%, 870px); margin: 0 auto; }
 .pdf-document.mode-continuous { display: grid; gap: 16px; }
 .score-viewport .pdf-document.mode-page { display: grid; justify-items: center; }
-.pdf-page-slot { width: 100%; }
+.pdf-page-slot { position: relative; width: 100%; }
+.pdf-page-slot.is-hidden-page { display: none; }
+.pdf-page-slot .pdf-page.is-loading { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .page-turn-bar { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 12px; }
 .page-turn-label { color: var(--muted); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .pdf-page, .recognized-score-page { position: relative; width: 100%; background: white; box-shadow: 0 7px 28px rgba(31, 50, 47, .14); border-radius: 3px; overflow: hidden; }
@@ -482,9 +484,6 @@ body:has(.total-score-review[open]) { overflow: hidden; }
 .notice.loading { border-color: var(--dark-border, #b9ccc5); background: var(--dark-control, #f3f7f4); color: var(--teal-dark); font-weight: 750; }
 .card-busy { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--teal-dark); font-size: 12px; font-weight: 750; }
 .background-upload.is-disabled { opacity: .58; cursor: default; }
-
-/* The score image is fetched off-screen so the panel can say it is loading. */
-.score-preloader { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 /* Covers the YouTube frame until the iframe accepts play/seek commands. */
 .frame-loading {

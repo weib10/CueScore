@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+
+const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
+
+function syntheticModule(context, exports) {
+  return new vm.SyntheticModule(Object.keys(exports), function initialize() {
+    for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+  }, { context });
+}
+
+async function mountPdfScore({ querySelector } = {}) {
+  const querySelectors = [];
+  const fakeWindow = {
+    document: {
+      querySelector: (selector) => {
+        querySelectors.push(selector);
+        return querySelector ? querySelector(selector) : null;
+      },
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const context = vm.createContext({ console, window: fakeWindow });
+  const { hooks, render } = createHookRuntime();
+  const fakeReact = {
+    ...hooks,
+    useId: () => "pdf-score-test",
+    Fragment: Symbol("Fragment"),
+    createElement: (type, elementProps, ...children) => {
+      const { key, ...rest } = elementProps ?? {};
+      const nextProps = children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children };
+      return { type, key, props: nextProps };
+    },
+  };
+  const modules = new Map([
+    ["react", syntheticModule(context, fakeReact)],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+  ]);
+  const source = await readFile(pdfScoreSourceUrl, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "PdfScore.tsx",
+  }).outputText;
+  const pdfMod = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: pdfScoreSourceUrl.href,
+  });
+  await pdfMod.link((specifier) => {
+    const dep = modules.get(specifier);
+    if (!dep) throw new Error(`Unexpected import: ${specifier}`);
+    return dep;
+  });
+  await pdfMod.evaluate();
+
+  const expand = (node) => {
+    if (!node || typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === "function") return expand(node.type(node.props));
+    if (node.props?.children !== undefined) {
+      return { ...node, props: { ...node.props, children: expand(node.props.children) } };
+    }
+    return node;
+  };
+  const rerender = (props) => expand(render((componentProps) => {
+    const el = pdfMod.namespace.PdfScore(componentProps);
+    return typeof el?.type === "function" ? el.type(el.props) : el;
+  }, props));
+
+  return { querySelectors, rerender };
+}
+
+const hasClass = (node, name) => typeof node?.props?.className === "string"
+  && node.props.className.split(/\s+/).includes(name);
+
+const pageSlots = (tree) => findElements(tree, (node) => hasClass(node, "pdf-page-slot"));
+const visiblePageSlots = (tree) => pageSlots(tree).filter((slot) => !slot.props.hidden && !hasClass(slot, "is-hidden-page"));
+const hiddenPageSlots = (tree) => pageSlots(tree).filter((slot) => slot.props.hidden === true || hasClass(slot, "is-hidden-page"));
+
+const threePageProps = (overrides = {}) => ({
+  pdfUrl: "/library/synth-3p/part.pdf",
+  pageUrls: [
+    "/library/synth-3p/pages/page-1.png",
+    "/library/synth-3p/pages/page-2.png",
+    "/library/synth-3p/pages/page-3.png",
+  ],
+  measures: [
+    { printedMeasureId: "m1", printedNumber: 1, pageIndex: 0, rect: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 } },
+    { printedMeasureId: "m2", printedNumber: 2, pageIndex: 0, rect: { x: 0.5, y: 0.1, width: 0.3, height: 0.1 } },
+    { printedMeasureId: "m3", printedNumber: 3, pageIndex: 1, rect: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 } },
+    { printedMeasureId: "m4", printedNumber: 4, pageIndex: 2, rect: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 } },
+  ],
+  currentMeasureId: "m1",
+  progress: 0,
+  displayMode: "page",
+  onMeasureClick: () => {},
+  ...overrides,
+});
+
+test("1. Safari MemoryCache hit (img.complete=true, naturalWidth>0) clears loading without onLoad", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  const initialTree = rerender(props);
+  assert.ok(findElement(initialTree, (node) => hasClass(node, "score-loading")), "initially shows loading indicator");
+  assert.equal(findElement(initialTree, (node) => hasClass(node, "score-preloader")), null, "must not render hidden score-preloader");
+
+  const img = findElement(initialTree, (node) => node.type === "img" && node.props.src === props.pageUrls[0]);
+  assert.ok(img, "mounts the real page 1 <img> directly");
+  assert.equal(typeof img.props.ref, "function", "binds ref callback on <img>");
+
+  // Simulate Safari synchronous cache completion WITHOUT ever calling onLoad().
+  img.props.ref({ complete: true, naturalWidth: 1800, naturalHeight: 2400 });
+
+  const resolvedTree = rerender(props);
+  assert.equal(findElement(resolvedTree, (node) => hasClass(node, "score-loading")), null, "loading clears immediately without onLoad");
+  assert.equal(findElement(resolvedTree, (node) => hasClass(node, "score-error")), null);
+  const pageEl = findElement(resolvedTree, (node) => hasClass(node, "image-score-page"));
+  assert.ok(pageEl && !hasClass(pageEl, "is-loading"), "real score page is visible");
+  assert.equal(pageEl.props["data-page"], 1);
+  assert.ok(findElement(pageEl, (node) => hasClass(node, "measure-hotspot")), "measure hotspots appear once loaded");
+});
+
+test("2. broken cached image (img.complete=true, naturalWidth=0) enters .score-error without onError and recovers on retry", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  const initialTree = rerender(props);
+  const initialImg = findElement(initialTree, (node) => node.type === "img");
+  assert.ok(initialImg);
+  const firstImgKey = initialImg.key;
+
+  // Simulate broken cached image WITHOUT calling onError().
+  initialImg.props.ref({ complete: true, naturalWidth: 0, naturalHeight: 0 });
+
+  const errorTree = rerender(props);
+  const errorBox = findElement(errorTree, (node) => hasClass(node, "score-error"));
+  assert.ok(errorBox, "broken cached image must render .score-error");
+  assert.equal(findElement(errorTree, (node) => node.type === "img"), null, "broken <img> must not remain visible in DOM");
+  const retryBtn = findElement(errorBox, (node) => node.type === "button" && node.props.children === "重新載入樂譜");
+  assert.ok(retryBtn, "must render retry button");
+
+  // Click retry -> remounts <img> with incremented retry key and recovers on load.
+  retryBtn.props.onClick();
+  const retryingTree = rerender(props);
+  assert.ok(findElement(retryingTree, (node) => hasClass(node, "score-loading")), "retry enters loading state");
+  const retriedImg = findElement(retryingTree, (node) => node.type === "img");
+  assert.ok(retriedImg);
+  assert.notEqual(retriedImg.key, firstImgKey, "retry must bump <img> key to force reload");
+
+  retriedImg.props.onLoad();
+  const recoveredTree = rerender(props);
+  assert.equal(findElement(recoveredTree, (node) => hasClass(node, "score-error")), null);
+  assert.equal(findElement(recoveredTree, (node) => hasClass(node, "score-loading")), null);
+  assert.ok(findElement(recoveredTree, (node) => hasClass(node, "measure-hotspot")), "hotspots restore after retry");
+});
+
+test("3. page mode lazily mounts page 1 only, hides visited pages without unmounting, and preserves img key on return", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  // Initial mount: ONLY page 1 is mounted (pages 2 and 3 must not be pre-fetched).
+  const initialTree = rerender(props);
+  const initialImgs = findElements(initialTree, (node) => node.type === "img");
+  assert.equal(initialImgs.length, 1, "initial page mode must mount only page 1");
+  assert.equal(initialImgs[0].props.src, props.pageUrls[0]);
+  const page1Key = initialImgs[0].key;
+  const page1RefCb = initialImgs[0].props.ref;
+
+  initialImgs[0].props.onLoad();
+  const p1LoadedTree = rerender(props);
+  assert.equal(visiblePageSlots(p1LoadedTree).length, 1);
+  assert.equal(hiddenPageSlots(p1LoadedTree).length, 0);
+  assert.ok(findByText(p1LoadedTree, "第 1 / 3 頁"));
+
+  // Flip to page 2 -> page 1 stays mounted & hidden, page 2 mounts, page 3 still unmounted.
+  findElement(p1LoadedTree, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  const p2LoadingTree = rerender(props);
+  assert.ok(findByText(p2LoadingTree, "第 2 / 3 頁"));
+  assert.equal(pageSlots(p2LoadingTree).length, 2, "only visited pages 1 and 2 are mounted (not page 3)");
+  assert.equal(findElement(p2LoadingTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount before visited");
+  assert.equal(visiblePageSlots(p2LoadingTree).length, 1);
+  assert.equal(hiddenPageSlots(p2LoadingTree).length, 1);
+
+  const hiddenP1Slot = hiddenPageSlots(p2LoadingTree)[0];
+  assert.equal(hiddenP1Slot.props.hidden, true);
+  assert.equal(hiddenP1Slot.props["aria-hidden"], true);
+  assert.ok(hasClass(hiddenP1Slot, "is-hidden-page"));
+  assert.equal(findElement(hiddenP1Slot, (node) => hasClass(node, "image-score-page")).props["data-page"], 1);
+  assert.equal(findElement(hiddenP1Slot, (node) => node.type === "img").key, page1Key);
+
+  const visibleP2Slot = visiblePageSlots(p2LoadingTree)[0];
+  assert.equal(findElement(visibleP2Slot, (node) => hasClass(node, "image-score-page")).props["data-page"], 2);
+  assert.ok(findElement(visibleP2Slot, (node) => hasClass(node, "score-loading")), "unloaded page 2 shows loading indicator");
+  findElement(visibleP2Slot, (node) => node.type === "img").props.onLoad();
+  const p2LoadedTree = rerender(props);
+  assert.equal(findElement(p2LoadedTree, (node) => hasClass(node, "score-loading")), null);
+
+  // Flip back to page 1 -> zero loading state, exact same img key & stable ref callback.
+  findElement(p2LoadedTree, (node) => node.type === "button" && node.props.children === "上一頁").props.onClick();
+  const backToP1Tree = rerender(props);
+  assert.equal(findElement(backToP1Tree, (node) => hasClass(node, "score-loading")), null, "returning to visited page 1 must not re-enter loading");
+  const visibleBackP1 = visiblePageSlots(backToP1Tree);
+  assert.equal(visibleBackP1.length, 1);
+  const backP1Img = findElement(visibleBackP1[0], (node) => node.type === "img");
+  assert.equal(backP1Img.props.src, props.pageUrls[0]);
+  assert.equal(backP1Img.key, page1Key, "page 1 <img> key must remain unchanged on return");
+  assert.equal(backP1Img.props.ref, page1RefCb, "page 1 ref callback must stay referentially stable");
+  assert.equal(hiddenPageSlots(backToP1Tree).length, 1, "page 2 remains mounted in hidden slot");
+});
+
+test("4. page 2 load failure renders .score-error with retry and recovers without losing page 1", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  const p1Tree = rerender(props);
+  findElement(p1Tree, (node) => node.type === "img" && node.props.src === props.pageUrls[0]).props.onLoad();
+  const p1Loaded = rerender(props);
+
+  // Navigate to page 2 and fail its image load.
+  findElement(p1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  const p2Tree = rerender(props);
+  const p2Img = findElement(p2Tree, (node) => node.type === "img" && node.props.src === props.pageUrls[1]);
+  assert.ok(p2Img);
+  const p2FirstKey = p2Img.key;
+  p2Img.props.onError();
+
+  const p2ErrTree = rerender(props);
+  const visibleP2 = visiblePageSlots(p2ErrTree)[0];
+  const errBox = findElement(visibleP2, (node) => hasClass(node, "score-error"));
+  assert.ok(errBox, "page 2 failure must display .score-error instead of a blank page");
+  assert.equal(findElement(visibleP2, (node) => node.type === "img"), null, "page 2 error must not display a broken <img>");
+  const retryBtn = findElement(errBox, (node) => node.type === "button" && node.props.children === "重新載入樂譜");
+  assert.ok(retryBtn);
+  // Page 1 stays safely mounted & loaded in its hidden slot.
+  assert.equal(hiddenPageSlots(p2ErrTree).length, 1);
+  assert.ok(findElement(hiddenPageSlots(p2ErrTree)[0], (node) => node.type === "img" && node.props.src === props.pageUrls[0]));
+
+  // Retry page 2 and succeed.
+  retryBtn.props.onClick();
+  const p2Retrying = rerender(props);
+  const p2RetryImg = findElement(visiblePageSlots(p2Retrying)[0], (node) => node.type === "img");
+  assert.ok(p2RetryImg);
+  assert.notEqual(p2RetryImg.key, p2FirstKey, "page 2 retry increments key");
+  p2RetryImg.props.onLoad();
+
+  const p2Recovered = rerender(props);
+  assert.equal(findElement(p2Recovered, (node) => hasClass(node, "score-error")), null);
+  assert.equal(findElement(p2Recovered, (node) => hasClass(node, "score-loading")), null);
+  assert.ok(findElement(visiblePageSlots(p2Recovered)[0], (node) => hasClass(node, "measure-hotspot")));
+});
+
+test("5. auto scrollIntoView targets only the visible active page and never queries hidden pages", async () => {
+  const scrolledTargets = [];
+  const queriedSlots = [];
+  const { querySelectors, rerender } = await mountPdfScore({
+    querySelector: (selector) => ({
+      scrollIntoView: (opts) => scrolledTargets.push({ source: "document", selector, opts }),
+    }),
+  });
+  const props = threePageProps();
+
+  // Mount page 1 and bind fake slot DOM node.
+  const t0 = rerender(props);
+  const slot1Ref = visiblePageSlots(t0)[0].props.ref;
+  const fakeSlot1 = {
+    hidden: false,
+    querySelector: (selector) => {
+      queriedSlots.push({ page: 1, selector });
+      if (selector.includes("m1") || selector.includes("m2")) {
+        return { scrollIntoView: (opts) => scrolledTargets.push({ source: "slot-1", selector, opts }) };
+      }
+      return null;
+    },
+  };
+  slot1Ref(fakeSlot1);
+  findElement(t0, (node) => node.type === "img").props.onLoad();
+  const t1Loaded = rerender(props);
+  assert.equal(scrolledTargets.length, 1);
+  assert.equal(scrolledTargets[0].source, "slot-1");
+
+  // Flip manually to page 2 while currentMeasureId is still "m1" (which lives on hidden page 1).
+  findElement(t1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  const t2Loading = rerender(props);
+  fakeSlot1.hidden = true;
+  const slot2Ref = visiblePageSlots(t2Loading)[0].props.ref;
+  const fakeSlot2 = {
+    hidden: false,
+    querySelector: (selector) => {
+      queriedSlots.push({ page: 2, selector });
+      if (selector.includes("m3")) {
+        return { scrollIntoView: (opts) => scrolledTargets.push({ source: "slot-2", selector, opts }) };
+      }
+      return null;
+    },
+  };
+  slot2Ref(fakeSlot2);
+  findElement(visiblePageSlots(t2Loading)[0], (node) => node.type === "img").props.onLoad();
+  scrolledTargets.length = 0;
+  queriedSlots.length = 0;
+
+  rerender(props);
+  assert.deepEqual(
+    queriedSlots.map((entry) => entry.page),
+    [2],
+    "must query only visible page 2 slot and never hidden page 1 slot",
+  );
+  assert.equal(scrolledTargets.length, 0, "must not scroll hidden page 1 measure when viewing page 2");
+
+  // Advance playback to m3 (on page 2) -> scrolls inside visible page 2 slot.
+  rerender(threePageProps({ currentMeasureId: "m3" }));
+  assert.equal(scrolledTargets.length, 1);
+  assert.equal(scrolledTargets[0].source, "slot-2");
+
+  // Also verify document fallback selector explicitly excludes hidden & loading slots when no slot ref exists.
+  const fallback = await mountPdfScore({
+    querySelector: (selector) => ({
+      scrollIntoView: () => {},
+      selector,
+    }),
+  });
+  const fbInit = fallback.rerender(props);
+  findElement(fbInit, (node) => node.type === "img").props.onLoad();
+  fallback.rerender(props);
+  assert.equal(fallback.querySelectors.length, 1);
+  assert.match(fallback.querySelectors[0], /:not\(\.is-hidden-page\):not\(\[hidden\]\)/);
+  assert.match(fallback.querySelectors[0], /\.pdf-page:not\(\.is-loading\)/);
+  assert.equal(querySelectors.length, 0, "when slot refs are bound, document fallback must not run in page mode");
+});
+
+test("6. continuous mode displays all pages visible, resets pageOverride, and pageUrls change resets visitedPages", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  const p1Init = rerender(props);
+  findElement(p1Init, (node) => node.type === "img").props.onLoad();
+  const p1Loaded = rerender(props);
+  findElement(p1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  rerender(props);
+
+  // Switch to continuous mode: all 3 pages visible, none hidden, pageOverride cleared.
+  const contTree = rerender(threePageProps({ displayMode: "continuous" }));
+  assert.equal(visiblePageSlots(contTree).length, 3, "continuous mode shows all 3 pages");
+  assert.equal(hiddenPageSlots(contTree).length, 0, "continuous mode hides no pages");
+  assert.equal(findElement(contTree, (node) => hasClass(node, "page-turn-bar")), null);
+
+  // Switch back to page mode -> pageOverride was cleared, so active page is page 1 (measure m1).
+  const backPageTree = rerender(threePageProps({ displayMode: "page" }));
+  assert.equal(visiblePageSlots(backPageTree).length, 1);
+  assert.equal(
+    findElement(visiblePageSlots(backPageTree)[0], (node) => hasClass(node, "image-score-page")).props["data-page"],
+    1,
+  );
+
+  // Switching to a new song's pageUrls resets visitedPages back to 1 page and fresh loading state.
+  const songBTree = rerender(threePageProps({
+    pageUrls: ["/library/song-b/page-1.png", "/library/song-b/page-2.png"],
+    displayMode: "page",
+  }));
+  assert.equal(pageSlots(songBTree).length, 1, "new song resets visitedPages to only active page");
+  assert.ok(findElement(songBTree, (node) => hasClass(node, "score-loading")), "new song enters loading state");
+  assert.equal(findElement(songBTree, (node) => node.type === "img").props.src, "/library/song-b/page-1.png");
+});

@@ -1,9 +1,11 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- rasterized local scans are the intentional stable iPad path */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { MeasureRect } from "./testSong";
+
+type PageLoadStatus = "loading" | "loaded" | "error";
 
 type PdfScoreProps = {
   pdfUrl: string;
@@ -52,118 +54,242 @@ function PageTurnBar({
 }
 
 function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[] }) {
-  const [firstPageShown, setFirstPageShown] = useState(false);
-  const [loadError, setLoadError] = useState(false);
-  const [retryCount, setRetryCount] = useState(0);
+  const pagesKey = pageUrls.join("|");
+  const pageCount = pageUrls.length;
+  const activeMeasure = props.measures.find((measure) => isActiveMeasure(measure, props.currentMeasureId));
+  const measurePageIndex = activeMeasure
+    ? Math.max(0, Math.min(pageCount - 1, activeMeasure.pageIndex))
+    : 0;
+  const initialPageIndex = props.pageNumber !== undefined
+    ? Math.max(0, Math.min(pageCount - 1, props.pageNumber - 1))
+    : measurePageIndex;
+
+  const [prevPagesKey, setPrevPagesKey] = useState(pagesKey);
   const [prevDisplayMode, setPrevDisplayMode] = useState(props.displayMode);
   const [pageOverride, setPageOverride] = useState<{ forMeasurePage: number; page: number } | null>(null);
+  const [pageStatuses, setPageStatuses] = useState<Record<number, PageLoadStatus>>({});
+  const [retryCounts, setRetryCounts] = useState<Record<number, number>>({});
+  const [visitedPages, setVisitedPages] = useState<number[]>(() => (
+    props.displayMode === "continuous" && props.pageNumber === undefined
+      ? pageUrls.map((_, index) => index)
+      : [initialPageIndex]
+  ));
+
+  const documentRef = useRef<HTMLDivElement | null>(null);
+  const imgNodesRef = useRef<Record<string, HTMLImageElement | null>>({});
+  const slotNodesRef = useRef<Record<string, HTMLDivElement | null>>({});
+
+  if (prevPagesKey !== pagesKey) {
+    setPrevPagesKey(pagesKey);
+    setPageOverride(null);
+    setPageStatuses({});
+    setRetryCounts({});
+    setVisitedPages(
+      props.displayMode === "continuous" && props.pageNumber === undefined
+        ? pageUrls.map((_, index) => index)
+        : [initialPageIndex],
+    );
+  }
 
   if (prevDisplayMode !== props.displayMode) {
     setPrevDisplayMode(props.displayMode);
-    if (props.displayMode === "continuous") setPageOverride(null);
+    if (props.displayMode === "continuous") {
+      setPageOverride(null);
+      setVisitedPages(pageUrls.map((_, index) => index));
+    }
   }
+
+  const effectiveOverride = prevPagesKey === pagesKey && props.displayMode === "page" ? pageOverride : null;
+  const activePageIndex = effectiveOverride && effectiveOverride.forMeasurePage === measurePageIndex
+    ? Math.max(0, Math.min(pageCount - 1, effectiveOverride.page))
+    : measurePageIndex;
+  const currentPageIndex = props.pageNumber !== undefined
+    ? Math.max(0, Math.min(pageCount - 1, props.pageNumber - 1))
+    : activePageIndex;
+
+  const effectiveVisitedPages = prevPagesKey === pagesKey
+    ? (visitedPages.includes(currentPageIndex)
+      ? visitedPages
+      : [...visitedPages, currentPageIndex].sort((a, b) => a - b))
+    : [currentPageIndex];
+
+  if (prevPagesKey === pagesKey && effectiveVisitedPages !== visitedPages) {
+    setVisitedPages(effectiveVisitedPages);
+  }
+
+  const effectiveStatuses: Record<number, PageLoadStatus> = prevPagesKey === pagesKey ? pageStatuses : {};
+  const effectiveRetryCounts: Record<number, number> = prevPagesKey === pagesKey ? retryCounts : {};
+
+  const pages = props.pageNumber !== undefined
+    ? [currentPageIndex]
+    : props.displayMode === "page"
+      ? effectiveVisitedPages
+      : pageUrls.map((_, pageIndex) => pageIndex);
+  const mountedPagesKey = pages.join(",");
+  const currentPageStatus: PageLoadStatus = effectiveStatuses[currentPageIndex] ?? "loading";
+
+  const markPageStatus = useCallback((pageIndex: number, nextStatus: PageLoadStatus) => {
+    setPageStatuses((prev) => (prev[pageIndex] === nextStatus ? prev : { ...prev, [pageIndex]: nextStatus }));
+  }, []);
+
+  const syncImageState = useCallback((pageIndex: number, img: HTMLImageElement | null) => {
+    if (!img || !img.complete) return;
+    markPageStatus(pageIndex, img.naturalWidth > 0 ? "loaded" : "error");
+  }, [markPageStatus]);
+
+  const retryPage = useCallback((pageIndex: number) => {
+    delete imgNodesRef.current[`${pagesKey}:${pageIndex}`];
+    setPageStatuses((prev) => {
+      if (!(pageIndex in prev)) return prev;
+      const next = { ...prev };
+      delete next[pageIndex];
+      return next;
+    });
+    setRetryCounts((prev) => ({ ...prev, [pageIndex]: (prev[pageIndex] ?? 0) + 1 }));
+  }, [pagesKey]);
+
+  const imgRefCallbacks = useMemo(
+    () => Array.from({ length: pageCount }, (_, pageIndex) => (node: HTMLImageElement | null) => {
+      const nodeKey = `${pagesKey}:${pageIndex}`;
+      if (node) {
+        imgNodesRef.current[nodeKey] = node;
+        syncImageState(pageIndex, node);
+      } else {
+        delete imgNodesRef.current[nodeKey];
+      }
+    }),
+    [pageCount, pagesKey, syncImageState],
+  );
+
+  const slotRefCallbacks = useMemo(
+    () => Array.from({ length: pageCount }, (_, pageIndex) => (node: HTMLDivElement | null) => {
+      const nodeKey = `${pagesKey}:${pageIndex}`;
+      if (node) {
+        slotNodesRef.current[nodeKey] = node;
+      } else {
+        delete slotNodesRef.current[nodeKey];
+      }
+    }),
+    [pageCount, pagesKey],
+  );
+
+  // Safari/WebKit MemoryCache hits can resolve <img> synchronously without firing onLoad.
+  // imgRefCallbacks checks img.complete immediately on DOM commit; this microtask recheck
+  // catches any cached completion settled right after commit without synchronous effect setState.
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      for (const rawIndex of mountedPagesKey.split(",")) {
+        if (!rawIndex) continue;
+        const pageIndex = Number(rawIndex);
+        if (pageStatuses[pageIndex]) continue;
+        syncImageState(pageIndex, imgNodesRef.current[`${pagesKey}:${pageIndex}`] ?? null);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [mountedPagesKey, pageStatuses, pagesKey, syncImageState]);
 
   useEffect(() => {
-    if (!firstPageShown || loadError) return;
-    const hotspot = window.document?.querySelector?.(activeMeasureSelector(props.currentMeasureId));
+    if (currentPageStatus !== "loaded") return;
+    const selector = activeMeasureSelector(props.currentMeasureId);
+    const activeSlot = slotNodesRef.current[`${pagesKey}:${currentPageIndex}`];
+    let hotspot: Element | null | undefined;
+    if (activeSlot && !activeSlot.hidden && typeof activeSlot.querySelector === "function") {
+      hotspot = activeSlot.querySelector(selector);
+    }
+    if (!hotspot && (props.displayMode === "continuous" && props.pageNumber === undefined || !activeSlot)) {
+      const visibleSelector = `.pdf-page-slot:not(.is-hidden-page):not([hidden]) .pdf-page:not(.is-loading) ${selector}`;
+      hotspot = documentRef.current?.querySelector?.(visibleSelector)
+        ?? window.document?.querySelector?.(visibleSelector);
+    }
     hotspot?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [firstPageShown, loadError, props.currentMeasureId, props.displayMode]);
-
-  if (loadError) {
-    return (
-      <div className="score-error" role="alert">
-        <p>樂譜圖片載入失敗，請確認網路連線後重試。</p>
-        <button
-          type="button"
-          className="quiet-button"
-          onClick={() => {
-            setLoadError(false);
-            setFirstPageShown(false);
-            setRetryCount((count) => count + 1);
-          }}
-        >重新載入樂譜</button>
-      </div>
-    );
-  }
-
-  // A scanned page is a large image over the house Wi-Fi.  Say so instead of
-  // leaving a blank panel that invites another tap.
-  if (!firstPageShown) {
-    return (
-      <>
-        <div className="score-loading" role="status"><span />正在載入樂譜…</div>
-        <img
-          key={`${pageUrls[0]}-${retryCount}`}
-          className="score-preloader"
-          src={pageUrls[0]}
-          alt=""
-          aria-hidden="true"
-          onLoad={() => setFirstPageShown(true)}
-          onError={() => setLoadError(true)}
-        />
-      </>
-    );
-  }
-
-  const activeMeasure = props.measures.find((measure) => isActiveMeasure(measure, props.currentMeasureId));
-  const measurePageIndex = activeMeasure
-    ? Math.max(0, Math.min(pageUrls.length - 1, activeMeasure.pageIndex))
-    : 0;
-  const activePageIndex = pageOverride && pageOverride.forMeasurePage === measurePageIndex
-    ? Math.max(0, Math.min(pageUrls.length - 1, pageOverride.page))
-    : measurePageIndex;
-  const pages = props.pageNumber !== undefined
-    ? [Math.max(0, Math.min(pageUrls.length - 1, props.pageNumber - 1))]
-    : props.displayMode === "page"
-      ? [activePageIndex]
-      : pageUrls.map((_, pageIndex) => pageIndex);
+  }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber]);
 
   return (
-    <div className={`pdf-document mode-${props.displayMode}`}>
+    <div className={`pdf-document mode-${props.displayMode}`} ref={documentRef}>
       {props.pageNumber === undefined && props.displayMode === "page" && pageUrls.length > 1 && (
         <PageTurnBar
           activePageIndex={activePageIndex}
           totalPages={pageUrls.length}
-          onSelectPage={(nextPage) => setPageOverride({ forMeasurePage: measurePageIndex, page: nextPage })}
+          onSelectPage={(nextPage) => {
+            setPageOverride({ forMeasurePage: measurePageIndex, page: nextPage });
+            setVisitedPages((prev) => (prev.includes(nextPage) ? prev : [...prev, nextPage].sort((a, b) => a - b)));
+          }}
         />
       )}
       {pages.map((pageIndex) => {
         const pageUrl = pageUrls[pageIndex];
+        const status: PageLoadStatus = effectiveStatuses[pageIndex] ?? "loading";
+        const pageRetryCount = effectiveRetryCounts[pageIndex] ?? 0;
+        const isHidden = props.pageNumber === undefined && props.displayMode === "page" && pageIndex !== currentPageIndex;
+        const isLoading = status === "loading";
+        const isError = status === "error";
+
         return (
-          <div className="pdf-page-slot" key={pageUrl}>
-            <div className="pdf-page image-score-page" data-page={pageIndex + 1}>
-              <img
-                key={`${pageUrl}-${retryCount}`}
-                src={pageUrl}
-                alt={`樂譜第 ${pageIndex + 1} 頁`}
-                onError={() => setLoadError(true)}
-              />
-              <div className="measure-layer">
-                {props.measures.filter((measure) => measure.pageIndex === pageIndex).map((measure) => {
-                  const active = isActiveMeasure(measure, props.currentMeasureId);
-                  return (
-                    <button
-                      type="button"
-                      className={`measure-hotspot${active ? " is-current" : ""}`}
-                      data-measure-id={measure.printedMeasureId}
-                      data-measure-ids={measureIds(measure).join(" ")}
-                      key={measure.printedMeasureId}
-                      style={{
-                        left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
-                        width: `${measure.rect.width * 100}%`, height: `${measure.rect.height * 100}%`,
-                      }}
-                      onClick={(event) => {
-                        if (event?.detail > 0) event.currentTarget?.blur?.();
-                        props.onMeasureClick(measure.printedMeasureId);
-                      }}
-                      aria-label={`跳到第 ${measure.printedNumber} 小節`}
-                    >
-                      {active && <span className="playhead-line" style={{ left: `${Math.max(0, Math.min(1, props.progress)) * 100}%` }} />}
-                    </button>
-                  );
-                })}
+          <div
+            className={`pdf-page-slot${isHidden ? " is-hidden-page" : ""}`}
+            hidden={isHidden || undefined}
+            aria-hidden={isHidden || undefined}
+            ref={slotRefCallbacks[pageIndex]}
+            key={`${pageIndex}-${pageUrl}`}
+          >
+            {!isHidden && isError ? (
+              <div className="score-error" role="alert">
+                <p>樂譜圖片載入失敗，請確認網路連線後重試。</p>
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={() => retryPage(pageIndex)}
+                >重新載入樂譜</button>
               </div>
-            </div>
+            ) : null}
+            {!isHidden && isLoading ? (
+              <div className="score-loading" role="status"><span />正在載入樂譜…</div>
+            ) : null}
+            {!isError ? (
+              <div
+                className={`pdf-page image-score-page${isLoading ? " is-loading" : ""}`}
+                data-page={pageIndex + 1}
+                aria-hidden={isLoading || undefined}
+              >
+                <img
+                  key={`${pageUrl}-${pageRetryCount}`}
+                  ref={imgRefCallbacks[pageIndex]}
+                  src={pageUrl}
+                  alt={`樂譜第 ${pageIndex + 1} 頁`}
+                  onLoad={() => markPageStatus(pageIndex, "loaded")}
+                  onError={() => markPageStatus(pageIndex, "error")}
+                />
+                {!isLoading && (
+                  <div className="measure-layer">
+                    {props.measures.filter((measure) => measure.pageIndex === pageIndex).map((measure) => {
+                      const active = isActiveMeasure(measure, props.currentMeasureId);
+                      return (
+                        <button
+                          type="button"
+                          className={`measure-hotspot${active ? " is-current" : ""}`}
+                          data-measure-id={measure.printedMeasureId}
+                          data-measure-ids={measureIds(measure).join(" ")}
+                          key={measure.printedMeasureId}
+                          style={{
+                            left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
+                            width: `${measure.rect.width * 100}%`, height: `${measure.rect.height * 100}%`,
+                          }}
+                          onClick={(event) => {
+                            if (event?.detail > 0) event.currentTarget?.blur?.();
+                            props.onMeasureClick(measure.printedMeasureId);
+                          }}
+                          aria-label={`跳到第 ${measure.printedNumber} 小節`}
+                        >
+                          {active && <span className="playhead-line" style={{ left: `${Math.max(0, Math.min(1, props.progress)) * 100}%` }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
           </div>
         );
       })}

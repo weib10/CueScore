@@ -738,36 +738,59 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
     displayMode: "page",
     onMeasureClick: () => {},
   };
+  const visibleSlots = (tree) => findElements(tree, (node) => (
+    typeof node.props?.className === "string"
+    && node.props.className.split(" ").includes("pdf-page-slot")
+    && !node.props.hidden
+    && !node.props.className.split(" ").includes("is-hidden-page")
+  ));
+
   const loadingTree = rerender(props);
-  const preloader = findElement(loadingTree, (node) => node.type === "img" && node.props?.className === "score-preloader");
-  assert.ok(preloader);
+  assert.ok(findElement(loadingTree, (node) => node.props?.className === "score-loading"), "initial load must show .score-loading");
+  assert.equal(findElement(loadingTree, (node) => node.props?.className === "score-preloader"), null, "must not use hidden .score-preloader");
+  const initialImg = findElement(loadingTree, (node) => node.type === "img" && node.props?.src === "/p1.png");
+  assert.ok(initialImg, "initial render must mount the active page <img> directly");
 
   // Trigger image error -> must show .score-error with retry button instead of broken <img>
-  preloader.props.onError();
+  initialImg.props.onError();
   const errTree = rerender(props);
   const errBox = findElement(errTree, (node) => node.props?.className === "score-error");
   assert.ok(errBox, "image load failure must render .score-error");
+  assert.equal(findElement(errTree, (node) => node.type === "img"), null, "error state must not leave a broken <img>");
   const retryBtn = findElement(errBox, (node) => node.type === "button");
   assert.ok(retryBtn, "error state must include a retry button");
 
   // Retry and succeed
   retryBtn.props.onClick();
   const retryingTree = rerender(props);
-  findElement(retryingTree, (node) => node.type === "img" && node.props?.className === "score-preloader").props.onLoad();
+  assert.ok(findElement(retryingTree, (node) => node.props?.className === "score-loading"), "retry must show .score-loading");
+  findElement(retryingTree, (node) => node.type === "img" && node.props?.src === "/p1.png").props.onLoad();
   const pageTree = rerender(props);
-  const renderedPages = findElements(pageTree, (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page"));
-  assert.equal(renderedPages.length, 1, "mode-page should render only the active page");
-  assert.equal(renderedPages[0].props["data-page"], 1);
+  assert.equal(findElement(pageTree, (node) => node.props?.className === "score-loading"), null, "loaded page must clear .score-loading");
+  const visiblePage1Slots = visibleSlots(pageTree);
+  assert.equal(visiblePage1Slots.length, 1, "mode-page should show only the active page");
+  assert.equal(
+    findElement(visiblePage1Slots[0], (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page")).props["data-page"],
+    1,
+  );
   assert.ok(findByText(pageTree, "第 1 / 2 頁"));
 
   const nextPageBtn = findElement(pageTree, (node) => node.type === "button" && node.props.children === "下一頁");
   nextPageBtn.props.onClick();
   const page2Tree = rerender(props);
+  const visiblePage2Slots = visibleSlots(page2Tree);
+  assert.equal(visiblePage2Slots.length, 1, "mode-page should keep only 1 visible page after turning");
   assert.equal(
-    findElement(page2Tree, (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page")).props["data-page"],
+    findElement(visiblePage2Slots[0], (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page")).props["data-page"],
     2,
     "clicking 下一頁 overrides active page to page 2",
   );
+  const hiddenSlots = findElements(page2Tree, (node) => (
+    typeof node.props?.className === "string" && node.props.className.split(" ").includes("is-hidden-page")
+  ));
+  assert.equal(hiddenSlots.length, 1, "visited page 1 should stay mounted but hidden");
+  assert.equal(hiddenSlots[0].props.hidden, true);
+  assert.equal(hiddenSlots[0].props["aria-hidden"], true);
 });
 
 test("14. TotalScoreReview closes on backdrop click and turns pages with ArrowRight/ArrowLeft", async () => {
