@@ -669,6 +669,39 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         self.assertEqual(r_head_api.getheader("Cache-Control"), "no-store")
         self.assertEqual(r_head_api.getheader("Vary"), "Accept-Encoding")
 
+    def test_pdf_upload_does_not_allocate_the_upload_limit_for_a_small_file(self) -> None:
+        boundary = "synthetic-boundary"
+        body = (b'--synthetic-boundary\r\nContent-Disposition: form-data; name="part"; filename="synthetic.pdf"\r\nContent-Type: application/pdf\r\n\r\n' + b'%PDF-' + b'x' * 165000 + b'\r\n--synthetic-boundary--\r\n')
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            conn.request("POST", "/api/import", body, {"Content-Type": "multipart/form-data; boundary=" + boundary})
+            response = conn.getresponse()
+            response.read()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(response.status, 400)
+        self.assertLess(peak, 8 * 1024 * 1024, f"peak allocation: {peak}")
+
+    def test_background_upload_does_not_allocate_the_upload_limit_for_a_small_file(self) -> None:
+        body = (b'--synthetic-boundary\r\nContent-Disposition: form-data; name="background"; filename="synthetic.musicxml"\r\nContent-Type: application/xml\r\n\r\n' + b'x' * 165000 + b'\r\n--synthetic-boundary--\r\n')
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            conn.request("POST", "/api/songs/synth-song-01/import-background", body, {"Content-Type": "multipart/form-data; boundary=synthetic-boundary"})
+            response = conn.getresponse()
+            response.read()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(response.status, 400)
+        self.assertLess(peak, 8 * 1024 * 1024, f"peak allocation: {peak}")
+
     def test_path_traversal_and_early_post_rejection_enforce_security_boundaries(self) -> None:
         (self.fixture.root / "outside-secret.txt").write_bytes(b"outside")
         for traversal in (
