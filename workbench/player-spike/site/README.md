@@ -13,3 +13,11 @@ pnpm exec eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern
 ```
 
 測試只使用 `workbench/player-spike/fixtures/` 的人工 fixture，不得把真實樂譜放入 `public/`。
+
+## 瀏覽器 E2E（Playwright）
+
+- 跑法：在 repo 根目錄 `.\test-e2e.ps1 -Python <python.exe>`（只跑部分視窗加 `-Project 'chromium-desktop,webkit-phone'`）。它用 `build-windows.py` 建正式包到暫存目錄、產生假曲庫、在 127.0.0.1 起真的服務再跑測試，結束一定關服務、清暫存；不在 `test-windows.ps1` 裡。第一次要先 `pnpm exec playwright install --no-remove chromium webkit`。
+- 8 個 project 是 Chromium／WebKit × Desktop 1440×900、iPad 橫 1180×820、iPad 直 820×1180、Phone 390×844（`playwright.config.ts`）。
+- 加一條流程：在 `e2e/` 複製 `open-play-turn.spec.ts` 成新的 `*.spec.ts`，從 `./fixtures` 匯入 `test`、`expect` 和 `openSong` 等 helper。每個 test 自動擋掉 127.0.0.1 以外的請求。
+- 產品本身的問題先記在 `e2e/knownIssues.ts`（依 project 名稱），該 test 會變成預期失敗；修好後它會轉紅，再刪掉那一條。不要為了測試改產品程式。
+- 假曲庫加一首歌：在 `fixtures/make_e2e_library.py` 的 `SONGS` 加一個 `FixtureSong`。頁面圖、PDF、MusicXML、measure-map 都在執行時產生，不 commit 任何圖或譜。

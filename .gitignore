@@ -53,3 +53,7 @@ build/
 __pycache__/
 *.pyc
 *.tsbuildinfo
+
+# Playwright output from test-e2e.ps1 (screenshots and traces of synthetic songs only).
+test-results/
+playwright-report/

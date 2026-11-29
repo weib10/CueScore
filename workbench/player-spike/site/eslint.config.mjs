@@ -14,6 +14,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Playwright output from test-e2e.ps1; the e2e/ sources themselves are linted.
+    "test-results/**",
+    "playwright-report/**",
   ]),
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

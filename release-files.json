@@ -46,6 +46,7 @@
       "build-windows.py",
       "release-files.json",
       "test-windows.ps1",
+      "test-e2e.ps1",
       ".gitignore",
       "AGENTS.md",
       "CONTRIBUTING.md",
@@ -78,6 +79,7 @@
       "next-env.d.ts",
       "next.config.ts",
       "package.json",
+      "playwright.config.ts",
       "pnpm-lock.yaml",
       "postcss.config.mjs",
       "tsconfig.json",
@@ -85,6 +87,7 @@
     ],
     "siteDirectories": {
       "app": [".css", ".ts", ".tsx"],
+      "e2e": [".ts"],
       "tests": [".mjs"],
       "worker": [".ts"]
     },

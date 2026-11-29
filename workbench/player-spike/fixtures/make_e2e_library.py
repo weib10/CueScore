@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Write a synthetic song library for the browser end-to-end tests.
+
+Everything is generated at run time: page images are drawn with Pillow and the
+scores are a few bars of quarter notes, so no image or score file is ever
+committed. To add a song, append one FixtureSong to SONGS.
+
+The optional --summary file lists the songs (id, title, page count) for the
+Playwright tests; keep it outside the library so the server never serves it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+@dataclass(frozen=True)
+class FixtureSong:
+    # Song ids look like the server's own: 16 lowercase hexadecimal digits.
+    song_id: str
+    title: str
+    pages: int
+    bpm: int
+    created_at: str
+    systems_per_page: int = 2
+    measures_per_system: int = 4
+
+
+# A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
+# test that plays briefly and then turns the page always starts from page 1.
+SONGS = (
+    FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60,
+                created_at="2026-01-02T00:00:00+00:00"),
+    FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
+                created_at="2026-01-01T00:00:00+00:00"),
+)
+
+PAGE_WIDTH = 900
+PAGE_HEIGHT = 1273
+MARGIN_X = 70
+FIRST_STAFF_Y = 220
+SYSTEM_GAP = 360
+LINE_GAP = 14
+STEPS = ("C", "D", "E", "F", "G", "A", "B")
+
+
+def measure_rect(system: int, slot: int, song: FixtureSong) -> tuple[float, float, float, float]:
+    """Pixel box (left, top, width, height) of one bar on its page."""
+    width = (PAGE_WIDTH - 2 * MARGIN_X) / song.measures_per_system
+    top = FIRST_STAFF_Y + system * SYSTEM_GAP - 30
+    return MARGIN_X + slot * width, top, width, LINE_GAP * 4 + 60
+
+
+def draw_page(song: FixtureSong, page_index: int) -> Image.Image:
+    image = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+    draw.text((MARGIN_X, 70), f"{song.title} - synthetic test page", fill=(20, 40, 45), font=font)
+    draw.text((PAGE_WIDTH - MARGIN_X - 90, PAGE_HEIGHT - 70),
+              f"Page {page_index + 1} / {song.pages}", fill=(20, 40, 45), font=font)
+    per_page = song.systems_per_page * song.measures_per_system
+    for system in range(song.systems_per_page):
+        staff_top = FIRST_STAFF_Y + system * SYSTEM_GAP
+        for line in range(5):
+            y = staff_top + line * LINE_GAP
+            draw.line([(MARGIN_X, y), (PAGE_WIDTH - MARGIN_X, y)], fill=(30, 30, 30), width=2)
+        for slot in range(song.measures_per_system + 1):
+            x = MARGIN_X + slot * (PAGE_WIDTH - 2 * MARGIN_X) / song.measures_per_system
+            draw.line([(x, staff_top), (x, staff_top + LINE_GAP * 4)], fill=(20, 20, 20), width=2)
+        for slot in range(song.measures_per_system):
+            number = page_index * per_page + system * song.measures_per_system + slot + 1
+            left, _, width, _ = measure_rect(system, slot, song)
+            draw.text((left + 6, staff_top - 22), str(number), fill=(21, 127, 128), font=font)
+            for beat in range(4):
+                x = left + 25 + beat * (width - 40) / 4
+                y = staff_top + ((number + beat) % 5) * LINE_GAP
+                draw.ellipse([(x - 7, y - 5), (x + 7, y + 5)], fill=(20, 20, 20))
+                draw.line([(x + 6, y), (x + 6, y - 38)], fill=(20, 20, 20), width=2)
+    return image
+
+
+def music_xml(song: FixtureSong, measures: int) -> str:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<score-partwise version="3.1">',
+        '<part-list><score-part id="P1"><part-name>Clarinet 3</part-name>'
+        '<midi-instrument id="P1-I1"><midi-program>72</midi-program></midi-instrument>'
+        '</score-part></part-list>',
+        '<part id="P1">',
+    ]
+    for number in range(1, measures + 1):
+        lines.append(f'<measure number="{number}" width="200">')
+        if number == 1:
+            lines.append(
+                '<attributes><divisions>1</divisions><key><fifths>0</fifths></key>'
+                '<time><beats>4</beats><beat-type>4</beat-type></time>'
+                '<clef><sign>G</sign><line>2</line></clef>'
+                '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'
+                f'<direction><sound tempo="{song.bpm}"/></direction>'
+            )
+        for beat in range(4):
+            step = STEPS[(number + beat) % len(STEPS)]
+            lines.append(
+                f'<note><pitch><step>{step}</step><octave>4</octave></pitch>'
+                '<duration>1</duration><voice>1</voice><type>quarter</type></note>'
+            )
+        lines.append('</measure>')
+    lines.append('</part></score-partwise>')
+    return "\n".join(lines) + "\n"
+
+
+def measure_map(song: FixtureSong) -> dict:
+    measures = []
+    sequence = 0
+    for page_index in range(song.pages):
+        for system in range(song.systems_per_page):
+            for slot in range(song.measures_per_system):
+                left, top, width, height = measure_rect(system, slot, song)
+                measures.append({
+                    "pageIndex": page_index,
+                    "sequenceIndex": sequence,
+                    "rect": {
+                        "x": round(left / PAGE_WIDTH, 6),
+                        "y": round(top / PAGE_HEIGHT, 6),
+                        "width": round(width / PAGE_WIDTH, 6),
+                        "height": round(height / PAGE_HEIGHT, 6),
+                    },
+                })
+                sequence += 1
+    return {
+        "schemaVersion": 1,
+        "source": "synthetic-e2e",
+        "pages": [{"pageIndex": index, "width": PAGE_WIDTH, "height": PAGE_HEIGHT} for index in range(song.pages)],
+        "measures": measures,
+    }
+
+
+def write_song(library: Path, song: FixtureSong) -> None:
+    project = library / song.song_id
+    pages_dir = project / "pages"
+    pages_dir.mkdir(parents=True)
+    images = [draw_page(song, index) for index in range(song.pages)]
+    page_urls = []
+    for index, image in enumerate(images):
+        name = f"page-{index + 1}.png"
+        image.save(pages_dir / name, format="PNG")
+        page_urls.append(f"pages/{name}")
+    images[0].save(project / "clarinet3-original.pdf", format="PDF", save_all=True,
+                   append_images=images[1:], resolution=100.0)
+    measures = song.pages * song.systems_per_page * song.measures_per_system
+    (project / "clarinet3.musicxml").write_text(music_xml(song, measures), encoding="utf-8")
+    (project / "measure-map.json").write_text(json.dumps(measure_map(song), indent=2), encoding="utf-8")
+    manifest = {
+        "schemaVersion": 1,
+        "id": song.song_id,
+        "title": song.title,
+        "instrument": "B-flat Clarinet 3",
+        "createdAt": song.created_at,
+        "updatedAt": song.created_at,
+        "status": "confirmed",
+        "practiceStatus": "practicing",
+        "partPdf": "clarinet3-original.pdf",
+        "sourcePageStart": 1,
+        "sourcePageEnd": song.pages,
+        "sourcePageCount": song.pages,
+        "totalPdf": None,
+        "pageUrls": page_urls,
+        "musicXml": "clarinet3.musicxml",
+        "measureMap": "measure-map.json",
+        "hasBackgroundDraft": False,
+        "bpm": song.bpm,
+        "error": None,
+    }
+    (project / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("library", type=Path, help="library directory to create (must not exist yet)")
+    parser.add_argument("--summary", type=Path, help="write the song list as JSON here")
+    args = parser.parse_args()
+    library = args.library.resolve()
+    if library.exists():
+        parser.error(f"refusing to write into an existing directory: {library}")
+    library.mkdir(parents=True)
+    for song in SONGS:
+        write_song(library, song)
+    if args.summary:
+        summary = {"songs": [{"id": song.song_id, "title": song.title, "pages": song.pages} for song in SONGS]}
+        args.summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {len(SONGS)} synthetic songs to {library}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
