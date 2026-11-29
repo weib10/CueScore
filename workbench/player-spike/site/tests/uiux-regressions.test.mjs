@@ -12,6 +12,7 @@ const totalScoreSourceUrl = new URL("../app/TotalScoreReview.tsx", import.meta.u
 const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
 const globalsCssUrl = new URL("../app/globals.css", import.meta.url);
 const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
+const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
 const indexHtmlUrl = new URL("../../portable-src/index.html", import.meta.url);
 
 function syntheticModule(context, exports) {
@@ -487,6 +488,7 @@ test("9. import modal isolates errors inside modal and resets state on close", a
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: function FakePracticePlayer() {} })],
     ["../site/app/practiceStatus", practiceStatusModule],
+    ["../site/app/apiClient", await compileTsModule(apiClientSourceUrl, "apiClient.ts", context)],
     ["../site/app/TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],
     ["../site/app/youtubeTypes", syntheticModule(context, {
       emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
@@ -611,6 +613,7 @@ test("10. URL hash routing syncs open song, back navigation, and initial deep li
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: practicePlayerType })],
     ["../site/app/practiceStatus", practiceStatusModule],
+    ["../site/app/apiClient", await compileTsModule(apiClientSourceUrl, "apiClient.ts", context)],
     ["../site/app/TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],
     ["../site/app/youtubeTypes", syntheticModule(context, {
       emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),

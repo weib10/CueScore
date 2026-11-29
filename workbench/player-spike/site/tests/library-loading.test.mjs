@@ -11,6 +11,7 @@ import test, { after } from "node:test";
 import { createHookRuntime, findByText, findElement, jsxRuntime } from "./hookRuntime.mjs";
 
 const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
+const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
 const errorBoundarySourceUrl = new URL("../../portable-src/ErrorBoundary.tsx", import.meta.url);
 
 const buildDirectory = mkdtempSync(join(tmpdir(), "cuescore-data-boundary-"));
@@ -59,6 +60,26 @@ async function compilePracticeStatusModule(context) {
     identifier: practiceStatusSourceUrl.href,
   });
   await mod.link(() => { throw new Error("Unexpected import in practiceStatus.ts"); });
+  await mod.evaluate();
+  return mod;
+}
+
+// The real apiClient, loaded into the same vm context as LibraryApp so the
+// fake `fetch` in that context sees every request exactly as the browser would.
+async function compileApiClientModule(context) {
+  const source = await readFile(apiClientSourceUrl, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "apiClient.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, {
+    context,
+    identifier: apiClientSourceUrl.href,
+  });
+  await mod.link(() => { throw new Error("Unexpected import in apiClient.ts"); });
   await mod.evaluate();
   return mod;
 }
@@ -141,6 +162,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   const parsedCalls = [];
   const practicePlayerType = function FakePracticePlayer() {};
   const practiceStatusModule = await compilePracticeStatusModule(context);
+  const apiClientModule = await compileApiClientModule(context);
   const modules = new Map([
     ["react", syntheticModule(context, hooks)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
@@ -149,6 +171,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
       PracticePlayer: practicePlayerType,
     })],
     ["../site/app/practiceStatus", practiceStatusModule],
+    ["../site/app/apiClient", apiClientModule],
     ["../site/app/TotalScoreReview", syntheticModule(context, {
       TotalScoreReview: function FakeTotalScoreReview() {},
     })],

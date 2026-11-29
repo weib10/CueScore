@@ -1,5 +1,20 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
+import {
+  apiErrorMessage,
+  fetchSongAsset,
+  fetchSongs,
+  postImport,
+  postImportBackground,
+  postPair,
+  postPracticeStatus,
+  postRetrySong,
+  postSelectClarinet,
+  postShutdown,
+  postSongAction,
+  postYouTube,
+  type ApiResult,
+} from "../site/app/apiClient";
 import { ThemeSwitch } from "../site/app/ThemeSwitch";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import {
@@ -222,22 +237,6 @@ const readSongHash = (): string | null => (
   typeof window !== "undefined" ? parseSongHash(window.location?.hash) : null
 );
 
-async function readJsonSafe<T>(response: Response): Promise<T | null> {
-  try {
-    if (typeof response.text === "function") {
-      const text = await response.text();
-      if (!text.trim()) return null;
-      return JSON.parse(text) as T;
-    }
-    if (typeof response.json === "function") {
-      return await response.json() as T;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Parsing a full MusicXML score blocks the main thread for a moment.  Wait for
  * the browser to actually paint the busy overlay first, otherwise the screen
@@ -349,8 +348,8 @@ export function LibraryApp() {
 
   const refreshSongs = useCallback(async () => {
     try {
-      const response = await fetch("/api/songs", { cache: "no-store" });
-      const data = await readJsonSafe<Partial<ApiSongs> & ApiError>(response);
+      const response = await fetchSongs<Partial<ApiSongs> & ApiError>();
+      const data = response.data;
       if (response.status === 401 && data?.pairingRequired) {
         songCacheRef.current?.clear();
         setSongs([]);
@@ -398,13 +397,8 @@ export function LibraryApp() {
     if (pairing || pairingInput.length !== 6) return;
     setPairing(true); setError(""); setNotice("");
     try {
-      const response = await fetch("/api/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: pairingInput }),
-      });
-      const result = await readJsonSafe<ApiError>(response);
-      if (!response.ok) throw new Error(result?.error || "無法配對");
+      const response = await postPair<ApiError>(pairingInput);
+      if (!response.ok) throw new Error(apiErrorMessage(response, "無法配對"));
       setPairingInput("");
       setPairingRequired(false);
       await refreshSongs();
@@ -435,17 +429,14 @@ export function LibraryApp() {
     const musicXmlUrl = resolveSongAssetUrl(manifest.id, manifest.musicXml);
     const measureMapUrl = manifest.measureMap ? resolveSongAssetUrl(manifest.id, manifest.measureMap) : "";
     const totalMusicXmlUrl = manifest.totalMusicXml ? resolveSongAssetUrl(manifest.id, manifest.totalMusicXml) : "";
-    const fetchOptions: RequestInit = options?.signal
-      ? { cache: "no-cache", signal: options.signal }
-      : { cache: "no-cache" };
 
     const [xmlResponse, mapResponse, bgResponse] = await Promise.all([
-      fetch(musicXmlUrl, fetchOptions),
+      fetchSongAsset(musicXmlUrl, options?.signal),
       measureMapUrl
-        ? fetch(measureMapUrl, fetchOptions).catch(() => null)
+        ? fetchSongAsset(measureMapUrl, options?.signal).catch(() => null)
         : Promise.resolve(null),
       totalMusicXmlUrl
-        ? fetch(totalMusicXmlUrl, fetchOptions).catch(() => null)
+        ? fetchSongAsset(totalMusicXmlUrl, options?.signal).catch(() => null)
         : Promise.resolve(null),
     ]);
     if (!isCurrent()) {
@@ -643,9 +634,9 @@ export function LibraryApp() {
     event.preventDefault();
     setImporting(true); setImportError(""); setNotice("");
     try {
-      const response = await fetch("/api/import", { method: "POST", body: new FormData(event.currentTarget) });
-      const result = await readJsonSafe<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(response);
-      if (!response.ok) throw new Error(result?.error || "新增失敗");
+      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget));
+      const result = response.data;
+      if (!response.ok) throw new Error(apiErrorMessage(response, "新增失敗"));
       if (result?.youtubeLibrary) setYouTubeLibrary(normalizeYouTubeLibrary(result.youtubeLibrary));
       closeImportModal();
       setNotice(result?.existing ? "這份譜已經在曲庫裡" : "已加入曲庫，PC 正在辨識 Clarinet 3");
@@ -663,7 +654,7 @@ export function LibraryApp() {
   const runSongAction = useCallback(async (
     songId: string,
     label: string,
-    request: () => Promise<Response>,
+    request: () => Promise<ApiResult<{ error?: string }>>,
     onDone: (result: { error?: string }) => string,
     fallbackError: string,
   ) => {
@@ -673,7 +664,7 @@ export function LibraryApp() {
     setError(""); setNotice("");
     try {
       const response = await request();
-      const result = await readJsonSafe<{ error?: string }>(response);
+      const result = response.data;
       if (!response.ok) { setError(result?.error || fallbackError); return; }
       setNotice(onDone(result ?? {}));
       await refreshSongs();
@@ -688,11 +679,7 @@ export function LibraryApp() {
   const setPracticeStatus = (manifest: SongManifest, nextStatus: PracticeStatus) => runSongAction(
     manifest.id,
     `正在更新為「${practiceStatusLabel(nextStatus)}」…`,
-    () => fetch(`/api/songs/${manifest.id}/practice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ practiceStatus: nextStatus }),
-    }),
+    () => postPracticeStatus<{ error?: string }>(manifest.id, nextStatus),
     () => `已將「${manifest.title}」標記為「${practiceStatusLabel(nextStatus)}」`,
     "無法更新練習狀態",
   );
@@ -705,13 +692,9 @@ export function LibraryApp() {
     setSavingPracticeStatus(true);
     setPendingAction({ songId: manifest.id, label });
     try {
-      const response = await fetch(`/api/songs/${manifest.id}/practice`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ practiceStatus: nextStatus }),
-      });
-      const result = await readJsonSafe<Partial<SongManifest> & { error?: string }>(response);
-      if (!response.ok) throw new Error(result?.error || "無法更新練習狀態");
+      const response = await postPracticeStatus<Partial<SongManifest> & { error?: string }>(manifest.id, nextStatus);
+      const result = response.data;
+      if (!response.ok) throw new Error(apiErrorMessage(response, "無法更新練習狀態"));
       const savedStatus = normalizePracticeStatus(result?.practiceStatus ?? nextStatus);
       const cached = songCacheRef.current?.peek(manifest.id);
       if (cached) cached.data = syncPracticeStatus(cached.data, savedStatus);
@@ -742,7 +725,7 @@ export function LibraryApp() {
     "正在重新開始辨識…",
     () => {
       invalidateSongCache(manifest.id);
-      return fetch(`/api/songs/${manifest.id}/retry-song`, { method: "POST" });
+      return postRetrySong<{ error?: string }>(manifest.id);
     },
     () => {
       invalidateSongCache(manifest.id);
@@ -762,7 +745,7 @@ export function LibraryApp() {
       action === "cancel" ? "正在取消辨識，可能要等幾秒…" : "正在刪除曲目…",
       () => {
         if (action === "delete") invalidateSongCache(manifest.id);
-        return fetch(`/api/songs/${manifest.id}/${action}`, { method: "POST" });
+        return postSongAction<{ error?: string }>(manifest.id, action);
       },
       () => {
         if (action === "delete") invalidateSongCache(manifest.id);
@@ -801,9 +784,9 @@ export function LibraryApp() {
     try {
       const form = new FormData();
       form.append("background", file);
-      const response = await fetch(`/api/songs/${manifest.id}/import-background`, { method: "POST", body: form });
-      const result = await readJsonSafe<Partial<SongManifest> & { error?: string }>(response);
-      if (!response.ok) throw new Error(result?.error || "無法匯入總譜");
+      const response = await postImportBackground<Partial<SongManifest> & { error?: string }>(manifest.id, form);
+      const result = response.data;
+      if (!response.ok) throw new Error(apiErrorMessage(response, "無法匯入總譜"));
       invalidateSongCache(manifest.id);
       setNotice(result?.clarinetPartId
         ? `已為「${manifest.title}」加入總譜背景`
@@ -824,11 +807,7 @@ export function LibraryApp() {
       "正在設定 Clarinet 3 聲部…",
       () => {
         invalidateSongCache(manifest.id);
-        return fetch(`/api/songs/${manifest.id}/select-clarinet`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ partId }),
-        });
+        return postSelectClarinet<{ error?: string }>(manifest.id, partId);
       },
       () => {
         invalidateSongCache(manifest.id);
@@ -839,13 +818,9 @@ export function LibraryApp() {
   };
 
   const youtubeAction = useCallback(async (action: string, payload: Record<string, unknown>) => {
-    const response = await fetch(`/api/youtube/${action}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const result = await readJsonSafe<{ error?: string; youtubeLibrary?: unknown }>(response);
-    if (!response.ok || !result?.youtubeLibrary) throw new Error(result?.error || "無法儲存 YouTube 設定");
+    const response = await postYouTube<{ error?: string; youtubeLibrary?: unknown }>(action, payload);
+    const result = response.data;
+    if (!response.ok || !result?.youtubeLibrary) throw new Error(apiErrorMessage(response, "無法儲存 YouTube 設定"));
     const normalized = normalizeYouTubeLibrary(result.youtubeLibrary);
     setYouTubeLibrary(normalized);
     return normalized;
@@ -877,9 +852,9 @@ export function LibraryApp() {
     setShuttingDown(true);
     setError(""); setNotice("");
     try {
-      const response = await fetch("/api/shutdown", { method: "POST" });
-      const result = await readJsonSafe<ApiError & { ok?: boolean }>(response);
-      if (!response.ok || result?.ok !== true) throw new Error(result?.error || "未收到停止服務的確認");
+      const response = await postShutdown<ApiError & { ok?: boolean }>();
+      const result = response.data;
+      if (!response.ok || result?.ok !== true) throw new Error(apiErrorMessage(response, "未收到停止服務的確認"));
       setNotice("已送出停止服務要求；所有裝置將中斷連線。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。");
       setApiAvailable(false);
     } catch (reason) {

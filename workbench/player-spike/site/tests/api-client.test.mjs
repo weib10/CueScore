@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+
+const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
+
+// Load the real apiClient into a vm context whose `fetch` records each call and
+// answers with whatever the test queues.
+async function loadApiClient() {
+  const calls = [];
+  const replies = [];
+  const context = vm.createContext({
+    fetch: (url, init) => {
+      calls.push({ url, init });
+      const reply = replies.shift();
+      if (reply instanceof Error) return Promise.reject(reply);
+      return Promise.resolve(reply);
+    },
+  });
+  const source = await readFile(apiClientSourceUrl, "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "apiClient.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: apiClientSourceUrl.href });
+  await mod.link(() => { throw new Error("apiClient.ts must not import anything"); });
+  await mod.evaluate();
+  return { api: mod.namespace, calls, replies };
+}
+
+const jsonReply = (body, { ok = true, status = 200 } = {}) => ({
+  ok,
+  status,
+  text: async () => JSON.stringify(body),
+});
+
+// Compare through JSON so objects created inside the vm context match plain literals.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+test("exports one function per endpoint and nothing else", async () => {
+  const { api } = await loadApiClient();
+  assert.deepEqual(Object.keys(api).sort(), [
+    "apiErrorMessage",
+    "fetchSongAsset",
+    "fetchSongs",
+    "postImport",
+    "postImportBackground",
+    "postPair",
+    "postPracticeStatus",
+    "postRetrySong",
+    "postSelectClarinet",
+    "postShutdown",
+    "postSongAction",
+    "postYouTube",
+  ]);
+});
+
+test("fetchSongs: GET /api/songs with cache no-store", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ songs: [], canWrite: true }));
+  const result = await api.fetchSongs();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/songs");
+  assert.deepEqual(plain(calls[0].init), { cache: "no-store" });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 200);
+  assert.deepEqual(plain(result.data), { songs: [], canWrite: true });
+});
+
+test("postPair: POST /api/pair with a JSON code", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ ok: true }));
+  await api.postPair("123456");
+  assert.equal(calls[0].url, "/api/pair");
+  assert.deepEqual(plain(calls[0].init), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ code: "123456" }),
+  });
+});
+
+test("postImport: POST /api/import sends the FormData as-is, with no headers", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ existing: false }));
+  const form = { synthetic: "form-data" };
+  await api.postImport(form);
+  assert.equal(calls[0].url, "/api/import");
+  assert.deepEqual(Object.keys(calls[0].init).sort(), ["body", "method"]);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, form);
+});
+
+test("postPracticeStatus: POST /api/songs/<id>/practice with a JSON status", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({}));
+  await api.postPracticeStatus("song-1", "practicing");
+  assert.equal(calls[0].url, "/api/songs/song-1/practice");
+  assert.deepEqual(plain(calls[0].init), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ practiceStatus: "practicing" }),
+  });
+});
+
+test("postRetrySong: bare POST /api/songs/<id>/retry-song", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({}));
+  await api.postRetrySong("song-2");
+  assert.equal(calls[0].url, "/api/songs/song-2/retry-song");
+  assert.deepEqual(plain(calls[0].init), { method: "POST" });
+});
+
+test("postSongAction: bare POST for cancel and delete", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({}), jsonReply({}));
+  await api.postSongAction("song-3", "cancel");
+  await api.postSongAction("song-3", "delete");
+  assert.deepEqual(calls.map((call) => call.url), ["/api/songs/song-3/cancel", "/api/songs/song-3/delete"]);
+  for (const call of calls) assert.deepEqual(plain(call.init), { method: "POST" });
+});
+
+test("postImportBackground: POST /api/songs/<id>/import-background sends the FormData as-is", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({}));
+  const form = { synthetic: "background-form" };
+  await api.postImportBackground("song-4", form);
+  assert.equal(calls[0].url, "/api/songs/song-4/import-background");
+  assert.deepEqual(Object.keys(calls[0].init).sort(), ["body", "method"]);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, form);
+});
+
+test("postSelectClarinet: POST /api/songs/<id>/select-clarinet with a JSON partId", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({}));
+  await api.postSelectClarinet("song-5", "P3");
+  assert.equal(calls[0].url, "/api/songs/song-5/select-clarinet");
+  assert.deepEqual(plain(calls[0].init), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ partId: "P3" }),
+  });
+});
+
+test("postYouTube: POST /api/youtube/<action> sends the payload as JSON", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ youtubeLibrary: {} }));
+  await api.postYouTube("source", { url: "https://example.test/watch?v=abc" });
+  assert.equal(calls[0].url, "/api/youtube/source");
+  assert.deepEqual(plain(calls[0].init), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ url: "https://example.test/watch?v=abc" }),
+  });
+});
+
+test("postShutdown: bare POST /api/shutdown", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ ok: true }));
+  const result = await api.postShutdown();
+  assert.equal(calls[0].url, "/api/shutdown");
+  assert.deepEqual(plain(calls[0].init), { method: "POST" });
+  assert.equal(result.data.ok, true);
+});
+
+test("fetchSongAsset: GET with cache no-cache; signal only when given; returns the raw response", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  const first = jsonReply({});
+  const second = jsonReply({});
+  replies.push(first, second);
+  const signal = { aborted: false };
+
+  assert.equal(await api.fetchSongAsset("/library/song-1/clarinet3.musicxml"), first);
+  assert.equal(await api.fetchSongAsset("/library/song-1/measure-map.json", signal), second);
+
+  assert.equal(calls[0].url, "/library/song-1/clarinet3.musicxml");
+  assert.deepEqual(Object.keys(calls[0].init), ["cache"]);
+  assert.equal(calls[0].init.cache, "no-cache");
+  assert.equal(calls[1].url, "/library/song-1/measure-map.json");
+  assert.deepEqual(Object.keys(calls[1].init).sort(), ["cache", "signal"]);
+  assert.equal(calls[1].init.cache, "no-cache");
+  assert.equal(calls[1].init.signal, signal);
+});
+
+test("a network failure rejects instead of returning a result", async () => {
+  const { api, replies } = await loadApiClient();
+  replies.push(new Error("offline"));
+  await assert.rejects(api.fetchSongs(), /offline/);
+  replies.push(new Error("offline"));
+  await assert.rejects(api.postShutdown(), /offline/);
+});
+
+test("non-2xx: ok/status come from the response and the server's message wins over the fallback", async () => {
+  const { api, replies } = await loadApiClient();
+  replies.push(jsonReply({ error: "起始頁超過總頁數" }, { ok: false, status: 400 }));
+  const result = await api.postImport({});
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 400);
+  assert.equal(api.apiErrorMessage(result, "新增失敗"), "起始頁超過總頁數");
+});
+
+test("non-2xx without a usable body falls back to the caller's message", async () => {
+  const { api, replies } = await loadApiClient();
+  const cases = [
+    { ok: false, status: 502, text: async () => "" },
+    { ok: false, status: 502, text: async () => "   " },
+    { ok: false, status: 502, text: async () => "<html>Bad Gateway</html>" },
+    { ok: false, status: 500, text: async () => { throw new Error("stream broke"); } },
+    { ok: false, status: 500, json: async () => { throw new Error("no json"); } },
+    { ok: false, status: 500 },
+    jsonReply({}, { ok: false, status: 500 }),
+    jsonReply({ error: "" }, { ok: false, status: 500 }),
+  ];
+  for (const reply of cases) {
+    replies.push(reply);
+    const result = await api.postPair("000000");
+    assert.equal(result.ok, false);
+    assert.equal(api.apiErrorMessage(result, "無法配對"), "無法配對");
+  }
+});
+
+test("bodies are read with text() when available, otherwise json()", async () => {
+  const { api, replies } = await loadApiClient();
+  replies.push({ ok: true, status: 200, json: async () => ({ songs: [] }) });
+  assert.deepEqual(plain((await api.fetchSongs()).data), { songs: [] });
+  replies.push({ ok: true, status: 200, text: async () => "", json: async () => ({ unused: true }) });
+  assert.equal((await api.fetchSongs()).data, null);
+});
