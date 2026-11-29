@@ -1,14 +1,15 @@
 import {
-  expect, expectKnownIssue, expectPageImageLoaded, fixtureSongs, horizontalScrollers,
-  openLibrary, openSong, songCard, songWithPages, test,
+  expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers,
+  openLibrary, openSong, readOnlySongs, songCard, songWithPages, test,
 } from "./fixtures";
 
 // Library -> open the three-page song -> play / pause -> next page -> no sideways scrolling.
 // Each step is its own test so an expected failure in one project cannot hide another step.
 
-test("library lists every synthetic song", async ({ page }) => {
+// Only the read-only songs: the scratch songs of the writing flows may already be deleted by another project.
+test("library lists every read-only synthetic song", async ({ page }) => {
   await openLibrary(page);
-  for (const song of fixtureSongs()) {
+  for (const song of readOnlySongs()) {
     await expect(songCard(page, song), song.title).toBeVisible();
   }
 });

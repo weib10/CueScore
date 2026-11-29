@@ -8,6 +8,17 @@ export type KnownIssueCheck =
   | "library-no-horizontal-overflow"
   | "player-no-horizontal-overflow"
   | "play-pause"
-  | "page-turn";
+  | "page-turn"
+  | "card-practice-status"
+  | "player-practice-status"
+  | "delete-song"
+  | "switch-songs"
+  | "import-dialog";
 
-export const knownIssues: Record<string, Partial<Record<KnownIssueCheck, string>>> = {};
+const phoneHidesPlayerPracticeStatus =
+  "phone width (<=700px): globals.css sets display:none on .topbar-practice-switch, so the player has no practice-status buttons at all";
+
+export const knownIssues: Record<string, Partial<Record<KnownIssueCheck, string>>> = {
+  "chromium-phone": { "player-practice-status": phoneHidesPlayerPracticeStatus },
+  "webkit-phone": { "player-practice-status": phoneHidesPlayerPracticeStatus },
+};

@@ -4,18 +4,38 @@ import { knownIssues, type KnownIssueCheck } from "./knownIssues";
 
 export { expect };
 
-export type FixtureSong = { id: string; title: string; pages: number };
+/** `flow` and `project` are set only on scratch songs (see scratchSong). */
+export type FixtureSong = { id: string; title: string; pages: number; flow?: string; project?: string };
 
-/** The songs fixtures/make_e2e_library.py wrote for this run. */
+/** Every song fixtures/make_e2e_library.py wrote for this run, scratch songs included. */
 export function fixtureSongs(): FixtureSong[] {
   const path = process.env.CUESCORE_E2E_SONGS;
   if (!path) throw new Error("CUESCORE_E2E_SONGS is not set: run the browser tests through test-e2e.ps1.");
   return (JSON.parse(readFileSync(path, "utf-8")) as { songs: FixtureSong[] }).songs;
 }
 
+/** The songs no test writes to: they stay in the library for the whole run. */
+export function readOnlySongs(): FixtureSong[] {
+  return fixtureSongs().filter((song) => !song.flow);
+}
+
 export function songWithPages(pages: number): FixtureSong {
-  const song = fixtureSongs().find((candidate) => candidate.pages === pages);
-  if (!song) throw new Error(`The synthetic library has no ${pages}-page song.`);
+  const song = readOnlySongs().find((candidate) => candidate.pages === pages);
+  if (!song) throw new Error(`The synthetic library has no read-only ${pages}-page song.`);
+  return song;
+}
+
+/**
+ * The song a test that changes or deletes data may use: one per writing flow
+ * and per Playwright project, so projects running in parallel against the same
+ * server never touch each other's song. Add a flow to SCRATCH_FLOWS in
+ * fixtures/make_e2e_library.py before using a new name here.
+ */
+export function scratchSong(testInfo: TestInfo, flow: string): FixtureSong {
+  const song = fixtureSongs().find((candidate) => candidate.flow === flow && candidate.project === testInfo.project.name);
+  if (!song) {
+    throw new Error(`No scratch song for flow "${flow}" in project "${testInfo.project.name}": check SCRATCH_FLOWS and SCRATCH_PROJECTS in make_e2e_library.py.`);
+  }
   return song;
 }
 
@@ -23,7 +43,7 @@ export function songWithPages(pages: number): FixtureSong {
  * Every test gets a guard that aborts any request leaving 127.0.0.1 and fails
  * the test if one was attempted, so "no network" is checked, not assumed.
  */
-export const test = base.extend<{ offlineGuard: string[] }>({
+export const test = base.extend<{ offlineGuard: string[]; pageErrorGuard: string[] }>({
   offlineGuard: [async ({ context }, provide) => {
     const blocked: string[] = [];
     await context.route("**/*", (route) => {
@@ -34,6 +54,20 @@ export const test = base.extend<{ offlineGuard: string[] }>({
     });
     await provide(blocked);
     expect(blocked, "requests to hosts other than 127.0.0.1").toEqual([]);
+  }, { auto: true }],
+
+  // An uncaught JavaScript error in the page fails the test, even if every assertion passed.
+  pageErrorGuard: [async ({ page, browserName }, provide) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => {
+      // The one known exception: Playwright's WebKit build for Windows has no Web Audio, so the
+      // player's audio start-up (on opening a song, not only on play) rejects with a ReferenceError
+      // naming AudioContext. Real iPad Safari has it.
+      if (browserName === "webkit" && /Can't find variable: AudioContext/.test(error.message)) return;
+      errors.push(`${error.name}: ${error.message}`);
+    });
+    await provide(errors);
+    expect(errors, "uncaught JavaScript errors on the page").toEqual([]);
   }, { auto: true }],
 });
 
@@ -56,9 +90,28 @@ export function songCard(page: Page, song: FixtureSong) {
 /** From the library, open a song and wait until its first page image has really loaded. */
 export async function openSong(page: Page, song: FixtureSong): Promise<void> {
   await openLibrary(page);
+  await openSongFromLibrary(page, song);
+}
+
+/** Like openSong, for a page that already shows the library (no reload). */
+export async function openSongFromLibrary(page: Page, song: FixtureSong): Promise<void> {
   await songCard(page, song).getByRole("button", { name: "開啟練習" }).click();
   await expect(page.getByRole("heading", { level: 1, name: song.title, exact: true })).toBeVisible();
   await expectPageImageLoaded(page, 1);
+}
+
+/** From the player, go back to the library. */
+export async function backToLibrary(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "返回曲庫" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "我的曲庫" })).toBeVisible();
+}
+
+/** What the server itself says about one song, read straight from /api/songs; undefined when it is not listed. */
+export async function serverSong(page: Page, song: FixtureSong): Promise<{ id: string; practiceStatus?: string } | undefined> {
+  const response = await page.request.get("/api/songs");
+  expect(response.ok(), "GET /api/songs").toBe(true);
+  const body = await response.json() as { songs: Array<{ id: string; practiceStatus?: string }> };
+  return body.songs.find((candidate) => candidate.id === song.id);
 }
 
 export async function expectPageImageLoaded(page: Page, pageNumber: number): Promise<void> {

@@ -3,7 +3,8 @@
 
 Everything is generated at run time: page images are drawn with Pillow and the
 scores are a few bars of quarter notes, so no image or score file is ever
-committed. To add a song, append one FixtureSong to SONGS.
+committed. To add a read-only song, append one FixtureSong to READ_ONLY_SONGS;
+to add a flow that writes, append its name to SCRATCH_FLOWS.
 
 The optional --summary file lists the songs (id, title, page count) for the
 Playwright tests; keep it outside the library so the server never serves it.
@@ -29,16 +30,49 @@ class FixtureSong:
     created_at: str
     systems_per_page: int = 2
     measures_per_system: int = 4
+    # Set only on scratch songs: which writing flow owns it and for which
+    # Playwright project (see SCRATCH_FLOWS).
+    flow: str | None = None
+    project: str | None = None
 
 
 # A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
 # test that plays briefly and then turns the page always starts from page 1.
-SONGS = (
+READ_ONLY_SONGS = (
     FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60,
                 created_at="2026-01-02T00:00:00+00:00"),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
                 created_at="2026-01-01T00:00:00+00:00"),
 )
+
+# The two songs above are never written to by a test.  A test that changes or
+# deletes a song uses a scratch song of its own: one per (flow, project), so the
+# Playwright projects can run in parallel against the same server and library.
+# SCRATCH_PROJECTS must list every project name in playwright.config.ts
+# ("<browser>-<viewport>"); a missing one makes scratchSong() in e2e/fixtures.ts throw.
+SCRATCH_PROJECTS = tuple(
+    f"{browser}-{viewport}"
+    for browser in ("chromium", "webkit")
+    for viewport in ("desktop", "ipad-landscape", "ipad-portrait", "phone")
+)
+SCRATCH_FLOWS = ("status-card", "status-player", "delete", "delete-cancel")
+
+
+def scratch_songs() -> tuple[FixtureSong, ...]:
+    songs = []
+    for flow_number, flow in enumerate(SCRATCH_FLOWS):
+        for project_number, project in enumerate(SCRATCH_PROJECTS):
+            # Ids stay 16 lowercase hex digits: e2e1 + flow + project + zeros.
+            songs.append(FixtureSong(
+                f"e2e1{flow_number:02x}{project_number:02x}00000000",
+                f"Synthetic Scratch Song - {flow} - {project}",
+                pages=1, bpm=90, created_at="2026-01-03T00:00:00+00:00",
+                flow=flow, project=project,
+            ))
+    return tuple(songs)
+
+
+SONGS = READ_ONLY_SONGS + scratch_songs()
 
 PAGE_WIDTH = 900
 PAGE_HEIGHT = 1273
@@ -191,7 +225,11 @@ def main() -> int:
     for song in SONGS:
         write_song(library, song)
     if args.summary:
-        summary = {"songs": [{"id": song.song_id, "title": song.title, "pages": song.pages} for song in SONGS]}
+        summary = {"songs": [
+            {"id": song.song_id, "title": song.title, "pages": song.pages,
+             **({"flow": song.flow, "project": song.project} if song.flow else {})}
+            for song in SONGS
+        ]}
         args.summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {len(SONGS)} synthetic songs to {library}")
     return 0
