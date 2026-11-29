@@ -1,32 +1,56 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { build } from "esbuild";
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Server-side render of the practice player.  The player and react-dom/server
+ * go into one bundle (a second copy of React would break the hooks).  The
+ * bundle is CommonJS because react-dom/server needs Node's built-in modules.
+ */
 async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-  return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
-    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
-    { waitUntil() {}, passThroughOnException() {} },
-  );
+  const output = join(tmpdir(), `practice-player-ssr-${process.pid}-${Date.now()}.cjs`);
+  try {
+    await build({
+      stdin: {
+        contents: [
+          'import { createElement } from "react";',
+          'import { renderToString } from "react-dom/server";',
+          'import { PracticePlayer } from "./app/PracticePlayer";',
+          "export const render = () => renderToString(createElement(PracticePlayer));",
+        ].join("\n"),
+        resolveDir: fileURLToPath(new URL("..", import.meta.url)),
+        sourcefile: "practice-player-ssr-entry.tsx",
+        loader: "tsx",
+      },
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      jsx: "automatic",
+      loader: { ".musicxml": "text" },
+      // pdfjs-dist is only imported while a PDF page loads, never during the server render.
+      external: ["pdfjs-dist"],
+      outfile: output,
+      logLevel: "error",
+    });
+    const { render: renderPlayer } = await import(pathToFileURL(output).href);
+    return renderPlayer();
+  } finally {
+    await rm(output, { force: true });
+  }
 }
 
 test("server-renders the Clarinet 3 practice player", async () => {
-  const response = await render();
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
-  const html = await response.text();
-  assert.match(html, /<html lang="zh-Hant">/);
-  assert.match(html, /<title>單簧管練習室<\/title>/);
+  const html = await render();
+  // The render finished and produced the player markup (the old check was the worker's HTTP 200).
+  assert.match(html, /^<main class="practice-app"/);
   assert.match(html, /播放核心測試曲/);
   assert.match(html, /Clarinet 3/);
   assert.match(html, /A–B 循環/);
@@ -35,6 +59,12 @@ test("server-renders the Clarinet 3 practice player", async () => {
   assert.match(html, /YouTube/);
   assert.doesNotMatch(html, /設定練習片段|配對這份樂譜/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
+
+  // The page shell that users actually get is portable-src/index.html, not the component output.
+  const shell = await readFile(new URL("../../portable-src/index.html", import.meta.url), "utf8");
+  assert.match(shell, /<html lang="zh-Hant">/);
+  assert.match(shell, /<title>單簧管練習室<\/title>/);
+  assert.doesNotMatch(shell, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
 });
 
 test("ships the local score, PDF worker, and timeline implementation", async () => {

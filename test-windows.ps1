@@ -16,10 +16,8 @@ try {
     Invoke-Checked $Python @('-B','windows/test_windows_native.py')
     Push-Location 'workbench/player-spike/site'
     try {
-        $env:WRANGLER_LOG_PATH = '.wrangler/wrangler.log'
-        Invoke-Checked '.\node_modules\.bin\vinext.cmd' @('build')
         Invoke-Checked 'node' @('--experimental-vm-modules','--test','tests/*.test.mjs')
         Invoke-Checked '.\node_modules\.bin\tsc.cmd' @('--noEmit')
-        Invoke-Checked '.\node_modules\.bin\eslint.cmd' @('.','--ignore-pattern','dist','--ignore-pattern','.next','--ignore-pattern','public')
+        Invoke-Checked '.\node_modules\.bin\eslint.cmd' @('.','--ignore-pattern','dist','--ignore-pattern','public')
     } finally { Pop-Location }
 } finally { Pop-Location }

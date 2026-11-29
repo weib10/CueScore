@@ -76,20 +76,15 @@
       ".gitignore",
       "README.md",
       "eslint.config.mjs",
-      "next-env.d.ts",
-      "next.config.ts",
       "package.json",
       "playwright.config.ts",
       "pnpm-lock.yaml",
-      "postcss.config.mjs",
-      "tsconfig.json",
-      "vite.config.ts"
+      "tsconfig.json"
     ],
     "siteDirectories": {
       "app": [".css", ".ts", ".tsx"],
       "e2e": [".ts"],
-      "tests": [".mjs"],
-      "worker": [".ts"]
+      "tests": [".mjs"]
     },
     "requiredFiles": [
       ".github/workflows/ci.yml",

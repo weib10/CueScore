@@ -1,5 +1,5 @@
 "use client";
-/* eslint-disable @next/next/no-img-element -- rasterized local scans are the intentional stable iPad path */
+/* Rasterized local scans are the intentional stable iPad path, so this renders plain <img> elements. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";

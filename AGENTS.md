@@ -26,6 +26,6 @@ The Git repository is the authoritative source. Since 2026-11-23, development, t
 
 Use Python 3.12, Node 22.13+ and pnpm 10.17.1 with locked dependencies.
 Browser end-to-end tests run only through test-e2e.ps1, never from test-windows.ps1 or CI. Install their browsers with `pnpm exec playwright install --no-remove chromium webkit`: unlike the official default, --no-remove keeps the installer from garbage-collecting browser versions that other projects on the development machine share. Playwright's Windows WebKit has no Web Audio and is not iPad Safari, so playback, touch and Safari-only behavior still need a real device.
-Follow README.md and build-windows.py. Frontend changes require a build before rendered-html tests, all frontend tests, TypeScript and ESLint. Backend tests use temporary synthetic installations, never the live library.
+Follow README.md and build-windows.py. Frontend changes require all frontend tests, TypeScript and ESLint. Backend tests use temporary synthetic installations, never the live library.
 
 Build into a new empty output directory using explicit asset allowlists. The release and public-source file lists are hand-written once in release-files.json; never derive them from directory contents. Verify source consistency and isolated HTTP behavior. DEPLOYMENT.json records exact runtime and asset hashes. Deploy only application files; preserve private data, back up application files, defer during recognition, verify health and roll back failed startup.
