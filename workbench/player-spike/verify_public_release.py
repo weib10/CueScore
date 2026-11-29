@@ -26,7 +26,7 @@ ROOT_FILES = (
     | frozenset(_RELEASE["rootFiles"])
     | {"DEPLOYMENT.json", ".release-output"}
 )
-TEXT_SUFFIXES = {".command", ".css", ".html", ".js", ".json", ".md", ".py", ".txt"}
+TEXT_SUFFIXES = {".cmd", ".command", ".css", ".html", ".js", ".json", ".md", ".ps1", ".py", ".txt"}
 PERSONAL_HOME_PATH = re.compile(
     r"/Users/(?!Shared(?:/|\b))[A-Za-z0-9._-]+/"
 )

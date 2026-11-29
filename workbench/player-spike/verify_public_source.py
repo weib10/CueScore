@@ -26,6 +26,7 @@ REQUIRED_FILES = frozenset(_SOURCE["requiredFiles"])
 TEXT_SUFFIXES = {
     "",
     ".applescript",
+    ".cmd",
     ".command",
     ".css",
     ".html",
@@ -34,6 +35,7 @@ TEXT_SUFFIXES = {
     ".md",
     ".mjs",
     ".musicxml",
+    ".ps1",
     ".py",
     ".swift",
     ".ts",

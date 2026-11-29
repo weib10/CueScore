@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +121,37 @@ class PublicSourceTests(unittest.TestCase):
             self.assertTrue(any("personal home path" in item for item in violations))
             self.assertTrue(any(".local hostname" in item for item in violations))
             self.assertTrue(any("Git history" in item for item in violations))
+
+    def test_powershell_and_batch_files_are_scanned(self) -> None:
+        for relative in ("test-windows.ps1", "windows/start-windows.cmd"):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory(prefix="clarinet-source-") as directory:
+                root = Path(directory)
+                write_minimum_source(root)
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("Set-Location /" + "Users/private-account/project", encoding="utf-8")
+
+                violations = source_audit.source_violations(root)
+
+                self.assertIn(f"personal home path in {relative}", violations)
+
+    def test_every_tracked_file_is_allowlisted(self) -> None:
+        # Export skips files outside the allowlist without an error, so a new
+        # tracked file that nobody listed would silently vanish from the archive.
+        repository = Path(__file__).resolve().parents[3]
+        if not (repository / ".git").exists():
+            self.skipTest("not a Git checkout")
+        git = shutil.which("git")
+        if not git:
+            self.skipTest("git is not installed")
+        listed = subprocess.run(
+            [git, "ls-files", "-z"], cwd=repository, capture_output=True, check=True,
+        ).stdout.decode("utf-8")
+        tracked = [name for name in listed.split("\0") if name]
+
+        self.assertTrue(tracked)
+        unlisted = [name for name in tracked if not source_audit.allowed_source_path(Path(name))]
+        self.assertEqual(unlisted, [])
 
 
 if __name__ == "__main__":

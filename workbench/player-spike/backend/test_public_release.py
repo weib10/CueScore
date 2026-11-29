@@ -113,6 +113,19 @@ class PublicReleaseTests(unittest.TestCase):
 
             self.assertEqual(release_audit.release_violations(root), [])
 
+    def test_powershell_and_batch_runtime_files_are_scanned(self) -> None:
+        for name in ("tray-windows.ps1", "start-windows.cmd"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="clarinet-release-") as directory:
+                root = Path(directory)
+                write_minimum_release(root)
+                (root / name).write_text(
+                    "Set-Location /" + "Users/private-account/runtime", encoding="utf-8"
+                )
+
+                violations = release_audit.release_violations(root)
+
+                self.assertIn(f"private marker '/Users/<personal>/' in {name}", violations)
+
 
 if __name__ == "__main__":
     unittest.main()
