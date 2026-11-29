@@ -1,0 +1,109 @@
+{
+  "_comment": [
+    "Hand-written allowlist: the only place that names the files of a Windows release and of the public source snapshot.",
+    "Never generate this from what a directory happens to contain; the verifiers compare real trees against it.",
+    "Readers: build-windows.py, workbench/player-spike/verify_public_release.py, workbench/player-spike/verify_public_source.py.",
+    "windows/test_source_archive.py runs without this tree and reads the runtime list from DEPLOYMENT.json instead.",
+    "Structural rules (homr-runtime, chunks, audio, fixtures, private-data patterns) stay in the verifiers."
+  ],
+  "release": {
+    "_comment": "runtimeFiles are copied from windows/<name> to the release root and hashed into DEPLOYMENT.json runtimeFiles, in this order. rootFiles and siteFiles map a release name to its source path. All of these plus generatedSiteFiles are required in a release.",
+    "runtimeFiles": [
+      "server.py",
+      "run-windows.py",
+      "start-windows.cmd",
+      "build-info.json",
+      "tray-windows.ps1",
+      "install-tray.ps1",
+      "test_windows_adapter.py",
+      "test_source_archive.py",
+      "test_review_regressions.py",
+      "test_windows_native.py",
+      "test_tray.ps1"
+    ],
+    "rootFiles": {
+      "LICENSE": "LICENSE",
+      "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt"
+    },
+    "siteFiles": {
+      "app.css": "workbench/player-spike/site/app/globals.css",
+      "index.html": "workbench/player-spike/portable-src/index.html",
+      "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt",
+      "LICENSE.txt": "LICENSE",
+      "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "pdf.worker.min.mjs": "workbench/player-spike/site/node_modules/pdfjs-dist/build/pdf.worker.min.mjs"
+    },
+    "generatedSiteFiles": [
+      "app.js",
+      "cuescore-source.tar.gz"
+    ]
+  },
+  "source": {
+    "_comment": "Public source snapshot. windows/ allows every release runtimeFiles entry plus windowsSourceOnly. siteDirectories maps a workbench/player-spike/site subdirectory to the suffixes allowed anywhere below it.",
+    "rootFiles": [
+      "DEPLOYMENT.json",
+      "build-windows.py",
+      "release-files.json",
+      "test-windows.ps1",
+      ".gitignore",
+      "AGENTS.md",
+      "CONTRIBUTING.md",
+      "LICENSE",
+      "README.md",
+      "SECURITY.md",
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "windowsSourceOnly": [
+      "homr-requirements.lock",
+      "README.md"
+    ],
+    "playerRootFiles": [
+      "README.md",
+      "build-portable.command",
+      "bundle-homr-runtime.command",
+      "deploy-portable.command",
+      "export-public-source.py",
+      "homr-requirements.lock",
+      "link-portable-dependencies.mjs",
+      "prepare-build-environment.command",
+      "start-player.command",
+      "verify_public_release.py",
+      "verify_public_source.py"
+    ],
+    "siteRootFiles": [
+      ".gitignore",
+      "README.md",
+      "eslint.config.mjs",
+      "next-env.d.ts",
+      "next.config.ts",
+      "package.json",
+      "pnpm-lock.yaml",
+      "postcss.config.mjs",
+      "tsconfig.json",
+      "vite.config.ts"
+    ],
+    "siteDirectories": {
+      "app": [".css", ".ts", ".tsx"],
+      "tests": [".mjs"],
+      "worker": [".ts"]
+    },
+    "requiredFiles": [
+      ".github/workflows/ci.yml",
+      ".gitignore",
+      "CONTRIBUTING.md",
+      "LICENSE",
+      "README.md",
+      "SECURITY.md",
+      "THIRD_PARTY_NOTICES.md",
+      "release-files.json",
+      "workbench/player-spike/backend/server.py",
+      "workbench/player-spike/homr-requirements.lock",
+      "workbench/player-spike/link-portable-dependencies.mjs",
+      "workbench/player-spike/portable-src/LibraryApp.tsx",
+      "workbench/player-spike/site/app/globals.css",
+      "workbench/player-spike/site/package.json",
+      "workbench/player-spike/site/pnpm-lock.yaml"
+    ]
+  }
+}

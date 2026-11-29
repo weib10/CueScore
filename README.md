@@ -57,6 +57,7 @@ python -B C:\CueScore\releases\next\test_source_archive.py
 
 輸出含完整 Windows 應用程式與公開來源包；沿用正式安裝的 homr-runtime，不複製或重建曲庫。
 來源包使用白名單輸出，DEPLOYMENT.json 記錄應用檔及前端資產雜湊。
+發布檔與公開來源的白名單只寫在 release-files.json；建置與兩個 verifier 都讀它，新增要發布或公開的檔案只改這一處。
 Windows 整合由 windows/run-windows.py 提供；後端的 PDF 入口必須透過它啟用。
 
 ## 部署邊界

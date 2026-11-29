@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location("clarinet_source_audit", AUDIT_PAT
 assert SPEC and SPEC.loader
 source_audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(source_audit)
+RELEASE_FILES = json.loads(source_audit.RELEASE_FILES_PATH.read_text(encoding="utf-8"))
 
 
 def write_minimum_source(root: Path) -> None:
@@ -51,6 +53,56 @@ class PublicSourceTests(unittest.TestCase):
             violations = source_audit.source_violations(root)
 
             self.assertTrue(any("unreviewed.musicxml" in item for item in violations))
+
+    def test_unlisted_files_in_listed_directories_are_rejected(self) -> None:
+        for extra in (
+            "extra.py",
+            "windows/extra.py",
+            "windows/nested/server.py",
+            "workbench/player-spike/extra.py",
+            "workbench/player-spike/site/extra.config.ts",
+            "workbench/player-spike/site/unlisted-dir/flow.spec.ts",
+            "workbench/player-spike/site/app/notes.txt",
+            "workbench/player-spike/site/public/extra.mjs",
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory(prefix="clarinet-source-") as directory:
+                root = Path(directory)
+                write_minimum_source(root)
+                (root / extra).parent.mkdir(parents=True, exist_ok=True)
+                (root / extra).write_text("safe synthetic source", encoding="utf-8")
+
+                violations = source_audit.source_violations(root)
+
+                self.assertIn(f"unexpected public source file: {extra}", violations)
+
+    def test_every_missing_required_file_is_reported(self) -> None:
+        for missing in sorted(source_audit.REQUIRED_FILES):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory(prefix="clarinet-source-") as directory:
+                root = Path(directory)
+                write_minimum_source(root)
+                (root / missing).unlink()
+
+                violations = source_audit.source_violations(root)
+
+                self.assertIn(f"required public source file is missing: {missing}", violations)
+
+    def test_release_file_list_is_part_of_the_public_source(self) -> None:
+        self.assertIn("release-files.json", source_audit.REQUIRED_FILES)
+        self.assertTrue(source_audit.allowed_source_path(Path("release-files.json")))
+
+    def test_release_inputs_are_public_source_files(self) -> None:
+        release = RELEASE_FILES["release"]
+        for name in release["runtimeFiles"]:
+            self.assertEqual(Path(name).name, name)
+            self.assertTrue(source_audit.allowed_source_path(Path("windows", name)), name)
+        copied = list(release["rootFiles"].values()) + list(release["siteFiles"].values())
+        for relative in copied:
+            if "node_modules" in Path(relative).parts:
+                continue
+            self.assertTrue(source_audit.allowed_source_path(Path(relative)), relative)
+
+    def test_site_directory_rules_do_not_shadow_public_assets(self) -> None:
+        self.assertNotIn("public", source_audit.SITE_DIRECTORY_SUFFIXES)
 
     def test_personal_paths_hostnames_and_git_history_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="clarinet-source-") as directory:

@@ -4,51 +4,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 
 
-ROOT_FILES = {
-    "DEPLOYMENT.json",
-    "build-windows.py",
-    "test-windows.ps1",
-    ".gitignore",
-    "AGENTS.md",
-    "CONTRIBUTING.md",
-    "LICENSE",
-    "README.md",
-    "SECURITY.md",
-    "THIRD_PARTY_NOTICES.md",
+# The file lists live in release-files.json at the root of the tree that holds
+# this verifier, never in the snapshot being audited.
+RELEASE_FILES_PATH = Path(__file__).resolve().parents[2] / "release-files.json"
+_LISTS = json.loads(RELEASE_FILES_PATH.read_text(encoding="utf-8"))
+_SOURCE = _LISTS["source"]
+
+ROOT_FILES = frozenset(_SOURCE["rootFiles"])
+WINDOWS_FILES = frozenset(_LISTS["release"]["runtimeFiles"]) | frozenset(_SOURCE["windowsSourceOnly"])
+PLAYER_ROOT_FILES = frozenset(_SOURCE["playerRootFiles"])
+SITE_ROOT_FILES = frozenset(_SOURCE["siteRootFiles"])
+SITE_DIRECTORY_SUFFIXES = {
+    directory: frozenset(suffixes) for directory, suffixes in _SOURCE["siteDirectories"].items()
 }
-PLAYER_ROOT_FILES = {
-    "README.md",
-    "build-portable.command",
-    "bundle-homr-runtime.command",
-    "deploy-portable.command",
-    "export-public-source.py",
-    "homr-requirements.lock",
-    "link-portable-dependencies.mjs",
-    "prepare-build-environment.command",
-    "start-player.command",
-    "verify_public_release.py",
-    "verify_public_source.py",
-}
-REQUIRED_FILES = {
-    ".github/workflows/ci.yml",
-    ".gitignore",
-    "CONTRIBUTING.md",
-    "LICENSE",
-    "README.md",
-    "SECURITY.md",
-    "THIRD_PARTY_NOTICES.md",
-    "workbench/player-spike/backend/server.py",
-    "workbench/player-spike/homr-requirements.lock",
-    "workbench/player-spike/link-portable-dependencies.mjs",
-    "workbench/player-spike/portable-src/LibraryApp.tsx",
-    "workbench/player-spike/site/app/globals.css",
-    "workbench/player-spike/site/package.json",
-    "workbench/player-spike/site/pnpm-lock.yaml",
-}
+REQUIRED_FILES = frozenset(_SOURCE["requiredFiles"])
 TEXT_SUFFIXES = {
     "",
     ".applescript",
@@ -107,10 +81,7 @@ def allowed_source_path(relative: Path) -> bool:
     if len(parts) == 1:
         return relative.name in ROOT_FILES
     if parts[0] == "windows":
-        return len(parts) == 2 and relative.name in {
-            "server.py", "run-windows.py", "start-windows.cmd", "build-info.json", "tray-windows.ps1", "install-tray.ps1",
-            "homr-requirements.lock", "test_windows_adapter.py", "test_source_archive.py", "test_review_regressions.py", "test_windows_native.py", "test_tray.ps1", "README.md",
-        }
+        return len(parts) == 2 and relative.name in WINDOWS_FILES
     if parts[:2] == (".github", "workflows"):
         return len(parts) == 3 and relative.suffix in {".yml", ".yaml"}
     if parts[0] == "docs":
@@ -142,24 +113,9 @@ def allowed_source_path(relative: Path) -> bool:
 
     site_parts = player_parts[1:]
     if len(site_parts) == 1:
-        return site_parts[0] in {
-            ".gitignore",
-            "README.md",
-            "eslint.config.mjs",
-            "next-env.d.ts",
-            "next.config.ts",
-            "package.json",
-            "pnpm-lock.yaml",
-            "postcss.config.mjs",
-            "tsconfig.json",
-            "vite.config.ts",
-        }
-    if site_parts[0] == "app":
-        return relative.suffix in {".css", ".ts", ".tsx"}
-    if site_parts[0] == "tests":
-        return relative.suffix == ".mjs"
-    if site_parts[0] == "worker":
-        return relative.suffix == ".ts"
+        return site_parts[0] in SITE_ROOT_FILES
+    if site_parts[0] in SITE_DIRECTORY_SUFFIXES:
+        return relative.suffix in SITE_DIRECTORY_SUFFIXES[site_parts[0]]
     if site_parts[:2] == ("public", "audio"):
         return relative.suffix.lower() in {".md", ".wav"}
     return site_parts == ("public", "pdf.worker.min.mjs")

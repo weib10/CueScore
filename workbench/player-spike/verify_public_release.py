@@ -4,58 +4,28 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 
 
-REQUIRED_FILES = {
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
-    "build-info.json",
-    "server.py",
-    "public-site/app.css",
-    "public-site/app.js",
-    "public-site/cuescore-source.tar.gz",
-    "public-site/index.html",
-    "public-site/LICENSE.txt",
-    "public-site/pdf.worker.min.mjs",
-    "public-site/THIRD_PARTY_NOTICES.md",
-    "public-site/使用說明.txt",
-    "使用說明.txt",
-    "run-windows.py",
-    "start-windows.cmd",
-    "test_windows_adapter.py",
-    "test_source_archive.py",
-    "test_review_regressions.py",
-    "test_windows_native.py",
-}
+# The file list lives in release-files.json at the root of the tree that holds
+# this verifier, never in the directory being audited.
+RELEASE_FILES_PATH = Path(__file__).resolve().parents[2] / "release-files.json"
+_RELEASE = json.loads(RELEASE_FILES_PATH.read_text(encoding="utf-8"))["release"]
 
-ROOT_FILES = {
-    "tray-windows.ps1", "install-tray.ps1", "test_tray.ps1", "DEPLOYMENT.json",
-    ".release-output",
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
-    "build-info.json",
-    "server.py",
-    "使用說明.txt",
-    "run-windows.py",
-    "start-windows.cmd",
-    "test_windows_adapter.py",
-    "test_source_archive.py",
-    "test_review_regressions.py",
-    "test_windows_native.py",
-}
-
-SITE_FILES = {
-    "app.css",
-    "app.js",
-    "cuescore-source.tar.gz",
-    "index.html",
-    "LICENSE.txt",
-    "pdf.worker.min.mjs",
-    "THIRD_PARTY_NOTICES.md",
-    "使用說明.txt",
-}
+SITE_FILES = frozenset(_RELEASE["siteFiles"]) | frozenset(_RELEASE["generatedSiteFiles"])
+REQUIRED_FILES = (
+    frozenset(_RELEASE["runtimeFiles"])
+    | frozenset(_RELEASE["rootFiles"])
+    | frozenset(f"public-site/{name}" for name in SITE_FILES)
+)
+# DEPLOYMENT.json and .release-output may be added next to a finished build.
+ROOT_FILES = (
+    frozenset(_RELEASE["runtimeFiles"])
+    | frozenset(_RELEASE["rootFiles"])
+    | {"DEPLOYMENT.json", ".release-output"}
+)
 TEXT_SUFFIXES = {".command", ".css", ".html", ".js", ".json", ".md", ".py", ".txt"}
 PERSONAL_HOME_PATH = re.compile(
     r"/Users/(?!Shared(?:/|\b))[A-Za-z0-9._-]+/"

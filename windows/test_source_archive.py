@@ -25,8 +25,14 @@ class CorrespondingSourceTests(unittest.TestCase):
     def test_windows_sources_match_the_release_and_manifest(self):
         manifest = json.loads(self.read('DEPLOYMENT.json'))
         self.assertEqual(manifest['version'], json.loads((STAGE / 'build-info.json').read_text(encoding='utf-8'))['version'])
-        for runtime_name in ('server.py', 'run-windows.py', 'start-windows.cmd', 'build-info.json'):
-            entry = manifest['runtimeFiles'][runtime_name]
+        # The runtime list comes from the archived manifest: this test runs in an
+        # installed release, away from the source tree and its release-files.json.
+        self.assertTrue(manifest['runtimeFiles'])
+        self.assertIn('server.py', manifest['runtimeFiles'])
+        self.assertIn('build-info.json', manifest['runtimeFiles'])
+        for runtime_name, entry in manifest['runtimeFiles'].items():
+            self.assertEqual(entry['source'], 'windows/' + runtime_name)
+            self.assertEqual(Path(runtime_name).name, runtime_name)
             source = self.read(entry['source'])
             self.assertEqual(source, (STAGE / runtime_name).read_bytes())
             self.assertEqual(hashlib.sha256(source).hexdigest(), entry['sha256'])

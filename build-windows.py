@@ -12,6 +12,7 @@ import tarfile
 
 source = Path(__file__).resolve().parent
 player = source / 'workbench/player-spike'
+release_files = json.loads((source / 'release-files.json').read_text(encoding='utf-8'))['release']
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--assets', type=Path, default=player / 'site/public', help='Public assets directory; defaults to the licensed assets in this source tree')
@@ -34,13 +35,8 @@ subprocess.run([node, str(player / 'site/node_modules/esbuild/bin/esbuild'),
     '--define:process.env.NODE_ENV="production"', '--loader:.musicxml=text',
     '--minify', '--entry-names=app', '--chunk-names=chunks/[name]-[hash]',
     '--outdir=' + str(site)], check=True, cwd=source)
-for name, path in {
-    'app.css': player / 'site/app/globals.css', 'index.html': player / 'portable-src/index.html',
-    '使用說明.txt': player / 'portable-src/使用說明.txt', 'LICENSE.txt': source / 'LICENSE',
-    'THIRD_PARTY_NOTICES.md': source / 'THIRD_PARTY_NOTICES.md',
-    'pdf.worker.min.mjs': player / 'site/node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
-}.items():
-    shutil.copyfile(path, site / name)
+for name, relative in release_files['siteFiles'].items():
+    shutil.copyfile(source / relative, site / name)
 for path in audio.rglob('*'):
     if not path.is_file():
         continue
@@ -53,14 +49,12 @@ shutil.copyfile(player / 'backend/server.py', source / 'windows/server.py')
 version = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-windows-native1'
 (source / 'windows/build-info.json').write_text(json.dumps({'version': version}) + '\n', encoding='utf-8')
 runtime = {}
-for name in ('server.py', 'run-windows.py', 'start-windows.cmd', 'build-info.json', 'tray-windows.ps1', 'install-tray.ps1',
-             'test_windows_adapter.py', 'test_source_archive.py', 'test_review_regressions.py', 'test_windows_native.py', 'test_tray.ps1'):
+for name in release_files['runtimeFiles']:
     path = source / 'windows' / name
     shutil.copyfile(path, output / name)
     runtime[name] = {'source': 'windows/' + name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
-    shutil.copyfile(source / name, output / name)
-shutil.copyfile(player / 'portable-src/使用說明.txt', output / '使用說明.txt')
+for name, relative in release_files['rootFiles'].items():
+    shutil.copyfile(source / relative, output / name)
 assets = {p.relative_to(output).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
           for p in site.rglob('*') if p.is_file()}
 manifest = {'version': version, 'platform': 'windows', 'runtimeFiles': runtime,

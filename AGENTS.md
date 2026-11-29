@@ -27,4 +27,4 @@ The Git repository is the authoritative source. Since 2026-11-23, development, t
 Use Python 3.12, Node 22.13+ and pnpm 10.17.1 with locked dependencies.
 Follow README.md and build-windows.py. Frontend changes require a build before rendered-html tests, all frontend tests, TypeScript and ESLint. Backend tests use temporary synthetic installations, never the live library.
 
-Build into a new empty output directory using explicit asset allowlists. Verify source consistency and isolated HTTP behavior. DEPLOYMENT.json records exact runtime and asset hashes. Deploy only application files; preserve private data, back up application files, defer during recognition, verify health and roll back failed startup.
+Build into a new empty output directory using explicit asset allowlists. The release and public-source file lists are hand-written once in release-files.json; never derive them from directory contents. Verify source consistency and isolated HTTP behavior. DEPLOYMENT.json records exact runtime and asset hashes. Deploy only application files; preserve private data, back up application files, defer during recognition, verify health and roll back failed startup.
