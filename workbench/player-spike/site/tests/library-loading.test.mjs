@@ -167,6 +167,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     ["react", syntheticModule(context, hooks)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
+    ["../site/app/useLayoutMode", syntheticModule(context, { useLayoutMode: () => "desktop" })],
     ["../site/app/PracticePlayer", syntheticModule(context, {
       PracticePlayer: practicePlayerType,
     })],

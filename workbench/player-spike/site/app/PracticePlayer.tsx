@@ -33,6 +33,7 @@ import {
   orderedYouTubeVideoIds,
   type YouTubeLibrary,
 } from "./youtubeTypes";
+import type { LayoutMode } from "./useLayoutMode";
 
 export type PracticeSongData = {
   song: {
@@ -69,6 +70,8 @@ type PracticePlayerProps = {
   selectedVideoId?: string | null;
   onSelectVideo?: (videoId: string | null) => void;
   onYouTubeAction?: (action: string, payload: Record<string, unknown>) => Promise<YouTubeLibrary>;
+  /** From useLayoutMode(), which LibraryApp calls once for both screens; written as data-layout. */
+  layoutMode?: LayoutMode;
 };
 
 const defaultSongData: PracticeSongData = {
@@ -154,6 +157,7 @@ export function PracticePlayer({
   selectedVideoId = null,
   onSelectVideo,
   onYouTubeAction,
+  layoutMode = "desktop",
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
@@ -963,7 +967,7 @@ export function PracticePlayer({
   // Every piece below is a stateless component: the state lives here, and the element
   // tree has the same shape whatever the screen size, so nothing remounts on a resize.
   return (
-    <main className="practice-app">
+    <main className="practice-app" data-layout={layoutMode}>
       <PlayerTopBar
         title={song.title}
         onBack={onBack}

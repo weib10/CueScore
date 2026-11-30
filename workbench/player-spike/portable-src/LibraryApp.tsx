@@ -17,6 +17,7 @@ import {
 } from "../site/app/apiClient";
 import { ThemeSwitch } from "../site/app/ThemeSwitch";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
+import { useLayoutMode } from "../site/app/useLayoutMode";
 import {
   normalizePracticeStatus,
   PRACTICE_STATUS_OPTIONS,
@@ -263,6 +264,8 @@ function cardStatusBadge(song: SongManifest): { tone: string; label: string } {
 }
 
 export function LibraryApp() {
+  // The one layout decision for the whole app: LibraryApp stays mounted on both screens.
+  const layoutMode = useLayoutMode();
   const [songs, setSongs] = useState<SongManifest[]>([]);
   const [youtubeLibrary, setYouTubeLibrary] = useState<YouTubeLibrary>(emptyYouTubeLibrary);
   const [canWrite, setCanWrite] = useState(false);
@@ -931,13 +934,14 @@ export function LibraryApp() {
         onSelectVideo={selectVideo}
         onYouTubeAction={youtubeAction}
         onBack={exitActiveSong}
+        layoutMode={layoutMode}
       />
     </ErrorBoundary>
   );
 
   return (
     <ErrorBoundary>
-      <main className="library-app">
+      <main className="library-app" data-layout={layoutMode}>
       <header className="library-header">
         <div className="brand-mark" aria-hidden="true">♬</div>
         <div className="title-block"><p>單簧管練習室</p><h1>我的曲庫</h1></div>

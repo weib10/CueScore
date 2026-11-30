@@ -52,6 +52,8 @@ test("server-renders the Clarinet 3 practice player", async () => {
   const html = await render();
   // The render finished and produced the player markup (the old check was the worker's HTTP 200).
   assert.match(html, /^<main class="practice-app"/);
+  // Rendered on its own (no LibraryApp above it) the player falls back to the desktop layout.
+  assert.match(html, /^<main class="practice-app" data-layout="desktop">/);
   assert.match(html, /播放核心測試曲/);
   assert.match(html, /Clarinet 3/);
   assert.match(html, /A–B 循環/);
