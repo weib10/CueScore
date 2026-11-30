@@ -52,7 +52,6 @@ test("exports one function per endpoint and nothing else", async () => {
     "postPracticeStatus",
     "postRetrySong",
     "postSelectClarinet",
-    "postShutdown",
     "postSongAction",
     "postYouTube",
   ]);
@@ -157,15 +156,6 @@ test("postYouTube: POST /api/youtube/<action> sends the payload as JSON", async 
   });
 });
 
-test("postShutdown: bare POST /api/shutdown", async () => {
-  const { api, calls, replies } = await loadApiClient();
-  replies.push(jsonReply({ ok: true }));
-  const result = await api.postShutdown();
-  assert.equal(calls[0].url, "/api/shutdown");
-  assert.deepEqual(plain(calls[0].init), { method: "POST" });
-  assert.equal(result.data.ok, true);
-});
-
 test("fetchSongAsset: GET with cache no-cache; signal only when given; returns the raw response", async () => {
   const { api, calls, replies } = await loadApiClient();
   const first = jsonReply({});
@@ -190,7 +180,7 @@ test("a network failure rejects instead of returning a result", async () => {
   replies.push(new Error("offline"));
   await assert.rejects(api.fetchSongs(), /offline/);
   replies.push(new Error("offline"));
-  await assert.rejects(api.postShutdown(), /offline/);
+  await assert.rejects(api.postPracticeStatus("song-1", "todo"), /offline/);
 });
 
 test("non-2xx: ok/status come from the response and the server's message wins over the fallback", async () => {

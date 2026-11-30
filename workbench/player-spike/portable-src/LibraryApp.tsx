@@ -10,7 +10,6 @@ import {
   postPracticeStatus,
   postRetrySong,
   postSelectClarinet,
-  postShutdown,
   postSongAction,
   postYouTube,
   type ApiResult,
@@ -295,7 +294,6 @@ export function LibraryApp() {
   const [pendingAction, setPendingAction] = useState<{ songId: string; label: string } | null>(null);
   const [practiceFilter, setPracticeFilter] = useState<PracticeFilter>("all");
   const [savingPracticeStatus, setSavingPracticeStatus] = useState(false);
-  const [shuttingDown, setShuttingDown] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
@@ -710,8 +708,10 @@ export function LibraryApp() {
         song.id === manifest.id ? { ...song, practiceStatus: savedStatus } : song
       )));
     } catch (reason) {
+      // fetch rejects with a TypeError when it cannot reach the PC at all; the wording is the
+      // browser's own ("Failed to fetch" in Chrome, "Load failed" in Safari), so never match on it.
       throw new Error(
-        reason instanceof Error && reason.message !== "Failed to fetch"
+        reason instanceof Error && !(reason instanceof TypeError)
           ? reason.message
           : "無法更新練習狀態；請確認 PC 的「單簧管練習室」還開著",
       );
@@ -848,26 +848,6 @@ export function LibraryApp() {
     setActiveSong((current) => current ? { ...current, videoId } : current);
   }, []);
 
-  const shutdown = async () => {
-    if (pendingRef.current || openingRef.current) return;
-    if (!window.confirm("要停止練習室服務嗎？所有裝置將中斷連線。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。")) return;
-    pendingRef.current = true;
-    setShuttingDown(true);
-    setError(""); setNotice("");
-    try {
-      const response = await postShutdown<ApiError & { ok?: boolean }>();
-      const result = response.data;
-      if (!response.ok || result?.ok !== true) throw new Error(apiErrorMessage(response, "未收到停止服務的確認"));
-      setNotice("已送出停止服務要求；所有裝置將中斷連線。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。");
-      setApiAvailable(false);
-    } catch (reason) {
-      setError(`無法確認服務是否停止：${reason instanceof Error ? reason.message : "連線失敗"}。請檢查主機狀態。`);
-    } finally {
-      pendingRef.current = false;
-      setShuttingDown(false);
-    }
-  };
-
   const practiceCounts = useMemo(() => {
     const counts: Record<PracticeFilter, number> = { all: songs.length, practicing: 0, todo: 0, archived: 0 };
     for (const song of songs) {
@@ -896,8 +876,7 @@ export function LibraryApp() {
 
   // One place decides whether the screen is busy, so no async path can leave
   // the buttons live while work is still running.
-  const busyMessage = shuttingDown ? "正在關閉練習室…"
-    : openingSongId ? "正在開啟樂譜，請稍候…"
+  const busyMessage = openingSongId ? "正在開啟樂譜，請稍候…"
     : importingBackgroundId ? "正在匯入總譜…"
     : pendingAction?.label ?? "";
   const anyTaskRunning = Boolean(busyMessage);
@@ -949,7 +928,6 @@ export function LibraryApp() {
           {pairingCode && <div className="pairing-code"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
           <button className="help-button" onClick={() => setShowHelp(true)}>？ 使用說明</button>
           {canWrite && <button className="quiet-button" disabled={anyTaskRunning} onClick={() => { setYouTubeSourceError(""); setShowYouTubeSource(true); }}>YouTube 清單</button>}
-          {canWrite && <button className="quiet-button" disabled={anyTaskRunning} onClick={() => void shutdown()}>停止練習室服務</button>}
           {canWrite && <button className="primary-button" disabled={anyTaskRunning} onClick={openImportModal}>＋ 新增樂譜</button>}
           <ThemeSwitch />
         </div>

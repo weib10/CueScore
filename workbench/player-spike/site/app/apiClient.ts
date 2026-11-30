@@ -95,9 +95,6 @@ export const postYouTube = <T>(action: string, payload: Record<string, unknown>)
   postJson<T>(`/api/youtube/${action}`, payload)
 );
 
-/** POST /api/shutdown: stop the service. */
-export const postShutdown = <T>() => requestJson<T>("/api/shutdown", { method: "POST" });
-
 /**
  * GET a static song file (MusicXML, measure map).  Returns the raw Response so
  * the caller can read headers and the body itself.  Deliberately not async:

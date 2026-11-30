@@ -221,6 +221,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   };
   return {
     confirmations,
+    context,
     dispatchHashChange,
     exports: libraryModule.namespace,
     fakeWindow,
@@ -274,37 +275,41 @@ test("library help displays the iPad address without using a loopback link", asy
   }
 });
 
-for (const failure of ["network", "http"]) {
-  test(`shutdown ${failure} failure does not claim the service stopped`, async () => {
-    const library = await renderLibrary({ handleRequest: async (url) => {
-      if (url === "/api/songs") return jsonResponse({ songs: [], canWrite: true });
-      if (failure === "network") throw new Error("offline");
-      return jsonResponse({ error: "服務仍在執行" }, { ok: false, status: 503 });
-    } });
-    await settled();
-    const button = findElement(library.rerender(), (node) => node.type === "button"
-      && ["關閉", "停止練習室服務"].includes(node.props.children));
-    assert.ok(button);
-    await button.props.onClick();
-    await settled();
-    const tree = library.rerender();
-    assert.ok(findElement(tree, (node) => node.props?.className === "notice error"));
-    assert.equal(findByText(tree, "播放器已關閉；下次點應用程式即可重新啟動"), null);
-    assert.equal(findElement(tree, (node) => node.props?.className === "busy-overlay"), null);
-  });
-}
+test("the library offers no button that stops the service", async () => {
+  const library = await renderLibrary({ handleRequest: async () => jsonResponse({ songs: [], canWrite: true }) });
+  await settled();
+  const tree = library.rerender();
+  assert.equal(findByText(tree, "停止練習室服務"), null);
+  assert.equal(findElement(tree, (node) => node.type === "button" && /停止|關閉練習室/.test(String(node.props.children))), null);
+});
 
-test("shutdown success explains the effect on other devices", async () => {
-  const library = await renderLibrary({ handleRequest: async (url) => (
-    url === "/api/songs" ? jsonResponse({ songs: [], canWrite: true }) : jsonResponse({ ok: true })
-  ) });
-  await settled();
-  const button = findElement(library.rerender(), (node) => node.type === "button"
-    && ["關閉", "停止練習室服務"].includes(node.props.children));
-  await button.props.onClick();
-  await settled();
-  assert.match(library.confirmations[0], /所有裝置/);
-  assert.ok(findByText(library.rerender(), "已送出停止服務要求；所有裝置將中斷連線。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。"));
+test("a practice status save the browser cannot send names the PC, whatever the browser's wording", async () => {
+  // Chrome rejects fetch with TypeError("Failed to fetch"), iPad Safari with TypeError("Load failed").
+  for (const wording of ["Load failed", "Failed to fetch"]) {
+    let library;
+    library = await renderLibrary({
+      handleRequest: async (url) => {
+        if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+        if (String(url).endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+        if (String(url) === "/api/songs/song-1/practice") {
+          // The TypeError of the page's own realm, as fetch would throw it.
+          const PageTypeError = vm.runInContext("TypeError", library.context);
+          throw new PageTypeError(wording);
+        }
+        return jsonResponse({ ok: true });
+      },
+    });
+    await settled();
+    findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    assert.ok(playerNode, "opens PracticePlayer");
+    await assert.rejects(
+      playerNode.props.onPracticeStatusChange("archived"),
+      (error) => error.message === "無法更新練習狀態；請確認 PC 的「單簧管練習室」還開著",
+      wording,
+    );
+  }
 });
 
 test("a new iPad pairs once before the private library is shown", async () => {
