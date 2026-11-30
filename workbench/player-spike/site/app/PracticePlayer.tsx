@@ -883,6 +883,8 @@ export function PracticePlayer({
 
   const selectDrawerTab = (tab: DrawerTab) => {
     setDrawerTab(tab);
+    // Each tab starts at its top: the drawer is one scroller for all four, and the last tab's offset would cut this one off.
+    if (drawerRef.current) drawerRef.current.scrollTop = 0;
     // The metronome tab shows the independent metronome itself, so choosing it opens one.
     if (tab === "metronome" && !independentVisible) openIndependentMetronome();
   };

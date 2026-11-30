@@ -468,3 +468,22 @@ test("with reduced motion the drawer snaps and closes without animating", async 
   await mouseDrag(page, start, along(testInfo, start, 260));
   await expectClosed(page, toggle);
 });
+
+test("a drawer tab does not inherit the scroll position of the tab before it", async ({ page }, testInfo) => {
+  test.skip(!isTouchProject(testInfo), "the drawer exists on the iPad and phone layouts");
+  await openSong(page, songWithPages(3));
+  await openDrawerTab(page, "混音");
+  const maxScroll = await drawer(page).evaluate((element) => element.scrollHeight - element.clientHeight);
+  test.skip(maxScroll <= 0, "the 混音 tab fits the drawer here, so there is nothing to scroll");
+
+  await drawer(page).evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(() => drawer(page).evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+  await page.getByRole("tab", { name: "練習與譜面", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "練習與譜面", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => drawer(page).evaluate((element) => element.scrollTop)).toBe(0);
+  const group = page.getByRole("group", { name: "練習狀態", exact: true });
+  await expect(group).toBeVisible();
+  const [groupBox, headBox] = [await group.boundingBox(), await page.locator(".drawer-head").boundingBox()];
+  expect(groupBox!.y, "the first card starts below the sticky head, not half cut off").toBeGreaterThanOrEqual(headBox!.y + headBox!.height - 1);
+});
