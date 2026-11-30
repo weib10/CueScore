@@ -54,6 +54,7 @@
 }
 .theme-switch[aria-checked="true"] .theme-switch-track { justify-content: flex-end; background: var(--teal); }
 .topbar .theme-switch { margin-inline-start: auto; }
+.topbar .shortcut-button + .theme-switch { margin-inline-start: 0; }
 .back-button { min-height: 40px; flex-shrink: 0; white-space: nowrap; border: 0; background: var(--dark-control, #e9f2ef); color: var(--teal-dark); border-radius: 11px; padding: 9px 11px; font-size: 13px; font-weight: 800; }
 .primary-button { min-height: 44px; flex-shrink: 0; white-space: nowrap; border: 0; background: var(--teal); color: var(--on-accent); border-radius: 12px; padding: 10px 15px; font-size: 13px; font-weight: 800; box-shadow: 0 4px 12px rgba(21, 127, 128, .22); }
 .primary-button:disabled, button:disabled { cursor: default; opacity: .58; }

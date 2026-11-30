@@ -2,6 +2,15 @@
 .total-score-review[open] { display: flex; flex-direction: column; gap: 12px; }
 .total-score-review::backdrop { background: rgba(16, 35, 39, .65); }
 body:has(.total-score-review[open]) { overflow: hidden; }
+.shortcut-help { width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); padding: 22px 26px; border: 1px solid var(--line); border-radius: 20px; color: var(--ink); background: var(--paper); box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+.shortcut-help::backdrop { background: rgba(18, 45, 42, .45); }
+.shortcut-help-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.shortcut-help-head h2 { margin: 0; font-size: 20px; }
+.shortcut-keys { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; align-items: center; margin: 0; }
+.shortcut-row { display: contents; }
+.shortcut-keys dt { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.shortcut-keys dd { margin: 0; font-size: 15px; font-weight: 650; }
+.shortcut-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 .total-score-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .total-score-heading h2 { margin: 4px 0 0; font-size: 22px; }
 .total-score-note { margin: 0; color: var(--muted); font-size: 13px; }

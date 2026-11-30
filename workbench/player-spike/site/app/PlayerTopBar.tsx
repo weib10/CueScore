@@ -9,6 +9,8 @@ type PlayerTopBarProps = {
   savingPracticeStatus: boolean;
   /** Given only when this device may change the status; otherwise a read-only badge shows it. */
   onChangePracticeStatus?: (status: PracticeStatus) => void;
+  /** Given only in the desktop layout: opens the keyboard shortcut help. */
+  onShowShortcuts?: () => void;
   /** The iPad and phone bar controls (PlayerBarControls); the desktop layout hides them. */
   children?: ReactNode;
 };
@@ -23,6 +25,7 @@ export function PlayerTopBar({
   activePracticeStatus,
   savingPracticeStatus,
   onChangePracticeStatus,
+  onShowShortcuts,
   children,
 }: PlayerTopBarProps) {
   return (
@@ -46,6 +49,9 @@ export function PlayerTopBar({
         </div>
       ) : (
         <div className={`practice-badge is-${activePracticeStatus}`}><span />{practiceStatusLabel(activePracticeStatus)}</div>
+      )}
+      {onShowShortcuts && (
+        <button type="button" className="quiet-button shortcut-button" aria-label="快捷鍵說明" aria-haspopup="dialog" onClick={onShowShortcuts}>快捷鍵 <kbd className="kbd" aria-hidden="true">?</kbd></button>
       )}
       <ThemeSwitch />
     </header>

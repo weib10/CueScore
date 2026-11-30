@@ -258,7 +258,10 @@ test("1. control panel DOM order puts transport first and app.css has no stale o
   const childrenOf = (node) => (Array.isArray(node.props.children) ? node.props.children : [node.props.children])
     .flat(Infinity)
     .filter((child) => child && typeof child === "object");
-  const children = childrenOf(controlPanel);
+  // The controls sit in one wrapper (display: contents; inert when the desktop column is collapsed).
+  const body = findElement(controlPanel, (node) => node.props?.className === "control-panel-body");
+  assert.ok(body, "the controls share one wrapper the collapsed column can make inert");
+  const children = childrenOf(body);
 
   // The touch drawer's tab head comes first (the desktop hides it); the first panel then opens with transport.
   assert.match(String(children[0]?.props?.className ?? ""), /\bdrawer-head\b/);
@@ -469,6 +472,57 @@ test("8. keyboard ArrowRight/ArrowLeft step measures and Space is ignored while 
   rendered.dispatchKey({ code: "Space", key: " ", target: {}, preventDefault() {} });
   await settled();
   assert.equal(rendered.audioEngines[0].playCalls, 0, "Space must be ignored while TotalScoreReview is open");
+});
+
+test("8b. the desktop key map drives the player: Home, A/B/C, - = 0, M and the help", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const press = (key, extra = {}) => rendered.dispatchKey({ key, code: "", target: {}, preventDefault() {}, ...extra });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
+  const bpm = () => findElement(rendered.rerender(), (node) => node.type === "output" && String(node.props.children).endsWith(" BPM")).props.children;
+  const loopText = () => findElement(rendered.rerender(), (node) => node.props?.className === "loop-actions");
+  const beatToggle = () => findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-pressed"] !== undefined && findByText(node, "跟譜打拍"));
+  const shortcutHelp = () => findElement(rendered.rerender(), (node) => node.type?.name === "FakeShortcutHelp");
+
+  press("ArrowRight", { code: "ArrowRight" });
+  assert.equal(slider().props.value, 4);
+  press("Home");
+  assert.equal(slider().props.value, 0, "Home goes back to the start");
+
+  assert.equal(bpm(), "80 BPM");
+  press("-");
+  assert.equal(bpm(), "79 BPM", "- lowers the BPM by one");
+  press("=");
+  assert.equal(bpm(), "80 BPM", "= raises it by one");
+  press("+", { shiftKey: true });
+  assert.equal(bpm(), "81 BPM", "Shift+= (+) too");
+  press("0");
+  assert.equal(bpm(), "80 BPM", "0 returns to the original tempo");
+
+  press("B");
+  assert.ok(findByText(loopText(), "第 1 小節"), "B marks the end");
+  press("a");
+  assert.ok(findByText(loopText(), "第 1 小節"));
+  press("c");
+  assert.ok(findByText(loopText(), "設為起點") && findByText(loopText(), "設為終點"), "C clears the loop");
+
+  assert.equal(beatToggle().props["aria-pressed"], false);
+  press("M", { shiftKey: true });
+  assert.equal(beatToggle().props["aria-pressed"], true, "M turns the score metronome on");
+  press("m");
+  assert.equal(beatToggle().props["aria-pressed"], false);
+
+  assert.equal(shortcutHelp(), null);
+  press("?", { shiftKey: true });
+  assert.ok(shortcutHelp(), "? opens the help");
+  press("a");
+  assert.ok(findByText(loopText(), "設為起點"), "no shortcut acts while the help is open");
+  press("Escape");
+  assert.equal(shortcutHelp(), null, "Escape closes the help");
+
+  // Typing in a field never triggers a shortcut.
+  press("c", { target: { tagName: "INPUT" } });
+  press("m", { target: { tagName: "INPUT" } });
+  assert.equal(beatToggle().props["aria-pressed"], false);
 });
 
 test("9. import modal isolates errors inside modal and resets state on close", async () => {

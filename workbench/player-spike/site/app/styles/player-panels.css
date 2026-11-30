@@ -41,6 +41,30 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .control-panel { min-height: 0; background: var(--dark-panel, #f8faf7); padding: 15px; overflow: auto; display: grid; align-content: start; gap: 12px; }
+/* The controls' own box takes no part in the layout, so they are the aside's grid items as before. */
+.control-panel-body { display: contents; }
+.kbd {
+  display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px;
+  background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; font-weight: 800; text-align: center;
+}
+.panel-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.panel-top .kbd { margin-inline: 2px; }
+.column-rail { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0; }
+.column-rail .quiet-button { width: 40px; padding: 0; font-size: 18px; }
+.column-rail .button-spinner { border-color: rgba(21, 127, 128, .25); border-top-color: var(--teal); width: 18px; height: 18px; }
+.column-rail-label { margin-top: 6px; color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .2em; writing-mode: vertical-rl; }
+@media (width > 900px) {
+  /*
+    The collapsed right column: a 56px rail. The controls are not unmounted or display:none (the YouTube
+    player lives in them). They keep their 390px width, out of sight and inert, so nothing re-lays out.
+  */
+  .practice-app[data-layout="desktop"][data-column="collapsed"] .workspace { grid-template-columns: minmax(0, 1fr) 56px; }
+  .practice-app[data-layout="desktop"][data-column="collapsed"] .control-panel { position: relative; padding: 0; overflow: hidden; }
+  .practice-app[data-layout="desktop"][data-column="collapsed"] .control-panel-body {
+    position: absolute; top: 0; left: 0; width: 390px; padding: 15px; display: grid; align-content: start; gap: 12px;
+    visibility: hidden; pointer-events: none;
+  }
+}
 .now-card, .control-card { background: var(--paper); border: 1px solid var(--dark-border, rgba(24, 52, 61, .11)); border-radius: 18px; box-shadow: 0 5px 18px rgba(38, 59, 54, .06); }
 .youtube-card { display: grid; gap: 7px; }
 .youtube-player-shell {

@@ -11,8 +11,10 @@ import ts from "typescript";
 export const playerPartFiles = [
   "formatTime.ts",
   "drawer.ts",
+  "playerShortcuts.ts",
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",
+  "ColumnRail.tsx",
   "DrawerTabs.tsx",
   "PracticeScorePanel.tsx",
   "ScoreToolbar.tsx",
@@ -23,16 +25,25 @@ export const playerPartFiles = [
   "YouTubeSection.tsx",
 ];
 
+/**
+ * Hooks PracticePlayer calls that the fake React of the harnesses can run for real
+ * (they use only useRef and useEffect). They sit after the parts they import.
+ */
+export const playerHookFiles = ["usePlayerShortcuts.ts"];
+
 const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
 
 /**
  * Compile the split pieces into `context` and add them to `modules` under the
  * specifiers PracticePlayer imports ("./PlayerTopBar"). Their own imports resolve
  * through the same map, so they see the harness's fakes (ThemeSwitch, YouTubePlayer).
- * Every exported component goes into `inline`.
+ * Every exported component goes into `inline`. The hooks in playerHookFiles are compiled
+ * the same way (but not inlined); the two a vm cannot run (the column collapse needs
+ * useSyncExternalStore, the help dialog needs a real <dialog>) get inert stand-ins unless
+ * the harness already put its own into `modules`.
  */
 export async function linkPlayerParts(context, modules, inline) {
-  for (const file of playerPartFiles) {
+  for (const file of [...playerPartFiles, ...playerHookFiles]) {
     const url = appUrl(file);
     const javascript = ts.transpileModule(await readFile(url, "utf8"), {
       compilerOptions: {
@@ -50,9 +61,20 @@ export async function linkPlayerParts(context, modules, inline) {
     });
     await mod.evaluate();
     modules.set(`./${file.replace(/\.tsx?$/, "")}`, mod);
+    if (playerHookFiles.includes(file)) continue;
     for (const value of Object.values(mod.namespace)) {
       if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
     }
+  }
+  const standIns = {
+    "./useColumnCollapse": { useColumnCollapse: () => ({ collapsible: false, collapsed: false, toggle() {}, collapseRef: { current: null }, expandRef: { current: null } }) },
+    "./ShortcutHelp": { ShortcutHelp: function FakeShortcutHelp() {} },
+  };
+  for (const [specifier, exports] of Object.entries(standIns)) {
+    if (modules.has(specifier)) continue;
+    modules.set(specifier, new vm.SyntheticModule(Object.keys(exports), function initialize() {
+      for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+    }, { context }));
   }
 }
 

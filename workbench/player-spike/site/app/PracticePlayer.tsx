@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
+import { ColumnRail } from "./ColumnRail";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
 import { IndependentMetronome } from "./IndependentMetronome";
@@ -15,6 +16,7 @@ import { PlayerTopBar } from "./PlayerTopBar";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import { ScoreToolbar } from "./ScoreToolbar";
+import { ShortcutHelp } from "./ShortcutHelp";
 import { TempoCard } from "./TempoCard";
 import { TotalScoreReview } from "./TotalScoreReview";
 import { normalizePracticeStatus, type PracticeStatus } from "./practiceStatus";
@@ -37,7 +39,9 @@ import {
   orderedYouTubeVideoIds,
   type YouTubeLibrary,
 } from "./youtubeTypes";
+import { useColumnCollapse } from "./useColumnCollapse";
 import type { LayoutMode } from "./useLayoutMode";
+import { usePlayerShortcuts } from "./usePlayerShortcuts";
 import { useScreenAwake } from "./useScreenAwake";
 
 export type PracticeSongData = {
@@ -255,6 +259,10 @@ export function PracticePlayer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("mix");
   const touchLayout = layoutMode !== "desktop";
+  // Desktop only: the collapsible right column and the keyboard shortcut help.
+  const column = useColumnCollapse(layoutMode);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpVisible = helpOpen && !touchLayout;
   const drawerId = `${idPrefix}-drawer`;
   const playbackBpm = boundedPlaybackBpm(song.bpm * speed, song.bpm);
   const displayedVideoTitle = liveVideoTitle || videoConfig?.title || "";
@@ -967,35 +975,33 @@ export function PracticePlayer({
     };
   }, [independentVisible, stopIndependentMetronome]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (showTotalScore || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (independentVisible && event.key === "Escape") {
-        closeIndependentMetronome();
-        return;
-      }
-      if (touchLayout && drawerOpen && event.key === "Escape") {
-        closeDrawer();
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (independentVisible && target?.closest?.(".independent-metronome")) return;
-      const tag = target?.tagName?.toUpperCase();
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || target?.isContentEditable) return;
-      if (event.code === "Space" || event.key === " ") {
-        event.preventDefault();
-        void toggleLocalPlayback();
-      } else if (event.code === "ArrowLeft" || event.key === "ArrowLeft") {
-        event.preventDefault();
-        stepPrevMeasure();
-      } else if (event.code === "ArrowRight" || event.key === "ArrowRight") {
-        event.preventDefault();
-        stepNextMeasure();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeDrawer, closeIndependentMetronome, drawerOpen, independentVisible, showTotalScore, stepNextMeasure, stepPrevMeasure, toggleLocalPlayback, touchLayout]);
+  // The one keydown listener (playerShortcuts.ts has the key map and its guards). The right column
+  // and the help are desktop-only, so on the iPad and phone their keys do nothing.
+  usePlayerShortcuts({
+    blocked: showTotalScore,
+    helpOpen: helpVisible,
+    metronomeVisible: independentVisible,
+    onEscape: () => {
+      if (helpVisible) setHelpOpen(false);
+      else if (independentVisible) closeIndependentMetronome();
+      else if (touchLayout && drawerOpen) closeDrawer();
+    },
+    actions: {
+      togglePlay: () => void toggleLocalPlayback(),
+      prevMeasure: stepPrevMeasure,
+      nextMeasure: stepNextMeasure,
+      restart: () => seekToBeat(0),
+      setA,
+      setB,
+      clearLoop,
+      bpmDown: () => changeBpm(playbackBpm - 1),
+      bpmUp: () => changeBpm(playbackBpm + 1),
+      bpmReset: () => changeBpm(song.bpm),
+      toggleBeat: toggleScoreMetronome,
+      toggleColumn: column.collapsible ? column.toggle : undefined,
+      showHelp: touchLayout ? undefined : () => setHelpOpen((open) => !open),
+    },
+  });
 
   useEffect(() => {
     // Opening the drawer puts the keyboard focus on its selected tab.
@@ -1022,13 +1028,19 @@ export function PracticePlayer({
   // Every piece below is a stateless component: the state lives here, and the element
   // tree has the same shape whatever the screen size, so nothing remounts on a resize.
   return (
-    <main className="practice-app" data-layout={layoutMode} data-drawer={touchLayout ? (drawerOpen ? "open" : "closed") : undefined}>
+    <main
+      className="practice-app"
+      data-layout={layoutMode}
+      data-drawer={touchLayout ? (drawerOpen ? "open" : "closed") : undefined}
+      data-column={column.collapsed ? "collapsed" : undefined}
+    >
       <PlayerTopBar
         title={song.title}
         onBack={onBack}
         activePracticeStatus={activePracticeStatus}
         savingPracticeStatus={savingPracticeStatus}
         onChangePracticeStatus={canManageLibrary && onPracticeStatusChange ? changePracticeStatus : undefined}
+        onShowShortcuts={touchLayout ? undefined : () => setHelpOpen(true)}
       >
         <PlayerBarControls
           measureNumber={currentOccurrence.printedNumber}
@@ -1101,6 +1113,8 @@ export function PracticePlayer({
         {/*
           The desktop side panel and the touch drawer are this one element. A closed drawer is moved off
           screen and made inert; nothing in it is unmounted or display:none, so the YouTube player keeps running.
+          The desktop's collapsed column works the same way: the controls (control-panel-body) go inert and
+          invisible but stay mounted at their full width; only ColumnRail shows, in the narrow aside.
         */}
         <aside
           className="control-panel"
@@ -1110,6 +1124,19 @@ export function PracticePlayer({
           aria-hidden={touchLayout && !drawerOpen ? true : undefined}
           inert={touchLayout && !drawerOpen ? true : undefined}
         >
+          {column.collapsible && (
+            <ColumnRail
+              collapsed={column.collapsed}
+              onToggleCollapsed={column.toggle}
+              collapseRef={column.collapseRef}
+              expandRef={column.expandRef}
+              localPlaying={localPlaying}
+              audioLoading={audioLoading}
+              pendingPlay={pendingPlay}
+              onTogglePlay={toggleLocalPlayback}
+            />
+          )}
+          <div className="control-panel-body" inert={column.collapsed || undefined}>
           <DrawerTabs idPrefix={idPrefix} activeTab={drawerTab} onSelectTab={selectDrawerTab} onClose={closeDrawer} />
 
           <div className="drawer-panel" data-panel="mix" {...drawerPanelProps("mix")}>
@@ -1242,8 +1269,10 @@ export function PracticePlayer({
               <button type="button" className="quiet-button drawer-wide-button" onClick={openIndependentMetronome}>開啟獨立節拍器</button>
             ))}
           </div>
+          </div>
         </aside>
       </section>
+      {helpVisible && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
       {playlistNeedsDiscovery && youtubeLibrary.playlist && (
         <div className="youtube-library-loader" aria-hidden="true">
           {/* Keep playlist discovery errors isolated from the visible player's youtubeError banner. */}
