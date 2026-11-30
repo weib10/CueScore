@@ -34,6 +34,7 @@ import {
   type YouTubeLibrary,
 } from "./youtubeTypes";
 import type { LayoutMode } from "./useLayoutMode";
+import { useScreenAwake } from "./useScreenAwake";
 
 export type PracticeSongData = {
   song: {
@@ -161,6 +162,7 @@ export function PracticePlayer({
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
+  const awake = useScreenAwake(true);
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
   const hasRecognizedScore = Boolean(song.musicXml?.trim());
   const allEvents = useMemo(
@@ -1049,6 +1051,9 @@ export function PracticePlayer({
           {practiceStatusError && <div className="player-message error" role="alert">{practiceStatusError}</div>}
           {youtubeError && <div className="player-message error" role="alert">{youtubeError}</div>}
           {youtubeNotice && <div className="player-message" role="status">{youtubeNotice}</div>}
+          {awake.showTip && (
+            <div className="player-message" role="status">請把自動鎖定調長 <button type="button" onClick={awake.dismissTip}>知道了</button></div>
+          )}
 
           <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songBpm={song.bpm} onChangeBpm={changeBpm} />
 

@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import test from "node:test";
+import { createHookRuntime } from "./hookRuntime.mjs";
+
+const hookUrl = new URL("../app/useScreenAwake.ts", import.meta.url);
+const clipUrl = new URL("../app/noSleepClip.ts", import.meta.url);
+const playerUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = async (turns = 6) => {
+  for (let i = 0; i < turns; i += 1) await settled();
+};
+
+function transpile(source, fileName) {
+  return ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName,
+  }).outputText;
+}
+
+/** noSleepClip.ts and useScreenAwake.ts in a fresh vm context (so the page-wide clip starts out empty). */
+async function loadAwake({ globals = {}, reactHooks = { useCallback() {}, useEffect() {}, useRef() {}, useState() {} } } = {}) {
+  const context = vm.createContext({ console, ...globals });
+  const synthetic = (exports) => new vm.SyntheticModule(Object.keys(exports), function initialize() {
+    for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+  }, { context });
+  const clip = new vm.SourceTextModule(transpile(await readFile(clipUrl, "utf8"), "noSleepClip.ts"), {
+    context,
+    identifier: clipUrl.href,
+  });
+  await clip.link(() => { throw new Error("noSleepClip.ts has no imports"); });
+  await clip.evaluate();
+  const react = synthetic(reactHooks);
+  const hook = new vm.SourceTextModule(transpile(await readFile(hookUrl, "utf8"), "useScreenAwake.ts"), {
+    context,
+    identifier: hookUrl.href,
+  });
+  await hook.link((specifier) => {
+    if (specifier === "react") return react;
+    if (specifier === "./noSleepClip") return clip;
+    throw new Error(`Unexpected import in useScreenAwake.ts: ${specifier}`);
+  });
+  await hook.evaluate();
+  return { awake: hook.namespace, clip: clip.namespace };
+}
+
+/**
+ * A document with the little the hook touches. Its video starts like a real one under the
+ * autoplay policy: play() is refused unless it is called while a gesture event is being
+ * dispatched (doc.tap), or until the element has been played once from a gesture.
+ */
+function fakeDocument({ playMode = "gesture" } = {}) {
+  const listeners = [];
+  const doc = {
+    visibilityState: "visible",
+    videos: [],
+    inGesture: false,
+    playMode, // "gesture": needs a tap, "reject": never plays, "ok": always plays
+    listeners,
+    addEventListener(type, listener, options) {
+      listeners.push({ type, listener, capture: Boolean(options?.capture ?? options) });
+    },
+    removeEventListener(type, listener, options) {
+      const capture = Boolean(options?.capture ?? options);
+      const index = listeners.findIndex((entry) => entry.type === type && entry.listener === listener && entry.capture === capture);
+      if (index >= 0) listeners.splice(index, 1);
+    },
+    createElement(tag) {
+      assert.equal(tag, "video");
+      const attrs = {};
+      const video = {
+        attrs,
+        paused: true,
+        loop: false,
+        muted: true,
+        volume: 0,
+        playsInline: false,
+        src: "",
+        playCalls: 0,
+        pauseCalls: 0,
+        playedFromGesture: false,
+        setAttribute(name, value) { attrs[name] = value; },
+        play() {
+          video.playCalls += 1;
+          const allowed = doc.playMode === "ok" || (doc.playMode === "gesture" && (doc.inGesture || video.playedFromGesture));
+          if (!allowed) return Promise.reject(new Error("NotAllowedError"));
+          if (doc.inGesture) video.playedFromGesture = true;
+          video.paused = false;
+          return Promise.resolve();
+        },
+        pause() { video.pauseCalls += 1; video.paused = true; },
+        // A video that is put into the page would need these; the hook must never call them.
+        appendChild() { assert.fail("the clip must never be inserted into the DOM"); },
+      };
+      doc.videos.push(video);
+      return video;
+    },
+    /** Dispatch a gesture event to the listeners that are registered right now. */
+    tap(type = "touchend") {
+      doc.inGesture = true;
+      try {
+        for (const entry of [...listeners].filter((item) => item.type === type)) entry.listener({ type });
+      } finally {
+        doc.inGesture = false;
+      }
+    },
+    gestureListenerCount() {
+      return listeners.filter((entry) => entry.type !== "visibilitychange").length;
+    },
+    visibilityListenerCount() {
+      return listeners.filter((entry) => entry.type === "visibilitychange").length;
+    },
+    setVisibility(state) {
+      doc.visibilityState = state;
+      for (const entry of [...listeners].filter((item) => item.type === "visibilitychange")) entry.listener({ type: "visibilitychange" });
+    },
+  };
+  return doc;
+}
+
+function fakeWakeLock({ mode = "ok" } = {}) {
+  const lock = {
+    mode,
+    requests: 0,
+    sentinels: [],
+    pending: null, // when set, request() waits for resolvePending()
+    request(type) {
+      assert.equal(type, "screen");
+      lock.requests += 1;
+      const settle = () => {
+        if (lock.mode === "reject") return Promise.reject(new Error("NotAllowedError"));
+        const sentinel = { released: false, release() { sentinel.released = true; return Promise.resolve(); } };
+        lock.sentinels.push(sentinel);
+        return Promise.resolve(sentinel);
+      };
+      if (!lock.pending) return settle();
+      return new Promise((resolve, reject) => {
+        lock.resolvePending = () => settle().then(resolve, reject);
+      });
+    },
+  };
+  return lock;
+}
+
+function fakeStorage({ throws = false } = {}) {
+  const data = new Map();
+  return {
+    data,
+    getItem(key) { if (throws) throw new Error("denied"); return data.has(key) ? data.get(key) : null; },
+    setItem(key, value) { if (throws) throw new Error("denied"); data.set(key, String(value)); },
+  };
+}
+
+/** Run createScreenAwake directly against fakes and collect what it reports. */
+async function startController({ doc = fakeDocument(), wakeLock = null, storage = fakeStorage(), loaded } = {}) {
+  const { awake } = loaded ?? await loadAwake();
+  const status = { state: "off", showTip: false, history: [] };
+  const controller = awake.createScreenAwake({ doc, wakeLock, storage }, (patch) => {
+    Object.assign(status, patch);
+    if (patch.state) status.history.push(patch.state);
+  });
+  controller.start();
+  await flush();
+  return { awake, doc, wakeLock, storage, status, controller };
+}
+
+test("the clip is an MP4 data URI with both a video and an audio track", async () => {
+  const { clip } = await loadAwake();
+  const uri = clip.NOSLEEP_AUDIO_MP4_DATA_URI;
+  assert.ok(uri.startsWith("data:video/mp4;base64,"));
+  const bytes = Buffer.from(uri.slice("data:video/mp4;base64,".length), "base64");
+  assert.ok(bytes.length > 3000 && bytes.length < 5000, `about 4 KB, got ${bytes.length}`);
+  assert.equal(bytes.subarray(4, 12).toString("latin1"), "ftypisom");
+  // Both a video track and an audio track: the variant without sound did not hold the screen awake.
+  assert.ok(bytes.includes(Buffer.from("vide", "latin1")), "video track");
+  assert.ok(bytes.includes(Buffer.from("soun", "latin1")), "audio track");
+  assert.ok(bytes.includes(Buffer.from("mp4a", "latin1")), "AAC sample entry");
+});
+
+test("the wake lock is used when the page is secure and the API exists; no clip, no listeners", async () => {
+  const wakeLock = fakeWakeLock();
+  const { doc, status } = await startController({ wakeLock });
+  assert.equal(status.state, "wakelock");
+  assert.equal(wakeLock.requests, 1);
+  assert.equal(doc.videos.length, 0, "no video is created");
+  assert.equal(doc.gestureListenerCount(), 0, "no tap listener is needed");
+  assert.equal(status.showTip, false);
+});
+
+test("the hook hands the wake lock over only in a secure context", async () => {
+  for (const [secure, expected] of [[true, "wakelock"], [false, "waiting"]]) {
+    const runtime = createHookRuntime();
+    const doc = fakeDocument();
+    const { awake } = await loadAwake({
+      reactHooks: runtime.hooks,
+      globals: { window: { isSecureContext: secure }, document: doc, navigator: { wakeLock: fakeWakeLock() }, sessionStorage: fakeStorage() },
+    });
+    let latest = null;
+    const render = () => runtime.render(() => { latest = awake.useScreenAwake(true); }, {});
+    render();
+    await flush();
+    render();
+    assert.equal(latest.state, expected, `isSecureContext=${secure}`);
+  }
+});
+
+test("without a wake lock the clip waits for a tap: nothing is created or played before it", async () => {
+  const { doc, status } = await startController();
+  assert.equal(status.state, "waiting");
+  assert.equal(doc.videos.length, 0, "the video is created lazily, on the first tap");
+  assert.deepEqual(doc.listeners.map((entry) => entry.type).sort(), ["click", "keydown", "touchend", "visibilitychange"]);
+  assert.ok(doc.listeners.filter((entry) => entry.type !== "visibilitychange").every((entry) => entry.capture), "capture phase");
+  assert.ok(!doc.listeners.some((entry) => entry.type === "pointerdown"), "pointerdown is not a gesture for touch on iOS");
+
+  doc.tap("touchend");
+  await flush();
+  assert.equal(status.state, "video");
+  assert.equal(doc.videos.length, 1);
+  const video = doc.videos[0];
+  assert.equal(video.playCalls, 1);
+  assert.equal(video.paused, false);
+  assert.equal(video.attrs.title, "No Sleep");
+  assert.equal(video.attrs.playsinline, "");
+  assert.equal(video.playsInline, true);
+  assert.equal(video.loop, true);
+  assert.equal(video.muted, false, "the clip has sound; a muted one does not hold the screen awake");
+  assert.equal(video.volume, 1);
+  assert.ok(video.src.startsWith("data:video/mp4;base64,"));
+  assert.equal(doc.gestureListenerCount(), 0, "the tap listeners are gone once it plays");
+  doc.tap("click");
+  assert.equal(video.playCalls, 1, "a later tap does nothing");
+});
+
+test("one tap that fires touchend and then click starts the clip once", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  doc.tap("click"); // before the first play() has settled
+  await flush();
+  assert.equal(doc.videos.length, 1);
+  assert.equal(doc.videos[0].playCalls, 1);
+  assert.equal(status.state, "video");
+});
+
+test("the clip is also used when the wake lock request is refused", async () => {
+  const wakeLock = fakeWakeLock({ mode: "reject" });
+  const { doc, status } = await startController({ wakeLock });
+  assert.equal(wakeLock.requests, 1);
+  assert.equal(status.state, "waiting");
+  doc.tap("click");
+  await flush();
+  assert.equal(status.state, "video");
+});
+
+test("coming back to the foreground asks for the wake lock again, and not while hidden", async () => {
+  const wakeLock = fakeWakeLock();
+  const { doc, status } = await startController({ wakeLock });
+  assert.equal(wakeLock.requests, 1);
+  doc.setVisibility("hidden");
+  await flush();
+  assert.equal(wakeLock.requests, 1, "nothing to do while hidden");
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(wakeLock.requests, 2);
+  assert.equal(status.state, "wakelock");
+  assert.equal(wakeLock.sentinels[0].released, true, "the old sentinel is let go");
+  assert.equal(wakeLock.sentinels[1].released, false);
+});
+
+test("a wake lock that fails on return falls back to the clip", async () => {
+  const wakeLock = fakeWakeLock();
+  const { doc, status } = await startController({ wakeLock });
+  wakeLock.mode = "reject";
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(status.state, "waiting");
+  doc.tap("touchend");
+  await flush();
+  assert.equal(status.state, "video");
+});
+
+test("coming back with the clip paused resumes it; if play() is refused it waits for the next tap", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  assert.equal(status.state, "video");
+
+  video.paused = true; // the system paused it while the page was hidden
+  doc.setVisibility("hidden");
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(video.playCalls, 2, "resumed");
+  assert.equal(video.paused, false);
+  assert.equal(status.state, "video");
+
+  video.paused = true;
+  doc.playMode = "reject";
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(status.state, "waiting", "re-armed");
+  assert.equal(doc.gestureListenerCount(), 3);
+  assert.equal(status.showTip, false, "a refused resume is not a failure");
+
+  doc.playMode = "gesture";
+  video.playedFromGesture = false;
+  doc.tap("click");
+  await flush();
+  assert.equal(video.playCalls, 4);
+  assert.equal(status.state, "video");
+  assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("visibility does not touch a clip that is still playing", async () => {
+  const { doc } = await startController();
+  doc.tap("touchend");
+  await flush();
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(doc.videos[0].playCalls, 1);
+});
+
+test("stop pauses the clip, removes every listener and reports off", async () => {
+  const { doc, status, controller } = await startController();
+  doc.tap("touchend");
+  await flush();
+  controller.stop();
+  assert.equal(doc.videos[0].paused, true);
+  assert.equal(doc.listeners.length, 0, "no listener is left on the document");
+  assert.equal(status.state, "off");
+  doc.setVisibility("visible");
+  doc.tap("click");
+  await flush();
+  assert.equal(doc.videos[0].playCalls, 1, "nothing restarts after stop");
+});
+
+test("stop while still waiting for a tap removes the tap listeners and never creates a video", async () => {
+  const { doc, controller, status } = await startController();
+  controller.stop();
+  assert.equal(doc.listeners.length, 0);
+  assert.equal(doc.videos.length, 0);
+  assert.equal(status.state, "off");
+});
+
+test("stop releases the wake lock, and a request that settles after stop is released at once", async () => {
+  const wakeLock = fakeWakeLock();
+  const { controller, status } = await startController({ wakeLock });
+  controller.stop();
+  await flush();
+  assert.equal(wakeLock.sentinels[0].released, true);
+  assert.equal(status.state, "off");
+
+  const slow = fakeWakeLock();
+  slow.pending = true;
+  const second = await startController({ wakeLock: slow });
+  second.controller.stop();
+  slow.resolvePending();
+  await flush();
+  assert.equal(slow.sentinels.length, 1);
+  assert.equal(slow.sentinels[0].released, true, "released as soon as it arrived");
+  assert.equal(second.status.state, "off", "a late result does not bring the state back");
+});
+
+test("a play() that settles after stop leaves the clip paused", async () => {
+  const doc = fakeDocument({ playMode: "ok" });
+  let finish;
+  const original = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const video = original(tag);
+    video.play = () => new Promise((resolve) => { finish = () => { video.paused = false; resolve(); }; });
+    return video;
+  };
+  const { controller, status } = await startController({ doc });
+  doc.tap("click");
+  controller.stop();
+  finish();
+  await flush();
+  assert.equal(doc.videos[0].paused, true);
+  assert.equal(status.state, "off");
+});
+
+test("when the tap's play() fails everything has failed: unavailable, one tip, nothing else tried", async () => {
+  const storage = fakeStorage();
+  const doc = fakeDocument({ playMode: "reject" });
+  const { status, awake } = await startController({ doc, storage });
+  assert.equal(status.state, "waiting");
+  assert.equal(status.showTip, false, "no failure before the first tap");
+  doc.tap("touchend");
+  await flush();
+  assert.equal(status.state, "unavailable");
+  assert.equal(status.showTip, true);
+  assert.equal(doc.gestureListenerCount(), 0, "it stops listening");
+  assert.equal(storage.data.size, 1);
+  assert.equal(awake.TIP_STORAGE_KEY.startsWith("cuescore."), true);
+});
+
+test("the tip shows once per page session across mounts, also without a working sessionStorage", async () => {
+  for (const throws of [false, true]) {
+    const storage = fakeStorage({ throws });
+    const loaded = await loadAwake();
+    const first = await startController({ doc: fakeDocument({ playMode: "reject" }), storage, loaded });
+    first.doc.tap("click");
+    await flush();
+    assert.equal(first.status.showTip, true, `first failure, storage throws=${throws}`);
+    first.controller.stop();
+
+    const second = await startController({ doc: fakeDocument({ playMode: "reject" }), storage, loaded });
+    second.doc.tap("click");
+    await flush();
+    assert.equal(second.status.state, "unavailable");
+    assert.equal(second.status.showTip, false, `second failure, storage throws=${throws}`);
+  }
+});
+
+test("without a document there is nothing to try: unavailable", async () => {
+  const { awake } = await loadAwake();
+  const status = {};
+  const controller = awake.createScreenAwake({ doc: null, wakeLock: null, storage: null }, (patch) => Object.assign(status, patch));
+  controller.start();
+  await flush();
+  assert.equal(status.state, "unavailable");
+});
+
+test("a later mount resumes the page's clip without a tap, because the element was started by one", async () => {
+  const loaded = await loadAwake();
+  const doc = fakeDocument();
+  const first = await startController({ doc, loaded });
+  doc.tap("touchend");
+  await flush();
+  first.controller.stop();
+  assert.equal(doc.videos[0].paused, true);
+
+  const second = await startController({ doc, loaded });
+  assert.equal(second.status.state, "video");
+  assert.equal(doc.videos.length, 1, "one element for the whole page");
+  assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("useScreenAwake: starts when mounted, stops when active turns false, and when unmounted", async () => {
+  const runtime = createHookRuntime();
+  const cleanups = [];
+  const hooks = {
+    ...runtime.hooks,
+    useEffect(callback, deps) {
+      return runtime.hooks.useEffect(() => {
+        const cleanup = callback();
+        const entry = { cleanup };
+        cleanups.push(entry);
+        return () => {
+          cleanups.splice(cleanups.indexOf(entry), 1);
+          cleanup?.();
+        };
+      }, deps);
+    },
+  };
+  const doc = fakeDocument();
+  const { awake } = await loadAwake({
+    reactHooks: hooks,
+    globals: { window: { isSecureContext: false }, document: doc, navigator: {}, sessionStorage: fakeStorage() },
+  });
+  let latest = null;
+  const render = (active) => runtime.render(({ active: flag }) => { latest = awake.useScreenAwake(flag); }, { active });
+
+  render(false);
+  await flush();
+  assert.equal(doc.listeners.length, 0, "inactive: nothing registered");
+  assert.equal(latest.state, "off");
+
+  render(true);
+  await flush();
+  render(true);
+  assert.equal(latest.state, "waiting");
+  assert.equal(doc.gestureListenerCount(), 3);
+
+  doc.tap("touchend");
+  await flush();
+  render(true);
+  assert.equal(latest.state, "video");
+  const video = doc.videos[0];
+  assert.equal(video.paused, false);
+
+  render(false);
+  await flush();
+  render(false);
+  assert.equal(video.paused, true, "deactivated: paused");
+  assert.equal(doc.listeners.length, 0);
+  assert.equal(latest.state, "off");
+
+  render(true);
+  await flush();
+  render(true);
+  assert.equal(latest.state, "video", "reactivated: the page's clip is resumed");
+  assert.equal(video.paused, false);
+
+  cleanups.slice().forEach((entry) => entry.cleanup?.()); // unmount
+  assert.equal(video.paused, true, "unmounted: paused");
+  assert.equal(doc.listeners.length, 0);
+});
+
+test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
+  const runtime = createHookRuntime();
+  const doc = fakeDocument({ playMode: "reject" });
+  const { awake } = await loadAwake({
+    reactHooks: runtime.hooks,
+    globals: { window: { isSecureContext: false }, document: doc, navigator: {}, sessionStorage: fakeStorage() },
+  });
+  let latest = null;
+  const render = () => runtime.render(() => { latest = awake.useScreenAwake(true); }, {});
+  render();
+  await flush();
+  render();
+  doc.tap("touchend");
+  await flush();
+  render();
+  assert.equal(latest.state, "unavailable");
+  assert.equal(latest.showTip, true);
+  latest.dismissTip();
+  render();
+  assert.equal(latest.showTip, false);
+  assert.equal(latest.state, "unavailable");
+});
+
+test("PracticePlayer calls useScreenAwake(true) once and shows the tip as a dismissable .player-message", async () => {
+  const player = await readFile(playerUrl, "utf8");
+  assert.equal(player.match(/useScreenAwake\(/g).length, 1);
+  assert.match(player, /const awake = useScreenAwake\(true\);/);
+  assert.match(player, /awake\.showTip && \(\s*<div className="player-message" role="status">請把自動鎖定調長 <button type="button" onClick=\{awake\.dismissTip\}>/);
+});

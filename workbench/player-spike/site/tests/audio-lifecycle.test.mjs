@@ -325,6 +325,7 @@ async function createPlayerSession(harness, audioNamespace) {
       testSong: {},
       timeline: [],
     })],
+    ["./useScreenAwake", syntheticModule(harness.context, { useScreenAwake: () => ({ state: "off", showTip: false, arm() {}, dismissTip() {} }) })],
     ["./YouTubePlayer", syntheticModule(harness.context, { YouTubePlayer: function FakeYouTubePlayer() {} })],
     ["./youtubeTypes", syntheticModule(harness.context, {
       emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),

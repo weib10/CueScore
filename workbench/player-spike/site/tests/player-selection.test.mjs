@@ -192,6 +192,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
       testSong: {},
       timeline: [],
     })],
+    ["./useScreenAwake", syntheticModule(context, { useScreenAwake: () => ({ state: "off", showTip: false, arm() {}, dismissTip() {} }) })],
     ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: youtubePlayerType })],
     ["./youtubeTypes", syntheticModule(context, {
       emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),

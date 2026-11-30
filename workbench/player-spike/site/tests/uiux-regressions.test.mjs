@@ -180,6 +180,7 @@ async function mountPracticePlayer(props) {
       testSong: {},
       timeline: [],
     })],
+    ["./useScreenAwake", syntheticModule(context, { useScreenAwake: () => ({ state: "off", showTip: false, arm() {}, dismissTip() {} }) })],
     ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: function FakeYouTubePlayer() {} })],
     ["./youtubeTypes", syntheticModule(context, {
       emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),

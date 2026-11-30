@@ -1,0 +1,302 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { NOSLEEP_AUDIO_MP4_DATA_URI } from "./noSleepClip";
+
+/**
+ * Keeps the screen from auto-locking while the player is open (spec section 5.4).
+ * Only the two ways that section lists, tried in this order:
+ *   1. navigator.wakeLock.request("screen"), when the page is a secure context and the API exists;
+ *   2. otherwise a short video that has a silent audio track, never inserted into the page.
+ *      Browsers refuse to start media with sound by themselves, so it starts on the
+ *      first tap (touchend, click or keydown) after the player opens.
+ * When both fail nothing else is tried; the hook only offers a one-time tip to lengthen the auto-lock.
+ */
+
+/**
+ * off: not active. waiting: the clip is waiting for a tap. wakelock / video: holding the screen
+ * awake that way. unavailable: both ways failed.
+ */
+export type ScreenAwakeState = "off" | "waiting" | "wakelock" | "video" | "unavailable";
+
+export type ScreenAwakeStatus = { state: ScreenAwakeState; showTip: boolean };
+
+type WakeLockSentinelLike = { release: () => Promise<void> };
+type WakeLockLike = { request: (type: "screen") => Promise<WakeLockSentinelLike> };
+type VideoLike = {
+  paused: boolean;
+  loop: boolean;
+  muted: boolean;
+  volume: number;
+  playsInline: boolean;
+  src: string;
+  setAttribute: (name: string, value: string) => void;
+  play: () => Promise<void> | void;
+  pause: () => void;
+};
+type DocumentLike = {
+  visibilityState?: string;
+  createElement: (tag: "video") => VideoLike;
+  addEventListener: (type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }) => void;
+  removeEventListener: (type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }) => void;
+};
+
+/** What the controller needs from the browser; tests pass fakes. */
+export type ScreenAwakeEnv = {
+  doc: DocumentLike | null;
+  wakeLock: WakeLockLike | null;
+  storage: Pick<Storage, "getItem" | "setItem"> | null;
+};
+
+export const TIP_STORAGE_KEY = "cuescore.screenAwakeTipShown";
+/** The taps that count as a user gesture for starting media on iOS (pointerdown does not for touch). */
+export const GESTURE_EVENTS = ["touchend", "click", "keydown"] as const;
+
+const CAPTURE = { capture: true } as const;
+
+/** One clip for the whole page: an element that was started by a tap may be resumed later without one. */
+let sharedVideo: VideoLike | null = null;
+let tipShownInMemory = false;
+
+function ensureVideo(doc: DocumentLike): VideoLike | null {
+  if (sharedVideo) return sharedVideo;
+  try {
+    const video = doc.createElement("video");
+    video.setAttribute("title", "No Sleep");
+    video.setAttribute("playsinline", "");
+    video.playsInline = true;
+    video.loop = true;
+    video.muted = false;
+    video.volume = 1;
+    video.src = NOSLEEP_AUDIO_MP4_DATA_URI;
+    sharedVideo = video;
+  } catch {
+    sharedVideo = null;
+  }
+  return sharedVideo;
+}
+
+/** True the first time in this page session only; sessionStorage may be missing or throw (private mode). */
+function claimTip(storage: ScreenAwakeEnv["storage"]): boolean {
+  try {
+    if (storage) {
+      if (storage.getItem(TIP_STORAGE_KEY)) return false;
+      storage.setItem(TIP_STORAGE_KEY, "1");
+      return true;
+    }
+  } catch {
+    // Fall through to the in-memory flag.
+  }
+  if (tipShownInMemory) return false;
+  tipShownInMemory = true;
+  return true;
+}
+
+export type ScreenAwakeController = {
+  start: () => void;
+  stop: () => void;
+  /** Start the clip from a user gesture; a no-op unless it is waiting for one. */
+  arm: () => void;
+};
+
+export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<ScreenAwakeStatus>) => void): ScreenAwakeController {
+  let running = false;
+  let current: ScreenAwakeState = "off";
+  let session = 0; // bumped by stop(), so async results of an earlier run are dropped
+  let ticket = 0; // bumped by every acquire(), so only the newest wake-lock request counts
+  let sentinel: WakeLockSentinelLike | null = null;
+  let listening = false;
+  let starting = false;
+
+  const set = (state: ScreenAwakeState) => {
+    current = state;
+    emit({ state });
+  };
+
+  const dropSentinel = () => {
+    const old = sentinel;
+    sentinel = null;
+    if (!old) return;
+    try {
+      void Promise.resolve(old.release()).catch(() => undefined);
+    } catch {
+      // Ignore release errors.
+    }
+  };
+
+  function onGesture() {
+    arm();
+  }
+
+  function listen() {
+    if (listening || !env.doc) return;
+    listening = true;
+    for (const type of GESTURE_EVENTS) env.doc.addEventListener(type, onGesture, CAPTURE);
+  }
+
+  function unlisten() {
+    if (!listening || !env.doc) return;
+    listening = false;
+    for (const type of GESTURE_EVENTS) env.doc.removeEventListener(type, onGesture, CAPTURE);
+  }
+
+  function fail() {
+    unlisten();
+    current = "unavailable";
+    emit({ state: "unavailable", showTip: claimTip(env.storage) });
+  }
+
+  /** play() is called straight from the listener, with nothing awaited before it. */
+  function playClip(video: VideoLike, fromGesture: boolean) {
+    if (starting) return;
+    starting = true;
+    const mySession = session;
+    let result: Promise<void>;
+    try {
+      result = Promise.resolve(video.play());
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    result.then(() => {
+      starting = false;
+      if (!running || mySession !== session) {
+        try { video.pause(); } catch { /* ignore */ }
+        return;
+      }
+      unlisten();
+      set("video");
+    }, () => {
+      starting = false;
+      if (!running || mySession !== session) return;
+      if (fromGesture) {
+        fail();
+      } else {
+        listen();
+        set("waiting");
+      }
+    });
+  }
+
+  function arm() {
+    if (!running || starting || current !== "waiting" || !env.doc) return;
+    const video = ensureVideo(env.doc);
+    if (!video) {
+      fail();
+      return;
+    }
+    playClip(video, true);
+  }
+
+  /** The clip path: resume the page's clip if a tap already started it, else wait for the first tap. */
+  function startClipPath() {
+    if (!env.doc) {
+      fail();
+      return;
+    }
+    if (sharedVideo) {
+      playClip(sharedVideo, false);
+      return;
+    }
+    listen();
+    set("waiting");
+  }
+
+  async function acquire() {
+    const mine = (ticket += 1);
+    const mySession = session;
+    if (env.wakeLock) {
+      try {
+        const next = await env.wakeLock.request("screen");
+        if (!running || mySession !== session || mine !== ticket) {
+          try { void Promise.resolve(next.release()).catch(() => undefined); } catch { /* ignore */ }
+          return;
+        }
+        dropSentinel();
+        sentinel = next;
+        unlisten();
+        set("wakelock");
+        return;
+      } catch {
+        if (!running || mySession !== session || mine !== ticket) return;
+      }
+    }
+    startClipPath();
+  }
+
+  function onVisibility() {
+    if (!running || !env.doc || env.doc.visibilityState !== "visible") return;
+    if (current === "wakelock") {
+      // The system drops the lock while the page is hidden: ask again.
+      dropSentinel();
+      void acquire();
+    } else if (current === "video" && sharedVideo?.paused) {
+      playClip(sharedVideo, false);
+    }
+  }
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      env.doc?.addEventListener("visibilitychange", onVisibility);
+      void acquire();
+    },
+    stop() {
+      if (!running) return;
+      running = false;
+      session += 1;
+      starting = false;
+      env.doc?.removeEventListener("visibilitychange", onVisibility);
+      unlisten();
+      try { sharedVideo?.pause(); } catch { /* ignore */ }
+      dropSentinel();
+      set("off");
+    },
+    arm,
+  };
+}
+
+function browserEnv(): ScreenAwakeEnv {
+  const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { wakeLock?: WakeLockLike }) : null;
+  const secure = typeof window !== "undefined" && window.isSecureContext === true;
+  let storage: ScreenAwakeEnv["storage"] = null;
+  try {
+    storage = typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    storage = null;
+  }
+  return {
+    doc: typeof document !== "undefined" ? (document as unknown as DocumentLike) : null,
+    wakeLock: secure && nav?.wakeLock && typeof nav.wakeLock.request === "function" ? nav.wakeLock : null,
+    storage,
+  };
+}
+
+export type ScreenAwake = ScreenAwakeStatus & {
+  /** Start the clip from a user gesture (the hook also listens for the first tap itself). */
+  arm: () => void;
+  dismissTip: () => void;
+};
+
+/**
+ * Hold the screen awake while `active` is true. Call it once in the player screen; the first tap
+ * after it opens starts the clip when the wake lock is not available.
+ */
+export function useScreenAwake(active: boolean): ScreenAwake {
+  const [status, setStatus] = useState<ScreenAwakeStatus>({ state: "off", showTip: false });
+  const controllerRef = useRef<ScreenAwakeController | null>(null);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const controller = createScreenAwake(browserEnv(), (patch) => setStatus((previous) => ({ ...previous, ...patch })));
+    controllerRef.current = controller;
+    controller.start();
+    return () => {
+      controllerRef.current = null;
+      controller.stop();
+    };
+  }, [active]);
+
+  const arm = useCallback(() => controllerRef.current?.arm(), []);
+  const dismissTip = useCallback(() => setStatus((previous) => ({ ...previous, showTip: false })), []);
+
+  return { ...status, arm, dismissTip };
+}
