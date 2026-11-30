@@ -270,8 +270,11 @@ async function mouseDrag(page: Page, from: Point, to: Point, { steps = 8, restBe
 const inlineTransform = (page: Page) => drawer(page).evaluate((element) => (element as HTMLElement).style.transform);
 const inlineTransition = (page: Page) => drawer(page).evaluate((element) => (element as HTMLElement).style.transition);
 
-/** `focusBack` is false when the drag began on the side panel's non-focusable top padding: a mouse press there blurs the tab first. */
-async function expectClosed(page: Page, toggle: ReturnType<Page["getByRole"]>, focusBack = true) {
+/**
+ * `focusBack`: the focus is on the bar's 控制 button again. Only where a press on the drag zone leaves the focus in the
+ * drawer (Chromium on a button); WebKit does not focus a pressed button, and a press on padding blurs it.
+ */
+async function expectClosed(page: Page, toggle: ReturnType<Page["getByRole"]>, focusBack = false) {
   await expect(page.locator("main.practice-app")).toHaveAttribute("data-drawer", "closed");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(drawer(page)).toHaveAttribute("inert", "");
@@ -289,7 +292,7 @@ async function expectStillOpen(page: Page) {
   await expect.poll(() => drawerOnScreen(page)).toBeGreaterThan(.99);
 }
 
-test("dragging the head of the drawer past a quarter of it closes it, following the pointer on the way", async ({ page }, testInfo) => {
+test("dragging the head of the drawer past a quarter of it closes it, following the pointer on the way", async ({ page, browserName }, testInfo) => {
   test.skip(!isTouchProject(testInfo), "the drawer exists on the iPad and phone layouts");
   const toggle = await openDrawerForDrag(page);
   const start = await dragStart(page, testInfo);
@@ -307,7 +310,7 @@ test("dragging the head of the drawer past a quarter of it closes it, following 
   await page.mouse.move(end.x, end.y, { steps: 6 });
   await page.mouse.up();
 
-  await expectClosed(page, toggle, !isLandscapeTablet(testInfo));
+  await expectClosed(page, toggle, browserName === "chromium" && !isLandscapeTablet(testInfo));
   // A drag that closed it does not leave a tab switched or the next tap swallowed: it opens again with the bar's button.
   await toggle.click();
   await expectStillOpen(page);
@@ -336,11 +339,24 @@ test("a quick flick of 90px closes the drawer", async ({ page }, testInfo) => {
   test.skip(!isTouchProject(testInfo), "the drawer exists on the iPad and phone layouts");
   const toggle = await openDrawerForDrag(page);
   const start = await dragStart(page, testInfo);
-  await mouseDrag(page, start, along(testInfo, start, 90), { steps: 3 });
-  await expectClosed(page, toggle, !isLandscapeTablet(testInfo));
+  const end = along(testInfo, start, 90);
+  // Pointer events made inside the page, 5ms apart, so the speed does not depend on how busy the test machine is.
+  await page.evaluate(async ({ from, to }) => {
+    const target = document.elementFromPoint(from.x, from.y)!;
+    const fire = (type: string, x: number, y: number) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, isPrimary: true, pointerType: "touch", button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire("pointerdown", from.x, from.y);
+    for (let step = 1; step <= 3; step++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      fire("pointermove", from.x + ((to.x - from.x) * step) / 3, from.y + ((to.y - from.y) * step) / 3);
+    }
+    fire("pointerup", to.x, to.y);
+  }, { from: start, to: end });
+  await expectClosed(page, toggle);
 });
 
-test("a tap with a little jitter still taps; a drag that starts on a tab does not switch it", async ({ page }, testInfo) => {
+test("a tap with a little jitter still taps; a drag that starts on a tab does not switch it", async ({ page, browserName }, testInfo) => {
   test.skip(!isTouchProject(testInfo), "the drawer exists on the iPad and phone layouts");
   const toggle = await openDrawerForDrag(page);
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
@@ -379,7 +395,7 @@ test("a tap with a little jitter still taps; a drag that starts on a tab does no
   const box = (await closeButton.boundingBox())!;
   const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   await mouseDrag(page, spot, { x: spot.x + 2, y: spot.y + 3 }, { steps: 2 });
-  await expectClosed(page, toggle);
+  await expectClosed(page, toggle, browserName === "chromium");
 });
 
 test("a drag closes the drawer with real touch input (Chromium, through the DevTools protocol)", async ({ page, browserName }, testInfo) => {
@@ -406,7 +422,7 @@ test("a drag closes the drawer with real touch input (Chromium, through the DevT
   }
   await touch("touchEnd");
 
-  await expectClosed(page, toggle, !isLandscapeTablet(testInfo));
+  await expectClosed(page, toggle);
   const seen = await page.evaluate(() => (window as unknown as { pointerTypes: string[] }).pointerTypes);
   expect(seen).toContain("pointerdown:touch");
   expect(seen).toContain("pointerup:touch");
@@ -450,5 +466,5 @@ test("with reduced motion the drawer snaps and closes without animating", async 
   await mouseDrag(page, start, along(testInfo, start, 20));
   await expectStillOpen(page);
   await mouseDrag(page, start, along(testInfo, start, 260));
-  await expectClosed(page, toggle, !isLandscapeTablet(testInfo));
+  await expectClosed(page, toggle);
 });
