@@ -104,6 +104,14 @@ class PublicSourceTests(unittest.TestCase):
                 continue
             self.assertTrue(source_audit.allowed_source_path(Path(relative)), relative)
 
+    def test_every_site_stylesheet_is_joined_into_app_css(self) -> None:
+        # A stylesheet that is not listed would pass the source allowlist but never reach app.css.
+        root = source_audit.RELEASE_FILES_PATH.parent
+        listed = RELEASE_FILES["release"]["concatenatedSiteFiles"]["app.css"]
+        self.assertEqual(len(listed), len(set(listed)))
+        found = {path.relative_to(root).as_posix() for path in (root / "workbench/player-spike/site/app").rglob("*.css")}
+        self.assertEqual(found, set(listed))
+
     def test_site_directory_rules_do_not_shadow_public_assets(self) -> None:
         self.assertNotIn("public", source_audit.SITE_DIRECTORY_SUFFIXES)
 
