@@ -15,6 +15,7 @@ import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
+import { effectiveZoom, readStoredZoom, writeStoredZoom, zoomAttribute, type ScoreZoom } from "./scoreZoom";
 import { ScoreToolbar } from "./ScoreToolbar";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { TempoCard } from "./TempoCard";
@@ -230,6 +231,7 @@ export function PracticePlayer({
   const [loopStart, setLoopStart] = useState<number | null>(null);
   const [loopEnd, setLoopEnd] = useState<number | null>(null);
   const [displayMode, setDisplayMode] = useState<"page" | "continuous">("page");
+  const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
   const [showTotalScore, setShowTotalScore] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
@@ -259,6 +261,7 @@ export function PracticePlayer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("mix");
   const touchLayout = layoutMode !== "desktop";
+  const scoreZoom = effectiveZoom(savedZoom, layoutMode);
   // Desktop only: the collapsible right column and the keyboard shortcut help.
   const column = useColumnCollapse(layoutMode);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -903,6 +906,11 @@ export function PracticePlayer({
     saveSettings({ displayMode: mode });
   };
 
+  const changeScoreZoom = (zoom: ScoreZoom) => {
+    setSavedZoom(zoom);
+    writeStoredZoom(zoom);
+  };
+
   const changeClarinetVolume = (value: number) => {
     if (value > 0) lastClarinetVolumeRef.current = value;
     setClarinetVolume(value);
@@ -1082,7 +1090,7 @@ export function PracticePlayer({
             onDisplayModeChange={changeDisplayMode}
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
-          <div className="score-viewport">
+          <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
             {scoreView === "recognized" && song.musicXml ? (
               <RecognizedScore
                 musicXml={song.musicXml}
@@ -1099,6 +1107,7 @@ export function PracticePlayer({
                 currentMeasureId={currentOccurrence.printedMeasureId}
                 progress={measureProgress}
                 displayMode={displayMode}
+                zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
                 onPageCount={setPdfPageCount}
               />
@@ -1258,6 +1267,8 @@ export function PracticePlayer({
               totalPdfUrl={song.totalPdfUrl}
               knownPageCount={knownPageCount}
               displayMode={displayMode}
+              zoom={scoreZoom}
+              onZoomChange={touchLayout ? changeScoreZoom : undefined}
               onShowTotalScore={() => setShowTotalScore(true)}
               onScoreViewChange={setScoreView}
               onDisplayModeChange={changeDisplayMode}

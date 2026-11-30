@@ -150,9 +150,11 @@ export async function expectPageImageLoaded(page: Page, pageNumber: number): Pro
  * Everything that can scroll sideways: the page itself, plus any element whose
  * overflow-x lets it scroll and whose content is wider than its box. Each entry
  * names the element and how many CSS pixels it overflows; [] means none.
+ * `exceptScoreViewport` leaves out the one element that may: the score area, which scrolls
+ * sideways when the score is zoomed in. Nothing else, and not the page, is ever excused.
  */
-export function horizontalScrollers(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
+export function horizontalScrollers(page: Page, { exceptScoreViewport = false } = {}): Promise<string[]> {
+  return page.evaluate((skipScoreViewport) => {
     const found: string[] = [];
     const root = document.scrollingElement ?? document.documentElement;
     const pageOverflow = Math.max(root.scrollWidth, document.body.scrollWidth) - root.clientWidth;
@@ -160,6 +162,7 @@ export function horizontalScrollers(page: Page): Promise<string[]> {
     for (const element of Array.from(document.body.querySelectorAll<HTMLElement>("*"))) {
       const overflowX = getComputedStyle(element).overflowX;
       if (overflowX !== "auto" && overflowX !== "scroll") continue;
+      if (skipScoreViewport && element.matches(".score-viewport")) continue;
       const extra = element.scrollWidth - element.clientWidth;
       if (extra > 0 && element.offsetParent !== null) {
         const name = element.className && typeof element.className === "string"
@@ -169,5 +172,5 @@ export function horizontalScrollers(page: Page): Promise<string[]> {
       }
     }
     return found;
-  });
+  }, exceptScoreViewport);
 }

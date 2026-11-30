@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { pdfRenderScale } from "./scoreZoom";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -17,6 +18,8 @@ type PdfScoreProps = {
   onMeasureClick: (measureId: string) => void;
   pageNumber?: number;
   onPageCount?: (count: number) => void;
+  /** Percent (75, 100, 125, 150). CSS sizes the page boxes; here it re-centres the current bar and sizes PDF canvases for the zoomed box. */
+  zoom?: number;
 };
 
 const measureIds = (measure: MeasureRect): string[] => measure.printedMeasureIds ?? [measure.printedMeasureId];
@@ -24,6 +27,17 @@ const isActiveMeasure = (measure: MeasureRect, currentMeasureId: string): boolea
   measureIds(measure).includes(currentMeasureId)
 );
 const activeMeasureSelector = (currentMeasureId: string): string => `[data-measure-ids~="${currentMeasureId}"]`;
+/**
+ * CSS cannot read an image's shape, so the page box is told its own (--page-aspect). A zoomed page
+ * is sized from it and the slot's size, not from how many pixels the picture happens to have.
+ */
+const noteAspect = (box: HTMLElement | null | undefined, width: number, height: number): void => {
+  if (width > 0 && height > 0) box?.style?.setProperty("--page-aspect", String(width / height));
+};
+/** Centre the bar; once zoomed in, sideways as well, because the page can be wider than the screen. */
+const scrollToBar = (zoom: number | undefined): ScrollIntoViewOptions => (
+  { block: "center", behavior: "smooth", ...(zoom !== undefined && zoom !== 100 ? { inline: "center" } : {}) }
+);
 
 function PageTurnBar({
   activePageIndex,
@@ -134,6 +148,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
 
   const syncImageState = useCallback((pageIndex: number, img: HTMLImageElement | null) => {
     if (!img || !img.complete) return;
+    noteAspect(img.parentElement, img.naturalWidth, img.naturalHeight);
     markPageStatus(pageIndex, img.naturalWidth > 0 ? "loaded" : "error");
   }, [markPageStatus]);
 
@@ -203,8 +218,8 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
       hotspot = documentRef.current?.querySelector?.(visibleSelector)
         ?? window.document?.querySelector?.(visibleSelector);
     }
-    hotspot?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber]);
+    hotspot?.scrollIntoView(scrollToBar(props.zoom));
+  }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber, props.zoom]);
 
   return (
     <div className={`pdf-document mode-${props.displayMode}`} ref={documentRef}>
@@ -258,7 +273,11 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
                   ref={imgRefCallbacks[pageIndex]}
                   src={pageUrl}
                   alt={`樂譜第 ${pageIndex + 1} 頁`}
-                  onLoad={() => markPageStatus(pageIndex, "loaded")}
+                  onLoad={(event) => {
+                    const img = event?.currentTarget;
+                    if (img) noteAspect(img.parentElement, img.naturalWidth, img.naturalHeight);
+                    markPageStatus(pageIndex, "loaded");
+                  }}
                   onError={() => markPageStatus(pageIndex, "error")}
                 />
                 {!isLoading && (
@@ -303,6 +322,7 @@ function PdfPage({
   measures,
   currentMeasureId,
   progress,
+  zoomed,
   onMeasureClick,
 }: {
   document: PDFDocumentProxy;
@@ -310,6 +330,8 @@ function PdfPage({
   measures: MeasureRect[];
   currentMeasureId: string;
   progress: number;
+  /** Zoomed pages are sized by CSS from their own shape, so the canvas is rendered for the page box itself. */
+  zoomed: boolean;
   onMeasureClick: (measureId: string) => void;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -322,20 +344,25 @@ function PdfPage({
     let cancelled = false;
     let renderTask: RenderTask | null = null;
     let renderVersion = 0;
+    let renderedFor = "";
 
     const render = async () => {
+      const cssWidth = Math.max(300, (zoomed ? shell.clientWidth : shell.parentElement?.clientWidth) || shell.clientWidth);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Zoomed, the page box is observed too and its own size changes re-enter here: keep the render already made or under way at this size.
+      if (zoomed && renderedFor === `${cssWidth}x${dpr}`) return;
+      renderedFor = `${cssWidth}x${dpr}`;
       const version = ++renderVersion;
       renderTask?.cancel();
       renderTask = null;
       const page = await document.getPage(pageIndex + 1);
       const baseViewport = page.getViewport({ scale: 1 });
-      const cssWidth = Math.max(300, shell.parentElement?.clientWidth || shell.clientWidth);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const viewport = page.getViewport({ scale: cssWidth * dpr / baseViewport.width });
+      const viewport = page.getViewport({ scale: pdfRenderScale(cssWidth, dpr, baseViewport.width, baseViewport.height) });
       if (cancelled || version !== renderVersion) return;
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
       shell.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
+      noteAspect(shell, viewport.width, viewport.height);
       renderTask = page.render({ canvas, viewport });
       try {
         await renderTask.promise;
@@ -346,13 +373,14 @@ function PdfPage({
 
     const observer = new ResizeObserver(() => void render());
     observer.observe(shell.parentElement ?? shell);
+    if (zoomed) observer.observe(shell);
     void render();
     return () => {
       cancelled = true;
       renderTask?.cancel();
       observer.disconnect();
     };
-  }, [document, pageIndex]);
+  }, [document, pageIndex, zoomed]);
 
   return (
     <div className="pdf-page" ref={shellRef} data-page={pageIndex + 1}>
@@ -434,8 +462,8 @@ function PdfDocumentScore(props: PdfScoreProps) {
   useEffect(() => {
     if (!document) return;
     const hotspot = window.document?.querySelector?.(activeMeasureSelector(props.currentMeasureId));
-    hotspot?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [document, props.currentMeasureId, props.displayMode]);
+    hotspot?.scrollIntoView(scrollToBar(props.zoom));
+  }, [document, props.currentMeasureId, props.displayMode, props.zoom]);
 
   if (error) return <div className="score-error" role="alert">樂譜載入失敗：{error}</div>;
   if (!document) return <div className="score-loading"><span />正在準備原譜…</div>;
@@ -470,6 +498,7 @@ function PdfDocumentScore(props: PdfScoreProps) {
             measures={props.measures.filter((measure) => measure.pageIndex === pageIndex)}
             currentMeasureId={props.currentMeasureId}
             progress={props.progress}
+            zoomed={props.zoom !== undefined && props.zoom !== 100}
             onMeasureClick={props.onMeasureClick}
           />
         </div>

@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import test from "node:test";
+import { compileScoreZoom } from "./playerParts.mjs";
+
+async function loadZoom() {
+  const context = vm.createContext({});
+  return (await compileScoreZoom(context)).namespace;
+}
+
+const fakeStorage = (initial = {}) => {
+  const values = { ...initial };
+  return {
+    values,
+    getItem: (key) => (key in values ? values[key] : null),
+    setItem: (key, value) => { values[key] = String(value); },
+  };
+};
+
+test("the levels are 75, 100, 125 and 150, and 100 is the default", async () => {
+  const zoom = await loadZoom();
+  assert.deepEqual([...zoom.ZOOM_LEVELS], [75, 100, 125, 150]);
+  assert.equal(zoom.DEFAULT_ZOOM, 100);
+});
+
+test("parseZoom accepts a level as a number or a string and falls back to 100", async () => {
+  const { parseZoom } = await loadZoom();
+  for (const level of [75, 100, 125, 150]) {
+    assert.equal(parseZoom(level), level);
+    assert.equal(parseZoom(String(level)), level);
+  }
+  for (const bad of [null, undefined, "", "abc", "110", 0, -125, 200, NaN, {}, [125], "125%"]) {
+    assert.equal(parseZoom(bad), 100, String(bad));
+  }
+});
+
+test("effectiveZoom is always 100 on the desktop layout and the saved level on the iPad and phone", async () => {
+  const { effectiveZoom } = await loadZoom();
+  for (const level of [75, 100, 125, 150]) {
+    assert.equal(effectiveZoom(level, "desktop"), 100);
+    assert.equal(effectiveZoom(level, "tablet"), level);
+    assert.equal(effectiveZoom(level, "mobile"), level);
+  }
+});
+
+test("the level is stored once per device under one key and read back", async () => {
+  const { readStoredZoom, writeStoredZoom, zoomStorageKey } = await loadZoom();
+  const storage = fakeStorage();
+  assert.equal(readStoredZoom(storage), 100, "nothing stored yet");
+  writeStoredZoom(150, storage);
+  assert.deepEqual(storage.values, { [zoomStorageKey]: "150" });
+  assert.equal(readStoredZoom(storage), 150);
+  assert.equal(readStoredZoom(fakeStorage({ [zoomStorageKey]: "999" })), 100, "an unknown value is ignored");
+});
+
+test("storage that is missing or throws never breaks the player", async () => {
+  const { readStoredZoom, writeStoredZoom } = await loadZoom();
+  const blocked = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("blocked"); },
+  };
+  assert.equal(readStoredZoom(blocked), 100);
+  assert.equal(readStoredZoom(null), 100);
+  assert.doesNotThrow(() => writeStoredZoom(125, blocked));
+  assert.doesNotThrow(() => writeStoredZoom(125, null));
+});
+
+test("the default storage is the page's localStorage, and absent without one", async () => {
+  const context = vm.createContext({});
+  const none = (await compileScoreZoom(context)).namespace;
+  assert.equal(none.readStoredZoom(), 100, "no localStorage in this context");
+  const withStorage = vm.createContext({ localStorage: fakeStorage({ "score-zoom": "75" }) });
+  assert.equal((await compileScoreZoom(withStorage)).namespace.readStoredZoom(), 75);
+});
+
+test("zoomAttribute is absent at 100% so the score keeps its original styles", async () => {
+  const { zoomAttribute } = await loadZoom();
+  assert.equal(zoomAttribute(100), undefined);
+  assert.equal(zoomAttribute(75), "75");
+  assert.equal(zoomAttribute(125), "125");
+  assert.equal(zoomAttribute(150), "150");
+});
+
+test("pdfRenderScale renders at css width times pixel ratio, unchanged until the pixel cap", async () => {
+  const { pdfRenderScale, MAX_CANVAS_PIXELS } = await loadZoom();
+  // A4-ish page, 870 css px wide on a 2x screen: the size the player renders today.
+  assert.equal(pdfRenderScale(870, 2, 595, 842), (870 * 2) / 595);
+  assert.equal(pdfRenderScale(300, 1, 600, 800), .5);
+  // 150% on an iPad in continuous mode: 1305 css px at 2x would be about 9.6 million pixels, still allowed.
+  const iPad150 = pdfRenderScale(1305, 2, 595, 842);
+  assert.equal(iPad150, (1305 * 2) / 595);
+  assert.ok(595 * 842 * iPad150 * iPad150 < MAX_CANVAS_PIXELS);
+});
+
+test("pdfRenderScale holds a canvas to the pixel cap and keeps the page's shape", async () => {
+  const { pdfRenderScale, MAX_CANVAS_PIXELS } = await loadZoom();
+  const scale = pdfRenderScale(2400, 3, 595, 842);
+  const pixels = 595 * 842 * scale * scale;
+  assert.ok(Math.abs(pixels - MAX_CANVAS_PIXELS) < 1, `${pixels} should sit at the cap`);
+  assert.ok(scale < (2400 * 3) / 595, "scaled below the wanted size");
+  assert.equal(pdfRenderScale(2400, 3, 595, 842, 1e12), (2400 * 3) / 595, "no cap in the way");
+});

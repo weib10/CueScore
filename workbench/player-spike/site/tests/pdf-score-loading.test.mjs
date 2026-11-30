@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+import { compileScoreZoom } from "./playerParts.mjs";
 
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
 
@@ -40,6 +41,7 @@ async function mountPdfScore({ querySelector } = {}) {
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
