@@ -1,5 +1,7 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { expect, expectKnownIssue, openLibrary, openSong, songWithPages, test } from "./fixtures";
+import {
+  expect, expectKnownIssue, isTouchProject, openLibrary, openSong, songWithPages, test, visiblePlayButton,
+} from "./fixtures";
 
 // The Phase 2 acceptance bar for the three layouts. Each check is its own test, so
 // an expected failure in one project cannot hide another; checks that fail today are
@@ -14,9 +16,6 @@ function expectedLayout(testInfo: TestInfo): Layout {
   if (viewport === "phone") return "mobile";
   return "tablet";
 }
-
-/** The iPad and phone projects emulate a touch screen: (pointer: coarse) holds there. */
-const isTouchProject = (testInfo: TestInfo) => !testInfo.project.name.endsWith("-desktop");
 
 test("library root carries this device's data-layout", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "library-data-layout");
@@ -84,10 +83,22 @@ test("the player's key controls are not covered by anything", async ({ page }, t
   await openSong(page, songWithPages(3));
   const controls = [
     { name: "back to library", locator: page.getByRole("button", { name: "返回曲庫", exact: true }) },
-    { name: "play/pause", locator: page.locator(".local-transport-card .play-button") },
+    { name: "play/pause", locator: visiblePlayButton(page) },
     { name: "previous measure", locator: page.getByRole("button", { name: "上一小節", exact: true }) },
     { name: "next measure", locator: page.getByRole("button", { name: "下一小節", exact: true }) },
   ];
+  if (isTouchProject(testInfo)) {
+    // The iPad and phone bar: the drawer button, BPM −/+ and the A–B loop.
+    const bar = page.locator("header.topbar");
+    const loop = bar.getByRole("group", { name: "樂譜 A–B 循環", exact: true });
+    controls.push(
+      { name: "control drawer", locator: bar.getByRole("button", { name: "控制", exact: true }) },
+      { name: "BPM minus", locator: bar.getByRole("button", { name: "BPM 減一", exact: true }) },
+      { name: "BPM plus", locator: bar.getByRole("button", { name: "BPM 加一", exact: true }) },
+      { name: "loop A", locator: loop.getByRole("button", { name: /^A / }) },
+      { name: "loop B", locator: loop.getByRole("button", { name: /^B / }) },
+    );
+  }
   // The practice-status switch exists only where the layout shows it (knownIssues.ts lists where it does not).
   for (const button of await page.getByRole("group", { name: "練習狀態", exact: true }).getByRole("button").all()) {
     if (await button.isVisible()) controls.push({ name: `practice status ${await button.textContent()}`, locator: button });
@@ -116,7 +127,7 @@ test("rotating the iPad keeps the player mounted and playing", async ({ page }, 
   // An expando property survives only as long as the DOM node does; a remount replaces the node.
   const tagged = await page.evaluate(() => {
     const names: string[] = [];
-    for (const selector of ["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-player-shell"]) {
+    for (const selector of ["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section", ".youtube-player-shell"]) {
       const element = document.querySelector(selector) as (Element & { cuescoreMountTag?: string }) | null;
       if (!element) continue;
       element.cuescoreMountTag = selector;
@@ -124,11 +135,11 @@ test("rotating the iPad keeps the player mounted and playing", async ({ page }, 
     }
     return names;
   });
-  expect(tagged, "elements tagged before rotating").toEqual(expect.arrayContaining(["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document"]));
+  expect(tagged, "elements tagged before rotating").toEqual(expect.arrayContaining(["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section"]));
 
   // Playwright's WebKit build for Windows has no Web Audio: check identity only there, as the play test does.
   const hasWebAudio = await page.evaluate(() => typeof window.AudioContext === "function");
-  const playButton = page.locator(".local-transport-card .play-button");
+  const playButton = visiblePlayButton(page);
   const position = page.locator(".local-transport-card input.timeline-slider");
   if (hasWebAudio) {
     await playButton.click();

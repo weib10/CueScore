@@ -100,6 +100,32 @@ export async function openSongFromLibrary(page: Page, song: FixtureSong): Promis
   await expectPageImageLoaded(page, 1);
 }
 
+/** The iPad and phone projects emulate a touch screen: (pointer: coarse) holds there, and the player has a bar and a drawer. */
+export const isTouchProject = (testInfo: TestInfo) => !testInfo.project.name.endsWith("-desktop");
+
+/**
+ * The score's play/pause button the user can see: in the side panel on the desktop, in the bar on
+ * the iPad and phone (the side panel's copy is hidden there, and the bar's on the desktop).
+ */
+export function visiblePlayButton(page: Page) {
+  return page.locator(".play-button").filter({ visible: true });
+}
+
+/** The player's control drawer on the iPad and phone. */
+export function drawer(page: Page) {
+  return page.locator("aside.control-panel");
+}
+
+/** On the iPad and phone: open the control drawer from the bar and switch to one of its tabs. */
+export async function openDrawerTab(page: Page, tab: "混音" | "YouTube" | "練習與譜面" | "獨立節拍器"): Promise<void> {
+  const toggle = page.getByRole("button", { name: "控制", exact: true });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(drawer(page)).not.toHaveAttribute("inert", /.*/);
+  await page.getByRole("tab", { name: tab, exact: true }).click();
+  await expect(page.getByRole("tab", { name: tab, exact: true })).toHaveAttribute("aria-selected", "true");
+}
+
 /** From the player, go back to the library. */
 export async function backToLibrary(page: Page): Promise<void> {
   await page.getByRole("button", { name: "返回曲庫" }).click();

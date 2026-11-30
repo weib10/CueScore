@@ -1,6 +1,6 @@
 import {
   expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers,
-  openLibrary, openSong, readOnlySongs, songCard, songWithPages, test,
+  openLibrary, openSong, readOnlySongs, songCard, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
 // Library -> open the three-page song -> play / pause -> next page -> no sideways scrolling.
@@ -32,7 +32,7 @@ test("play then pause switches the transport state", async ({ page }, testInfo) 
   // Playwright's WebKit build for Windows ships without Web Audio; real iPad Safari has it.
   const hasWebAudio = await page.evaluate(() => typeof window.AudioContext === "function");
   test.skip(!hasWebAudio, "this browser build has no Web Audio (AudioContext is undefined), so nothing can play");
-  const playButton = page.locator(".transport .play-button");
+  const playButton = visiblePlayButton(page);
   // While the instrument samples load the button reads "load then play"; it becomes "pause" once playing.
   await expect(playButton).toHaveAttribute("aria-label", /播放樂譜|開始播放/);
   await playButton.click();

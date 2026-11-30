@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
-  backToLibrary, expect, expectKnownIssue, openLibrary, openSong, scratchSong, serverSong, songCard, test,
-  type FixtureSong,
+  backToLibrary, expect, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, scratchSong, serverSong,
+  songCard, test, type FixtureSong,
 } from "./fixtures";
 
 // Changing a song's practice status writes to the server. Each test uses the
@@ -54,10 +54,13 @@ test("practice status changed on a library card is saved and filters follow it",
   await expect(songCard(page, song)).toBeVisible();
 });
 
-test("practice status changed in the player is saved and shown on the library card", async ({ page }, testInfo) => {
-  expectKnownIssue(testInfo, "player-practice-status");
-  const song = scratchSong(testInfo, "status-player");
+/**
+ * Change the scratch song's status from 練習中 to 待練 in the player, then check the library card,
+ * the server and a reload. `reachSwitch` brings the player's status switch on screen first.
+ */
+async function changeStatusInPlayer(page: Page, song: FixtureSong, reachSwitch: () => Promise<void>): Promise<void> {
   await openSong(page, song);
+  await reachSwitch();
   const group = page.getByRole("group", { name: "練習狀態", exact: true });
   await expect(group.getByRole("button", { name: "練習中", exact: true })).toHaveAttribute("aria-pressed", "true");
 
@@ -71,4 +74,17 @@ test("practice status changed in the player is saved and shown on the library ca
 
   await reloadLibrary(page);
   await expectCardStatus(page, song, "待練");
+}
+
+test("practice status changed in the player is saved and shown on the library card", async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), "the iPad and phone change it in the control drawer: see the next test");
+  expectKnownIssue(testInfo, "player-practice-status");
+  await changeStatusInPlayer(page, scratchSong(testInfo, "status-player"), async () => {});
+});
+
+// The same flow and scratch song as the test above, which skips the touch projects, so the two never share a song.
+test("practice status changed in the control drawer is saved and shown on the library card", async ({ page }, testInfo) => {
+  test.skip(!isTouchProject(testInfo), "the desktop changes it in the top bar: see the test above");
+  expectKnownIssue(testInfo, "player-practice-status");
+  await changeStatusInPlayer(page, scratchSong(testInfo, "status-player"), () => openDrawerTab(page, "練習與譜面"));
 });
