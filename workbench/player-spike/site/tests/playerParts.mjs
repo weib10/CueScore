@@ -10,7 +10,11 @@ import ts from "typescript";
  */
 export const playerPartFiles = [
   "formatTime.ts",
+  "drawer.ts",
   "PlayerTopBar.tsx",
+  "PlayerBarControls.tsx",
+  "DrawerTabs.tsx",
+  "PracticeScorePanel.tsx",
   "ScoreToolbar.tsx",
   "LocalTransportCard.tsx",
   "TempoCard.tsx",

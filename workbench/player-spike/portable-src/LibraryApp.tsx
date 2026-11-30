@@ -294,6 +294,7 @@ export function LibraryApp() {
   const [pendingAction, setPendingAction] = useState<{ songId: string; label: string } | null>(null);
   const [practiceFilter, setPracticeFilter] = useState<PracticeFilter>("all");
   const [savingPracticeStatus, setSavingPracticeStatus] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
@@ -302,6 +303,8 @@ export function LibraryApp() {
   // re-rendered as disabled.  These refs reject it in the same event turn.
   const openingRef = useRef(false);
   const pendingRef = useRef(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuButtonRef = useRef<HTMLButtonElement>(null);
   const initialHashAppliedRef = useRef(false);
   const songsRef = useRef<SongManifest[]>([]);
   const activeSongIdRef = useRef<string | null>(null);
@@ -345,6 +348,11 @@ export function LibraryApp() {
   const closeYouTubeSourceModal = useCallback(() => {
     setShowYouTubeSource(false);
     setYouTubeSourceError("");
+  }, []);
+
+  const openYouTubeSourceModal = useCallback(() => {
+    setYouTubeSourceError("");
+    setShowYouTubeSource(true);
   }, []);
 
   const refreshSongs = useCallback(async () => {
@@ -623,13 +631,27 @@ export function LibraryApp() {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (moreMenuOpen) {
+        setMoreMenuOpen(false);
+        moreMenuButtonRef.current?.focus();
+      }
       if (showHelp) setShowHelp(false);
       if (showImport && !importing) closeImportModal();
       if (showYouTubeSource && !savingYouTube) closeYouTubeSourceModal();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener?.("keydown", onKeyDown);
-  }, [closeImportModal, closeYouTubeSourceModal, importing, savingYouTube, showHelp, showImport, showYouTubeSource]);
+  }, [closeImportModal, closeYouTubeSourceModal, importing, moreMenuOpen, savingYouTube, showHelp, showImport, showYouTubeSource]);
+
+  useEffect(() => {
+    if (!moreMenuOpen || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    // A tap anywhere outside the ⋯ menu closes it.
+    const onPointerDown = (event: PointerEvent) => {
+      if (!moreMenuRef.current?.contains(event.target as Node | null)) setMoreMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener?.("pointerdown", onPointerDown);
+  }, [moreMenuOpen]);
 
   const submitImport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -927,9 +949,28 @@ export function LibraryApp() {
         <div className="library-actions">
           {pairingCode && <div className="pairing-code"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
           <button className="help-button" onClick={() => setShowHelp(true)}>？ 使用說明</button>
-          {canWrite && <button className="quiet-button" disabled={anyTaskRunning} onClick={() => { setYouTubeSourceError(""); setShowYouTubeSource(true); }}>YouTube 清單</button>}
+          {canWrite && <button className="quiet-button" disabled={anyTaskRunning} onClick={openYouTubeSourceModal}>YouTube 清單</button>}
           {canWrite && <button className="primary-button" disabled={anyTaskRunning} onClick={openImportModal}>＋ 新增樂譜</button>}
           <ThemeSwitch />
+          {/* The phone layout folds help, the YouTube list and the theme into this disclosure; CSS shows one or the other. */}
+          <div className="more-menu" ref={moreMenuRef}>
+            <button
+              type="button"
+              className="quiet-button more-menu-button"
+              ref={moreMenuButtonRef}
+              aria-label="更多"
+              aria-expanded={moreMenuOpen}
+              aria-controls="cuescore-more-menu"
+              onClick={() => setMoreMenuOpen(!moreMenuOpen)}
+            >⋯</button>
+            {moreMenuOpen && (
+              <div className="more-menu-panel" id="cuescore-more-menu" role="group" aria-label="更多選項">
+                <button type="button" onClick={() => { setMoreMenuOpen(false); setShowHelp(true); }}>？ 使用說明</button>
+                {canWrite && <button type="button" disabled={anyTaskRunning} onClick={() => { setMoreMenuOpen(false); openYouTubeSourceModal(); }}>YouTube 清單</button>}
+                <ThemeSwitch />
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

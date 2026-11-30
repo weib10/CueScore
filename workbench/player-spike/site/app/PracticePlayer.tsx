@@ -2,13 +2,17 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
+import { DrawerTabs } from "./DrawerTabs";
+import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { LocalTransportCard } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
+import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
+import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import { ScoreToolbar } from "./ScoreToolbar";
 import { TempoCard } from "./TempoCard";
@@ -191,6 +195,8 @@ export function PracticePlayer({
   const metronomeSettingsRef = useRef<MetronomeSettings | null>(null);
   const lastClarinetVolumeRef = useRef(1);
   const lastBackgroundVolumeRef = useRef(defaultBackgroundVolume);
+  const drawerButtonRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
 
   const allVideoIds = useMemo(() => orderedYouTubeVideoIds(youtubeLibrary), [youtubeLibrary]);
   const scoreVideoIds = useMemo(() => allVideoIds.filter((videoId) => (
@@ -245,6 +251,11 @@ export function PracticePlayer({
   const [youtubeOpenOverride, setYoutubeOpenOverride] = useState<boolean | null>(null);
   const [showPairingForm, setShowPairingForm] = useState(false);
   const [pdfPageCount, setPdfPageCount] = useState(0);
+  // The iPad and phone control drawer (the desktop side panel, restyled): open or closed, and its tab.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("mix");
+  const touchLayout = layoutMode !== "desktop";
+  const drawerId = `${idPrefix}-drawer`;
   const playbackBpm = boundedPlaybackBpm(song.bpm * speed, song.bpm);
   const displayedVideoTitle = liveVideoTitle || videoConfig?.title || "";
   const matchingVideoIds = useMemo(() => {
@@ -848,6 +859,29 @@ export function PracticePlayer({
     if (localPlayingRef.current) void startEngineAt(beatRef.current);
   };
 
+  const closeDrawer = useCallback(() => {
+    // The drawer turns inert once closed: hand the focus back to the bar's 控制 button first.
+    if (typeof document !== "undefined" && drawerRef.current?.contains(document.activeElement)) {
+      drawerButtonRef.current?.focus({ preventScroll: true });
+    }
+    setDrawerOpen(false);
+  }, []);
+
+  const selectDrawerTab = (tab: DrawerTab) => {
+    setDrawerTab(tab);
+    // The metronome tab shows the independent metronome itself, so choosing it opens one.
+    if (tab === "metronome" && !independentVisible) openIndependentMetronome();
+  };
+
+  /** A tab panel of the drawer; on the desktop the wrapper is display: contents and carries no tab roles. */
+  const drawerPanelProps = (tab: DrawerTab) => (touchLayout ? {
+    id: drawerPanelId(idPrefix, tab),
+    role: "tabpanel",
+    "aria-labelledby": drawerTabId(idPrefix, tab),
+    "data-active": drawerTab === tab,
+    inert: drawerTab !== tab || undefined,
+  } : {});
+
   const changePracticeStatus = (status: PracticeStatus) => {
     if (status === activePracticeStatus || !onPracticeStatusChange) return;
     setPracticeStatusError("");
@@ -940,6 +974,10 @@ export function PracticePlayer({
         closeIndependentMetronome();
         return;
       }
+      if (touchLayout && drawerOpen && event.key === "Escape") {
+        closeDrawer();
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (independentVisible && target?.closest?.(".independent-metronome")) return;
       const tag = target?.tagName?.toUpperCase();
@@ -957,7 +995,13 @@ export function PracticePlayer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeIndependentMetronome, independentVisible, showTotalScore, stepNextMeasure, stepPrevMeasure, toggleLocalPlayback]);
+  }, [closeDrawer, closeIndependentMetronome, drawerOpen, independentVisible, showTotalScore, stepNextMeasure, stepPrevMeasure, toggleLocalPlayback, touchLayout]);
+
+  useEffect(() => {
+    // Opening the drawer puts the keyboard focus on its selected tab.
+    if (!touchLayout || !drawerOpen || typeof document === "undefined") return;
+    document.getElementById(drawerTabId(idPrefix, drawerTab))?.focus({ preventScroll: true });
+  }, [drawerOpen, drawerTab, idPrefix, touchLayout]);
 
   const safeSpeed = Math.max(.05, speed);
   const localTime = beatToScoreSeconds(currentBeat, song.tempoMap, song.bpm) / safeSpeed;
@@ -966,17 +1010,47 @@ export function PracticePlayer({
   const loopStartMeasure = loopStart === null ? null : occurrenceAt(loopStart).printedNumber;
   const loopEndMeasure = loopEnd === null ? null : occurrenceAt(Math.max(0, loopEnd - .01)).printedNumber;
 
+  const independentMetronome = independentVisible && metronomeSession ? (
+    <IndependentMetronome
+      id={`${idPrefix}-independent-metronome`} settings={metronomeSession.settings}
+      beat={metronomeBeat} status={metronomeStatus} error={metronomeError}
+      onClose={closeIndependentMetronome} onChange={changeIndependentSettings}
+      onToggle={() => void toggleIndependentMetronome()}
+    />
+  ) : null;
+
   // Every piece below is a stateless component: the state lives here, and the element
   // tree has the same shape whatever the screen size, so nothing remounts on a resize.
   return (
-    <main className="practice-app" data-layout={layoutMode}>
+    <main className="practice-app" data-layout={layoutMode} data-drawer={touchLayout ? (drawerOpen ? "open" : "closed") : undefined}>
       <PlayerTopBar
         title={song.title}
         onBack={onBack}
         activePracticeStatus={activePracticeStatus}
         savingPracticeStatus={savingPracticeStatus}
         onChangePracticeStatus={canManageLibrary && onPracticeStatusChange ? changePracticeStatus : undefined}
-      />
+      >
+        <PlayerBarControls
+          measureNumber={currentOccurrence.printedNumber}
+          localPlaying={localPlaying}
+          audioLoading={audioLoading}
+          pendingPlay={pendingPlay}
+          onTogglePlay={toggleLocalPlayback}
+          onPreviousMeasure={stepPrevMeasure}
+          onNextMeasure={stepNextMeasure}
+          playbackBpm={playbackBpm}
+          onChangeBpm={changeBpm}
+          loopStartMeasure={loopStartMeasure}
+          loopEndMeasure={loopEndMeasure}
+          onSetA={setA}
+          onSetB={setB}
+          onClearLoop={clearLoop}
+          drawerOpen={drawerOpen}
+          drawerId={drawerId}
+          drawerButtonRef={drawerButtonRef}
+          onToggleDrawer={() => (drawerOpen ? closeDrawer() : setDrawerOpen(true))}
+        />
+      </PlayerTopBar>
 
       <section className="workspace">
         <div className="score-panel">
@@ -995,16 +1069,7 @@ export function PracticePlayer({
             onScoreViewChange={setScoreView}
             onDisplayModeChange={changeDisplayMode}
           />
-          {independentVisible && metronomeSession && (
-            <div className="metronome-dock">
-              <IndependentMetronome
-                id={`${idPrefix}-independent-metronome`} settings={metronomeSession.settings}
-                beat={metronomeBeat} status={metronomeStatus} error={metronomeError}
-                onClose={closeIndependentMetronome} onChange={changeIndependentSettings}
-                onToggle={() => void toggleIndependentMetronome()}
-              />
-            </div>
-          )}
+          {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
           <div className="score-viewport">
             {scoreView === "recognized" && song.musicXml ? (
               <RecognizedScore
@@ -1030,7 +1095,24 @@ export function PracticePlayer({
           {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
         </div>
 
-        <aside className="control-panel">
+        {/* Bottom sheets (iPad portrait, phone) dim the score behind them; a tap there closes the drawer. */}
+        {touchLayout && drawerOpen && <div className="drawer-scrim" role="presentation" onClick={closeDrawer} />}
+
+        {/*
+          The desktop side panel and the touch drawer are this one element. A closed drawer is moved off
+          screen and made inert; nothing in it is unmounted or display:none, so the YouTube player keeps running.
+        */}
+        <aside
+          className="control-panel"
+          ref={drawerRef}
+          id={drawerId}
+          aria-label={touchLayout ? "控制抽屜" : undefined}
+          aria-hidden={touchLayout && !drawerOpen ? true : undefined}
+          inert={touchLayout && !drawerOpen ? true : undefined}
+        >
+          <DrawerTabs idPrefix={idPrefix} activeTab={drawerTab} onSelectTab={selectDrawerTab} onClose={closeDrawer} />
+
+          <div className="drawer-panel" data-panel="mix" {...drawerPanelProps("mix")}>
           <LocalTransportCard
             idPrefix={idPrefix}
             currentOccurrence={currentOccurrence}
@@ -1070,6 +1152,7 @@ export function PracticePlayer({
             onToggleBackgroundMute={toggleBackgroundMute}
             onToggleMetronome={toggleScoreMetronome}
           />
+          </div>
 
           <LoopCard
             loopStartMeasure={loopStartMeasure}
@@ -1079,6 +1162,9 @@ export function PracticePlayer({
             onClearLoop={clearLoop}
           />
 
+          <div className="drawer-panel" data-panel="youtube" {...drawerPanelProps("youtube")}>
+          {youtubeError && <div className="player-message error drawer-message" role="alert">{youtubeError}</div>}
+          {youtubeNotice && <div className="player-message drawer-message" role="status">{youtubeNotice}</div>}
           <YouTubeSection
             idPrefix={idPrefix}
             youtubeLibrary={youtubeLibrary}
@@ -1131,6 +1217,31 @@ export function PracticePlayer({
             savingSetup={savingSetup}
             onAddYouTubeSource={addYouTubeSource}
           />
+          </div>
+
+          <div className="drawer-panel" data-panel="status" {...drawerPanelProps("status")}>
+            <PracticeScorePanel
+              activePracticeStatus={activePracticeStatus}
+              savingPracticeStatus={savingPracticeStatus}
+              onChangePracticeStatus={canManageLibrary && onPracticeStatusChange ? changePracticeStatus : undefined}
+              practiceStatusError={practiceStatusError}
+              subtitle={song.subtitle}
+              scoreView={scoreView}
+              hasRecognizedScore={hasRecognizedScore}
+              totalPdfUrl={song.totalPdfUrl}
+              knownPageCount={knownPageCount}
+              displayMode={displayMode}
+              onShowTotalScore={() => setShowTotalScore(true)}
+              onScoreViewChange={setScoreView}
+              onDisplayModeChange={changeDisplayMode}
+            />
+          </div>
+
+          <div className="drawer-panel" data-panel="metronome" {...drawerPanelProps("metronome")}>
+            {touchLayout && (independentMetronome ?? (
+              <button type="button" className="quiet-button drawer-wide-button" onClick={openIndependentMetronome}>開啟獨立節拍器</button>
+            ))}
+          </div>
         </aside>
       </section>
       {playlistNeedsDiscovery && youtubeLibrary.playlist && (

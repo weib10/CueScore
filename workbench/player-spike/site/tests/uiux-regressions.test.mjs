@@ -247,17 +247,23 @@ test("1. control panel DOM order puts transport first and app.css has no stale o
     }
   }
   assert.match(css, /\.practice-app\s*\{[^}]*100dvh/);
-  const mobileBlock = css.slice(css.indexOf("@media (max-width: 700px)"));
-  assert.match(mobileBlock, /\.practice-app\s*\{[^}]*height:\s*auto/);
+  // Only a narrow desktop window lets the player grow and scroll as one page; the iPad and phone
+  // layouts keep the fixed-height shell (score viewport plus bar) at every width.
+  assert.match(css, /@media \(max-width: 900px\)\s*\{\s*\.practice-app:where\(\[data-layout="desktop"\]\)\s*\{[^}]*height:\s*auto/);
+  assert.doesNotMatch(css, /\[data-layout="(?:tablet|mobile)"\][^{]*\.practice-app\s*\{[^}]*height:\s*auto/);
 
   const { tree } = await mountPracticePlayer({ data: twoBarScore });
   const controlPanel = findElement(tree, (node) => node.type === "aside" && node.props?.className === "control-panel");
   assert.ok(controlPanel);
-  const children = (Array.isArray(controlPanel.props.children) ? controlPanel.props.children : [controlPanel.props.children])
+  const childrenOf = (node) => (Array.isArray(node.props.children) ? node.props.children : [node.props.children])
     .flat(Infinity)
     .filter((child) => child && typeof child === "object");
+  const children = childrenOf(controlPanel);
 
-  assert.match(String(children[0]?.props?.className ?? ""), /\blocal-transport-card\b/);
+  // The touch drawer's tab head comes first (the desktop hides it); the first panel then opens with transport.
+  assert.match(String(children[0]?.props?.className ?? ""), /\bdrawer-head\b/);
+  assert.equal(children[1]?.props?.["data-panel"], "mix");
+  assert.match(String(childrenOf(children[1])[0]?.props?.className ?? ""), /\blocal-transport-card\b/);
   const textOrder = collectTextOrder(controlPanel).join(" ");
   const posTransport = textOrder.indexOf("樂譜播放");
   const posSpeed = textOrder.indexOf("樂譜速度");
@@ -882,7 +888,10 @@ test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot acti
   );
   assert.match(pdfSource, /shell\.parentElement\?\.clientWidth/);
   assert.match(pdfSource, /observer\.observe\(shell\.parentElement\s*\?\?\s*shell\)/);
-  assert.match(css, /\.local-transport-card\s*\{[^}]*position:\s*sticky;\s*top:\s*62px/);
+  // The phone's play controls live in the bar pinned to the bottom of the fixed-height player (Phase 2C);
+  // the old sticky transport card is gone.
+  assert.match(css, /\.practice-app\[data-layout="mobile"\] \.topbar\s*\{\s*order:\s*1;/);
+  assert.doesNotMatch(css, /\.local-transport-card\s*\{[^}]*position:\s*sticky/);
   assert.doesNotMatch(css, /\.local-transport-card\s*\{[^}]*bottom:\s*6px/);
   assert.match(css, /button:not\(:disabled\):not\(\.measure-hotspot\):active/);
   assert.doesNotMatch(css, /(?:^|\n)button:not\(:disabled\):active/);
@@ -915,11 +924,18 @@ test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky
   assert.match(tabletBlock, /\.local-transport-card[\s\S]*?\.youtube-section\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
   assert.match(tabletBlock, /\.topbar\s+\.brand-mark\s*\{[^}]*display:\s*none/);
 
-  // 3. <= 700px compact single-row sticky .topbar, clearing .local-transport-card, collapsed .score-toolbar title
-  assert.match(mobileBlock, /\.topbar\s*\{[^}]*position:\s*sticky;\s*top:\s*0;[^}]*flex-wrap:\s*nowrap/);
-  assert.match(mobileBlock, /\.topbar-practice-switch\s*\{[^}]*display:\s*none/);
-  assert.match(mobileBlock, /\.local-transport-card\s*\{[^}]*position:\s*sticky;\s*top:\s*62px/);
-  assert.match(mobileBlock, /\.score-toolbar\s*>\s*div:first-child\s*\{[^}]*display:\s*none/);
+  // The 900px block only re-arranges a narrow desktop window: every selector in it is keyed to the desktop layout.
+  const block900 = tabletBlock.slice(tabletBlock.lastIndexOf("@media (max-width: 900px)"));
+  for (const selector of block900.slice(block900.indexOf("{") + 1).match(/[^{}]+(?=\{)/g) ?? []) {
+    for (const part of selector.split(",")) assert.match(part.trim(), /data-layout="desktop"/, part.trim());
+  }
+
+  // 3. iPad and phone (data-layout, not width): the bar replaces the top bar's status switch and the score
+  // toolbar, whose controls move into the drawer; the phone's bar sits at the bottom.
+  assert.match(mobileBlock, /\.practice-app:not\(\[data-layout="desktop"\]\) \.topbar-practice-switch,/);
+  assert.match(mobileBlock, /\.practice-app:not\(\[data-layout="desktop"\]\) \.score-toolbar\s*\{\s*display:\s*none/);
+  assert.match(mobileBlock, /\.practice-app\[data-layout="mobile"\] \.topbar\s*\{\s*order:\s*1;/);
+  assert.doesNotMatch(mobileBlock, /\.practice-app\[data-layout="desktop"\]/);
 
   // 4. Orphan CJK text-wrap balance
   assert.match(css, /\.library-intro\s+p\s*\{[^}]*text-wrap:\s*balance/);

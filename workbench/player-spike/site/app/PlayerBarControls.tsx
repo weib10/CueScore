@@ -1,0 +1,107 @@
+import type { RefObject } from "react";
+
+type PlayerBarControlsProps = {
+  measureNumber: number;
+  localPlaying: boolean;
+  audioLoading: boolean;
+  pendingPlay: boolean;
+  onTogglePlay: () => Promise<void>;
+  onPreviousMeasure: () => void;
+  onNextMeasure: () => void;
+  playbackBpm: number;
+  onChangeBpm: (bpm: number) => void;
+  /** Printed measure number of point A, or null when A is not set. */
+  loopStartMeasure: number | null;
+  /** Printed measure number of point B, or null when B is not set. */
+  loopEndMeasure: number | null;
+  onSetA: () => void;
+  onSetB: () => void;
+  onClearLoop: () => void;
+  drawerOpen: boolean;
+  drawerId: string;
+  drawerButtonRef: RefObject<HTMLButtonElement | null>;
+  onToggleDrawer: () => void;
+};
+
+/**
+ * The always-visible controls of the iPad and phone bar: transport, current measure, BPM,
+ * the A–B loop and the button that opens the control drawer. The desktop layout hides them
+ * (its side panel has the same controls), so they live in the top bar in every layout and
+ * nothing remounts when the layout changes. Holds no state.
+ */
+export function PlayerBarControls({
+  measureNumber,
+  localPlaying,
+  audioLoading,
+  pendingPlay,
+  onTogglePlay,
+  onPreviousMeasure,
+  onNextMeasure,
+  playbackBpm,
+  onChangeBpm,
+  loopStartMeasure,
+  loopEndMeasure,
+  onSetA,
+  onSetB,
+  onClearLoop,
+  drawerOpen,
+  drawerId,
+  drawerButtonRef,
+  onToggleDrawer,
+}: PlayerBarControlsProps) {
+  return (
+    <div className="bar-controls">
+      <div className="bar-transport">
+        <button type="button" onClick={onPreviousMeasure} aria-label="上一小節">−1</button>
+        <button
+          type="button"
+          className={`play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
+          onClick={() => void onTogglePlay()}
+          aria-busy={audioLoading}
+          aria-label={audioLoading
+            ? pendingPlay ? "已排隊，載入完成後開始播放" : "載入完成後開始播放"
+            : localPlaying ? "暫停樂譜" : "播放樂譜"}
+        >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
+        <button type="button" onClick={onNextMeasure} aria-label="下一小節">+1</button>
+      </div>
+      <div className="bar-measure">第 {measureNumber} 小節</div>
+      <div className="bar-bpm" role="group" aria-label="樂譜速度">
+        <button type="button" onClick={() => onChangeBpm(playbackBpm - 1)} aria-label="BPM 減一">−</button>
+        <output className="bar-bpm-value"><b>{playbackBpm}</b><small>BPM</small></output>
+        <button type="button" onClick={() => onChangeBpm(playbackBpm + 1)} aria-label="BPM 加一">+</button>
+      </div>
+      <div className="bar-loop" role="group" aria-label="樂譜 A–B 循環">
+        <button
+          type="button"
+          className={loopStartMeasure !== null ? "marked" : ""}
+          aria-pressed={loopStartMeasure !== null}
+          aria-label={loopStartMeasure === null ? "A 設為起點" : `A 起點第 ${loopStartMeasure} 小節`}
+          onClick={onSetA}
+        >A{loopStartMeasure !== null && <small>{loopStartMeasure}</small>}</button>
+        <button
+          type="button"
+          className={loopEndMeasure !== null ? "marked" : ""}
+          aria-pressed={loopEndMeasure !== null}
+          aria-label={loopEndMeasure === null ? "B 設為終點" : `B 終點第 ${loopEndMeasure} 小節`}
+          onClick={onSetB}
+        >B{loopEndMeasure !== null && <small>{loopEndMeasure}</small>}</button>
+        <button
+          type="button"
+          className="bar-loop-clear"
+          aria-label="清除循環"
+          disabled={loopStartMeasure === null && loopEndMeasure === null}
+          onClick={onClearLoop}
+        ><span className="bar-label-long">清除</span><span className="bar-label-short" aria-hidden="true">✕</span></button>
+      </div>
+      <i className="bar-break" aria-hidden="true" />
+      <button
+        type="button"
+        className="bar-drawer-toggle"
+        ref={drawerButtonRef}
+        aria-expanded={drawerOpen}
+        aria-controls={drawerId}
+        onClick={onToggleDrawer}
+      >控制<span aria-hidden="true">{drawerOpen ? " ▾" : " ▴"}</span></button>
+    </div>
+  );
+}
