@@ -5,6 +5,7 @@ import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
+import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { LocalTransportCard } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
@@ -877,6 +878,8 @@ export function PracticePlayer({
     }
     setDrawerOpen(false);
   }, []);
+  // Dragging the head of the open drawer down (sheets) or right (side panel) closes it.
+  useDrawerDrag({ drawerRef, layoutMode, open: drawerOpen, onClose: closeDrawer });
 
   const selectDrawerTab = (tab: DrawerTab) => {
     setDrawerTab(tab);

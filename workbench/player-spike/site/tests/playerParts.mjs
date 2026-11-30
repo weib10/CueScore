@@ -30,7 +30,7 @@ export const playerPartFiles = [
  * Hooks PracticePlayer calls that the fake React of the harnesses can run for real
  * (they use only useRef and useEffect). They sit after the parts they import.
  */
-export const playerHookFiles = ["usePlayerShortcuts.ts"];
+export const playerHookFiles = ["usePlayerShortcuts.ts", "drawerDrag.ts", "useDrawerDrag.ts"];
 
 const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
 
