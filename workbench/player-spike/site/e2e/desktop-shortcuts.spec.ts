@@ -38,7 +38,7 @@ async function openDesktopPlayer(page: Page, testInfo: TestInfo) {
   return panel(page);
 }
 
-test("ArrowRight, ArrowLeft and Home move between measures", async ({ page }, testInfo) => {
+test("← and → step to the previous and next measure", async ({ page }, testInfo) => {
   const { measure } = await openDesktopPlayer(page, testInfo);
   await expect(measure).toHaveText("第 1 小節");
   await page.keyboard.press("ArrowRight");
@@ -47,7 +47,13 @@ test("ArrowRight, ArrowLeft and Home move between measures", async ({ page }, te
   await expect(measure).toHaveText("第 3 小節");
   await page.keyboard.press("ArrowLeft");
   await expect(measure).toHaveText("第 2 小節");
+});
+
+test("Home goes back to the start", async ({ page }, testInfo) => {
+  const { measure } = await openDesktopPlayer(page, testInfo);
   await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(measure).toHaveText("第 3 小節");
   await page.keyboard.press("Home");
   await expect(measure).toHaveText("第 1 小節");
 });
@@ -63,29 +69,52 @@ test("Space plays and pauses", async ({ page }, testInfo) => {
   await expect(play).toHaveAttribute("aria-label", "播放樂譜");
 });
 
-test("A and B set the loop, Shift+letters count too, and C clears it", async ({ page }, testInfo) => {
-  const { loopA, loopB, clearLoop } = await openDesktopPlayer(page, testInfo);
+test("A sets the loop start, in either case", async ({ page }, testInfo) => {
+  const { loopA, loopB } = await openDesktopPlayer(page, testInfo);
   await expect(loopA).toContainText("設為起點");
-  await expect(clearLoop).toBeDisabled();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("a");
   await expect(loopA).toContainText("第 2 小節");
   await expect(loopA).toHaveAttribute("aria-pressed", "true");
+  await expect(loopB).toContainText("設為終點");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+A");
+  await expect(loopA).toContainText("第 3 小節");
+});
+
+test("B sets the loop end, in either case", async ({ page }, testInfo) => {
+  const { loopA, loopB } = await openDesktopPlayer(page, testInfo);
+  await expect(loopB).toContainText("設為終點");
+  await page.keyboard.press("a");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("b");
+  await expect(loopB).toContainText("第 2 小節");
+  await expect(loopB).toHaveAttribute("aria-pressed", "true");
+  await expect(loopA).toContainText("第 1 小節");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Shift+B");
   await expect(loopB).toContainText("第 3 小節");
+});
+
+test("C clears the loop, in either case", async ({ page }, testInfo) => {
+  const { loopA, loopB, clearLoop } = await openDesktopPlayer(page, testInfo);
+  await expect(clearLoop).toBeDisabled();
+  await page.keyboard.press("a");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("b");
   await expect(clearLoop).toBeEnabled();
-  await page.keyboard.press("Shift+C");
+  await page.keyboard.press("c");
   await expect(loopA).toContainText("設為起點");
   await expect(loopB).toContainText("設為終點");
   await expect(clearLoop).toBeDisabled();
-  await page.keyboard.press("Shift+A");
-  await expect(loopA).toContainText("第 3 小節");
-  await page.keyboard.press("c");
+  await page.keyboard.press("a");
+  await expect(clearLoop).toBeEnabled();
+  await page.keyboard.press("Shift+C");
   await expect(loopA).toContainText("設為起點");
+  await expect(clearLoop).toBeDisabled();
 });
 
-test("- and = change the BPM by one, + and the numpad too, and 0 restores the original", async ({ page }, testInfo) => {
+test("- and = lower and raise the BPM by one; + and the numpad keys do the same", async ({ page }, testInfo) => {
   const { bpm } = await openDesktopPlayer(page, testInfo);
   await expect(bpm).toHaveText("60 BPM");
   await page.keyboard.press("-");
@@ -101,6 +130,14 @@ test("- and = change the BPM by one, + and the numpad too, and 0 restores the or
   await page.keyboard.press("NumpadSubtract");
   await page.keyboard.press("NumpadSubtract");
   await expect(bpm).toHaveText("59 BPM");
+});
+
+test("0 goes back to the original tempo", async ({ page }, testInfo) => {
+  const { bpm } = await openDesktopPlayer(page, testInfo);
+  await page.keyboard.press("=");
+  await page.keyboard.press("=");
+  await page.keyboard.press("=");
+  await expect(bpm).toHaveText("63 BPM");
   await page.keyboard.press("0");
   await expect(bpm).toHaveText("60 BPM");
 });
@@ -225,9 +262,9 @@ test("Escape closes only the help, and the metronome after it", async ({ page },
 
 test("typing in a text field triggers no shortcut", async ({ page }, testInfo) => {
   const { measure, bpm, loopA, beat, help, main } = await openDesktopPlayer(page, testInfo);
-  // The synthetic library has no video to search, so use the field for pasting a YouTube link.
+  // The synthetic library has no video to search, so use the field for adding a YouTube link.
   await page.locator(".youtube-section-toggle").click();
-  const field = page.getByRole("textbox").filter({ visible: true }).first();
+  const field = page.getByRole("textbox", { name: "YouTube 連結", exact: true });
   await expect(field).toBeVisible();
   await field.click();
   const typed = "a c \\ ? - = 0 m b A C M";
