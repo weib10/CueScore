@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+import { linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
@@ -152,9 +153,10 @@ async function mountPracticePlayer(props) {
       return { type, key, props: nextProps };
     },
   };
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
-    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime(inlineParts))],
     ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["./audioEngine", syntheticModule(context, {
       PracticeAudioEngine: FakePracticeAudioEngine,
@@ -185,6 +187,7 @@ async function mountPracticePlayer(props) {
     })],
   ]);
 
+  await linkPlayerParts(context, modules, inlineParts);
   const playerModule = await compileTsModule(playerSourceUrl, "PracticePlayer.tsx", context, {
     static: (specifier) => {
       const dep = modules.get(specifier);
@@ -692,11 +695,11 @@ test("11. dark mode, CSS invariants, and index.html theme-color", async () => {
 test("12. unified neutral copy removes legacy third-person and developer jargon", async () => {
   const [library, player] = await Promise.all([
     readFile(librarySourceUrl, "utf8"),
-    readFile(playerSourceUrl, "utf8"),
+    readPlayerSources(),
   ]);
   for (const forbidden of ["選擇媽媽的樂譜", "媽媽版", "既有總譜背景"]) {
     assert.ok(!library.includes(forbidden), `LibraryApp.tsx must not include "${forbidden}"`);
-    assert.ok(!player.includes(forbidden), `PracticePlayer.tsx must not include "${forbidden}"`);
+    assert.ok(!player.includes(forbidden), `PracticePlayer.tsx and its pieces must not include "${forbidden}"`);
   }
 });
 
@@ -867,7 +870,7 @@ test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot acti
     readAppCss(),
     readFile(pdfScoreSourceUrl, "utf8"),
     readFile(librarySourceUrl, "utf8"),
-    readFile(playerSourceUrl, "utf8"),
+    readPlayerSources(),
   ]);
   assert.match(
     css,

@@ -3,17 +3,17 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { IndependentMetronome } from "./IndependentMetronome";
+import { LocalTransportCard } from "./LocalTransportCard";
+import { LoopCard } from "./LoopCard";
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
-import { ThemeSwitch } from "./ThemeSwitch";
+import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
+import { PlayerTopBar } from "./PlayerTopBar";
 import { RecognizedScore } from "./RecognizedScore";
+import { ScoreToolbar } from "./ScoreToolbar";
+import { TempoCard } from "./TempoCard";
 import { TotalScoreReview } from "./TotalScoreReview";
-import {
-  normalizePracticeStatus,
-  PRACTICE_STATUS_OPTIONS,
-  practiceStatusLabel,
-  type PracticeStatus,
-} from "./practiceStatus";
+import { normalizePracticeStatus, type PracticeStatus } from "./practiceStatus";
 import {
   backgroundEvents,
   clarinetEvents,
@@ -27,6 +27,7 @@ import {
   type TempoPoint,
 } from "./testSong";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./YouTubePlayer";
+import { YouTubeSection } from "./YouTubeSection";
 import {
   emptyYouTubeLibrary,
   orderedYouTubeVideoIds,
@@ -102,12 +103,6 @@ function readMetronomeSound() {
 const boundedPlaybackBpm = (value: number, fallback: number): number => {
   const rounded = Math.round(Number.isFinite(value) ? value : fallback);
   return Math.max(minimumPlaybackBpm, Math.min(maximumPlaybackBpm, rounded));
-};
-
-const formatSeconds = (seconds: number): string => {
-  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
-  const minutes = Math.floor(safe / 60);
-  return `${minutes}:${String(Math.floor(safe % 60)).padStart(2, "0")}`;
 };
 
 const beatToScoreSeconds = (beat: number, tempoMap: TempoPoint[] | undefined, fallbackBpm: number): number => {
@@ -847,6 +842,57 @@ export function PracticePlayer({
     if (localPlayingRef.current) void startEngineAt(beatRef.current);
   };
 
+  const changePracticeStatus = (status: PracticeStatus) => {
+    if (status === activePracticeStatus || !onPracticeStatusChange) return;
+    setPracticeStatusError("");
+    void Promise.resolve(onPracticeStatusChange(status)).catch((reason) => {
+      setPracticeStatusError(reason instanceof Error ? reason.message : "無法更新練習狀態");
+    });
+  };
+
+  const changeDisplayMode = (mode: "page" | "continuous") => {
+    setDisplayMode(mode);
+    saveSettings({ displayMode: mode });
+  };
+
+  const changeClarinetVolume = (value: number) => {
+    if (value > 0) lastClarinetVolumeRef.current = value;
+    setClarinetVolume(value);
+    saveSettings({ clarinetVolume: value });
+  };
+
+  const changeBackgroundVolume = (value: number) => {
+    if (value > 0) lastBackgroundVolumeRef.current = value;
+    setBackgroundVolume(value);
+    saveSettings({ backgroundVolume: value });
+  };
+
+  const toggleScoreMetronome = () => {
+    const next = !metronomeOn; setMetronomeOn(next); saveSettings({ metronomeOn: next });
+    engineRef.current?.setVolumes(clarinetVolume, backgroundVolume, next ? 1 : 0);
+  };
+
+  const handleYouTubeReady = ({ duration, rates, title }: { duration: number; rates: number[]; title: string }) => {
+    if (duration > 0) setYouTubeDuration(duration);
+    setYouTubeRates(rates.length ? rates : [1]);
+    if (title) setLiveVideoTitle(title);
+    setYouTubeError("");
+    setYouTubeLoading(false);
+  };
+
+  const handleYouTubeRate = (rate: number, rates: number[]) => {
+    setYouTubeRate(rate);
+    setYouTubeRates(rates.length ? rates : [1]);
+    if (activeVideoId) localStorage.setItem(`youtube-rate:${activeVideoId}`, String(rate));
+  };
+
+  const handleYouTubeError = (code: number | "network" | "autoplay") => {
+    youtubeMayPlayRef.current = false;
+    confirmVideoPause.current?.(true);
+    setYouTubeError(youtubeErrorText(code));
+    setYouTubeLoading(false);
+  };
+
   useEffect(() => {
     engineRef.current?.setVolumes(clarinetVolume, backgroundVolume, metronomeOn ? 1 : 0);
   }, [clarinetVolume, backgroundVolume, metronomeOn]);
@@ -911,73 +957,38 @@ export function PracticePlayer({
   const localTime = beatToScoreSeconds(currentBeat, song.tempoMap, song.bpm) / safeSpeed;
   const localTotalTime = beatToScoreSeconds(song.totalBeats, song.tempoMap, song.bpm) / safeSpeed;
 
+  const loopStartMeasure = loopStart === null ? null : occurrenceAt(loopStart).printedNumber;
+  const loopEndMeasure = loopEnd === null ? null : occurrenceAt(Math.max(0, loopEnd - .01)).printedNumber;
+
+  // Every piece below is a stateless component: the state lives here, and the element
+  // tree has the same shape whatever the screen size, so nothing remounts on a resize.
   return (
     <main className="practice-app">
-      <header className="topbar">
-        {onBack && <button className="back-button" type="button" onClick={onBack} aria-label="返回曲庫">‹ 曲庫</button>}
-        <div className="brand-mark" aria-hidden="true">♬</div>
-        <div className="title-block"><p>單簧管練習室</p><h1>{song.title}</h1></div>
-        {canManageLibrary && onPracticeStatusChange ? (
-          <div className="segmented practice-status-switch topbar-practice-switch" role="group" aria-label="練習狀態">
-            {PRACTICE_STATUS_OPTIONS.map((option) => (
-              <button
-                type="button"
-                key={option.value}
-                className={activePracticeStatus === option.value ? `active is-${option.value}` : ""}
-                aria-pressed={activePracticeStatus === option.value}
-                disabled={savingPracticeStatus}
-                onClick={() => {
-                  if (option.value === activePracticeStatus) return;
-                  setPracticeStatusError("");
-                  void Promise.resolve(onPracticeStatusChange(option.value)).catch((reason) => {
-                    setPracticeStatusError(reason instanceof Error ? reason.message : "無法更新練習狀態");
-                  });
-                }}
-              >{option.label}</button>
-            ))}
-          </div>
-        ) : (
-          <div className={`practice-badge is-${activePracticeStatus}`}><span />{practiceStatusLabel(activePracticeStatus)}</div>
-        )}
-        <ThemeSwitch />
-      </header>
+      <PlayerTopBar
+        title={song.title}
+        onBack={onBack}
+        activePracticeStatus={activePracticeStatus}
+        savingPracticeStatus={savingPracticeStatus}
+        onChangePracticeStatus={canManageLibrary && onPracticeStatusChange ? changePracticeStatus : undefined}
+      />
 
       <section className="workspace">
         <div className="score-panel">
-          <div className="score-toolbar">
-            <div>
-              <span className="eyebrow">{scoreView === "recognized" && hasRecognizedScore ? "辨識樂譜草稿" : "原始分部譜"}</span>
-              <strong>{scoreView === "recognized" && hasRecognizedScore ? "Clarinet 3 in B♭ · 辨識五線譜" : song.subtitle}</strong>
-            </div>
-            <div className="score-toolbar-controls">
-              <button type="button" className="quiet-button metronome-trigger" ref={metronomeButtonRef}
-                aria-expanded={independentVisible} aria-controls={independentVisible ? `${idPrefix}-independent-metronome` : undefined}
-                onClick={openIndependentMetronome}>獨立節拍器</button>
-              {song.totalPdfUrl && <button type="button" className="quiet-button" onClick={() => setShowTotalScore(true)}>查看總譜 PDF</button>}
-              {hasRecognizedScore && (
-                <div className="segmented" role="group" aria-label="樂譜來源切換">
-                  <button
-                    type="button"
-                    className={scoreView === "real" ? "active" : ""}
-                    aria-pressed={scoreView === "real"}
-                    onClick={() => setScoreView("real")}
-                  >真實樂譜</button>
-                  <button
-                    type="button"
-                    className={scoreView === "recognized" ? "active" : ""}
-                    aria-pressed={scoreView === "recognized"}
-                    onClick={() => setScoreView("recognized")}
-                  >辨識樂譜</button>
-                </div>
-              )}
-              {(scoreView === "real" || !hasRecognizedScore) && knownPageCount !== 1 && (
-                <div className="segmented" role="group" aria-label="樂譜顯示模式">
-                  <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => { setDisplayMode("page"); saveSettings({ displayMode: "page" }); }}>整頁</button>
-                  <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => { setDisplayMode("continuous"); saveSettings({ displayMode: "continuous" }); }}>連續</button>
-                </div>
-              )}
-            </div>
-          </div>
+          <ScoreToolbar
+            subtitle={song.subtitle}
+            scoreView={scoreView}
+            hasRecognizedScore={hasRecognizedScore}
+            totalPdfUrl={song.totalPdfUrl}
+            knownPageCount={knownPageCount}
+            displayMode={displayMode}
+            metronomeButtonRef={metronomeButtonRef}
+            metronomeOpen={independentVisible}
+            metronomeId={`${idPrefix}-independent-metronome`}
+            onToggleMetronome={openIndependentMetronome}
+            onShowTotalScore={() => setShowTotalScore(true)}
+            onScoreViewChange={setScoreView}
+            onDisplayModeChange={changeDisplayMode}
+          />
           {independentVisible && metronomeSession && (
             <div className="metronome-dock">
               <IndependentMetronome
@@ -1014,384 +1025,103 @@ export function PracticePlayer({
         </div>
 
         <aside className="control-panel">
-          <section className="now-card local-transport-card">
-            <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : "Clarinet 3"}</small></div>
-            <div className="time-readout">
-              <strong>{formatSeconds(localTime)}</strong>
-              <span>/ {formatSeconds(localTotalTime)}</span>
-            </div>
-            <input id={`${idPrefix}-score-timeline`} name="scoreBeat" className="timeline-slider" type="range" min="0" max={song.totalBeats} step=".02" value={currentBeat} onChange={(event) => seekToBeat(Number(event.target.value))} aria-label="樂譜播放位置" />
-            <div className="transport">
-              <button type="button" onClick={() => seekToBeat(0)} aria-label="回到開頭">⏮</button>
-              <button type="button" onClick={stepPrevMeasure} aria-label="上一小節">−1</button>
-              <button
-                type="button"
-                className={`play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
-                onClick={() => void toggleLocalPlayback()}
-                aria-busy={audioLoading}
-                aria-label={audioLoading
-                  ? pendingPlay ? "已排隊，載入完成後開始播放" : "載入完成後開始播放"
-                  : localPlaying ? "暫停樂譜" : "播放樂譜"}
-              >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
-              <button type="button" onClick={stepNextMeasure} aria-label="下一小節">+1</button>
-            </div>
-            <div className={`audio-status${audioLoading ? " is-loading" : audioReady ? " is-ready" : ""}`} role="status"><span />{audioLoading
-              ? pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"
-              : audioReady ? "樂譜聲音已啟動" : "聲音已準備好，按 ▶ 開始"}</div>
-          </section>
+          <LocalTransportCard
+            idPrefix={idPrefix}
+            currentOccurrence={currentOccurrence}
+            currentBeat={currentBeat}
+            totalBeats={song.totalBeats}
+            localTime={localTime}
+            localTotalTime={localTotalTime}
+            localPlaying={localPlaying}
+            audioReady={audioReady}
+            audioLoading={audioLoading}
+            pendingPlay={pendingPlay}
+            onSeek={seekToBeat}
+            onPreviousMeasure={stepPrevMeasure}
+            onNextMeasure={stepNextMeasure}
+            onTogglePlay={toggleLocalPlayback}
+          />
 
           {practiceStatusError && <div className="player-message error" role="alert">{practiceStatusError}</div>}
           {youtubeError && <div className="player-message error" role="alert">{youtubeError}</div>}
           {youtubeNotice && <div className="player-message" role="status">{youtubeNotice}</div>}
 
-          <section className="control-card">
-            <div className="section-heading"><span>樂譜速度</span><output>{`${playbackBpm} BPM`}</output></div>
-            <div className="bpm-controls">
-              <button type="button" onClick={() => changeBpm(playbackBpm - 1)} aria-label="BPM 減一">−1</button>
-              <input
-                id={`${idPrefix}-bpm`}
-                name="playbackBpm"
-                className="speed-slider"
-                type="range"
-                min="30"
-                max="240"
-                step="1"
-                value={playbackBpm}
-                onChange={(event) => changeBpm(Number(event.target.value))}
-                aria-label="樂譜 BPM"
-              />
-              <button type="button" onClick={() => changeBpm(playbackBpm + 1)} aria-label="BPM 加一">+1</button>
-            </div>
-            <div className="speed-ticks">
-              <span>30 BPM</span>
-              <button type="button" className="reset-bpm-button" onClick={() => changeBpm(song.bpm)}>原速 {song.bpm} BPM</button>
-              <span>240 BPM</span>
-            </div>
-            <div className="speed-preserved"><span>✓</span>速度改變時音高保持不變</div>
-          </section>
+          <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songBpm={song.bpm} onChangeBpm={changeBpm} />
 
-          <section className="control-card">
-            <div className="section-heading"><span>樂譜混音</span><small>播放中可調整</small></div>
-            <div className="slider-row">
-              <div className="slider-head">
-                <label htmlFor={`${idPrefix}-clarinet-volume`}><b className="track-dot clarinet" />Clarinet 3</label>
-                <button
-                  type="button"
-                  className={`mute-button${clarinetVolume === 0 ? " is-muted" : ""}`}
-                  aria-pressed={clarinetVolume === 0}
-                  aria-label={clarinetVolume === 0 ? "取消靜音 Clarinet 3" : "靜音 Clarinet 3"}
-                  onClick={toggleClarinetMute}
-                >{clarinetVolume === 0 ? "已靜音" : "靜音"}</button>
-                <output>{Math.round(clarinetVolume * 100)}%</output>
-              </div>
-              <input
-                id={`${idPrefix}-clarinet-volume`}
-                name="clarinetVolume"
-                type="range"
-                min="0"
-                max="1"
-                step=".01"
-                value={clarinetVolume}
-                aria-label="Clarinet 3 音量"
-                onChange={(event) => {
-                  const value = Number(event.target.value);
-                  if (value > 0) lastClarinetVolumeRef.current = value;
-                  setClarinetVolume(value);
-                  saveSettings({ clarinetVolume: value });
-                }}
-              />
-            </div>
-            {song.hasBackground ? (
-              <>
-                <div className="slider-row">
-                  <div className="slider-head">
-                    <label htmlFor={`${idPrefix}-ensemble-volume`}><b className="track-dot ensemble" />樂團伴奏</label>
-                    <button
-                      type="button"
-                      className={`mute-button${backgroundVolume === 0 ? " is-muted" : ""}`}
-                      aria-pressed={backgroundVolume === 0}
-                      aria-label={backgroundVolume === 0 ? "取消靜音樂團伴奏" : "靜音樂團伴奏"}
-                      onClick={toggleBackgroundMute}
-                    >{backgroundVolume === 0 ? "已靜音" : "靜音"}</button>
-                    <output>{Math.round(backgroundVolume * 100)}%</output>
-                  </div>
-                  <input
-                    id={`${idPrefix}-ensemble-volume`}
-                    name="ensembleVolume"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step=".01"
-                    value={backgroundVolume}
-                    aria-label="樂團伴奏音量"
-                    onChange={(event) => {
-                      const value = Number(event.target.value);
-                      if (value > 0) lastBackgroundVolumeRef.current = value;
-                      setBackgroundVolume(value);
-                      saveSettings({ backgroundVolume: value });
-                    }}
-                  />
-                </div>
-                <div className="auto-lead-status"><span>自動突出旋律</span><b>{automaticLead ?? "此段為合奏"}</b></div>
-              </>
-            ) : <div className="track-unavailable">此曲尚未匯入樂團總譜</div>}
-            <button type="button" className={`toggle-row${metronomeOn ? " is-on" : ""}`} onClick={() => {
-              const next = !metronomeOn; setMetronomeOn(next); saveSettings({ metronomeOn: next });
-              engineRef.current?.setVolumes(clarinetVolume, backgroundVolume, next ? 1 : 0);
-            }} aria-pressed={metronomeOn}><span>跟譜打拍</span><b>{metronomeOn ? "開" : "關"}</b></button>
-          </section>
+          <MixCard
+            idPrefix={idPrefix}
+            clarinetVolume={clarinetVolume}
+            backgroundVolume={backgroundVolume}
+            hasBackground={song.hasBackground}
+            automaticLead={automaticLead}
+            metronomeOn={metronomeOn}
+            onClarinetVolumeChange={changeClarinetVolume}
+            onBackgroundVolumeChange={changeBackgroundVolume}
+            onToggleClarinetMute={toggleClarinetMute}
+            onToggleBackgroundMute={toggleBackgroundMute}
+            onToggleMetronome={toggleScoreMetronome}
+          />
 
-          <section className="control-card loop-card">
-            <div className="section-heading"><span>樂譜 A–B 循環</span><small>{loopStart !== null && loopEnd !== null ? "已啟用" : "選擇練習範圍"}</small></div>
-            <div className="loop-actions">
-              <button type="button" className={loopStart !== null ? "marked" : ""} aria-pressed={loopStart !== null} onClick={setA}><b>A</b><span>{loopStart === null ? "設為起點" : `第 ${occurrenceAt(loopStart).printedNumber} 小節`}</span></button>
-              <div className="loop-connector" />
-              <button type="button" className={loopEnd !== null ? "marked" : ""} aria-pressed={loopEnd !== null} onClick={setB}><b>B</b><span>{loopEnd === null ? "設為終點" : `第 ${occurrenceAt(Math.max(0, loopEnd - .01)).printedNumber} 小節`}</span></button>
-            </div>
-            <button type="button" className="clear-loop" onClick={clearLoop} disabled={loopStart === null && loopEnd === null}>清除循環</button>
-          </section>
+          <LoopCard
+            loopStartMeasure={loopStartMeasure}
+            loopEndMeasure={loopEndMeasure}
+            onSetA={setA}
+            onSetB={setB}
+            onClearLoop={clearLoop}
+          />
 
-          <section className="control-card youtube-section" aria-label="YouTube 伴奏">
-            <button
-              type="button"
-              className="youtube-section-toggle"
-              aria-expanded={youtubeOpen}
-              onClick={() => setYoutubeOpenOverride(!youtubeOpen)}
-            >
-              <span className="youtube-section-title">YouTube 伴奏</span>
-              <span className={`youtube-status-pill${youtubeAvailable ? " is-paired" : ""}`}>
-                {youtubeAvailable ? `已配對 ${scoreVideoIds.length} 支` : "尚未配對"}
-              </span>
-            </button>
-
-            {youtubeOpen && (
-              <div className="youtube-section-body">
-                {youtubeAvailable && (
-                  <>
-                    <div className="video-picker">
-                      <label className="top-search" htmlFor={`${idPrefix}-youtube-search`}>
-                        <span>搜尋影片</span>
-                        <input
-                          id={`${idPrefix}-youtube-search`}
-                          name="youtubeQuery"
-                          type="search"
-                          value={youtubeQuery}
-                          onChange={(event) => setYouTubeQuery(event.target.value)}
-                          placeholder="輸入影片名稱"
-                          aria-label="搜尋 YouTube 影片"
-                        />
-                      </label>
-                      <label className="top-select" htmlFor={`${idPrefix}-youtube-select`}>
-                        <span>YouTube 影片{youtubeQuery.trim() ? `（${matchingVideoIds.length} 支）` : ""}</span>
-                        <select
-                          id={`${idPrefix}-youtube-select`}
-                          name="selectedVideoId"
-                          value={activeVideoId ?? ""}
-                          onChange={(event) => onSelectVideo?.(event.target.value || null)}
-                          aria-label="選擇 YouTube 影片"
-                        >
-                          {!activeVideoId && <option value="">{youtubeQuery.trim() && !matchingVideoIds.length ? "找不到符合的影片" : "請選擇影片"}</option>}
-                          {visibleVideoIds.map((videoId) => {
-                            const config = youtubeLibrary.videos[videoId];
-                            const originalIndex = allVideoIds.indexOf(videoId);
-                            const label = config?.title
-                              || (config?.titleUnavailable ? "無公開標題（私人或已移除）" : `正在載入名稱 · 影片 ${originalIndex + 1}`);
-                            return <option value={videoId} key={videoId}>{label}</option>;
-                          })}
-                        </select>
-                      </label>
-                    </div>
-                    {youtubeQuery.trim() && !matchingVideoIds.length && (
-                      <p className="mode-note" role="status">找不到符合「{youtubeQuery.trim()}」的已配對影片</p>
-                    )}
-                    <p className="mode-note">只顯示已配對這份樂譜的影片；按播放後才會開始</p>
-
-                    {activeVideoId ? (
-                      <>
-                        <div className="youtube-card">
-                          <div className="youtube-player-shell">
-                            <YouTubePlayer
-                              ref={youtubeRef}
-                              videoId={activeVideoId}
-                              playlistId={null}
-                              knownPlaylistVideoIds={youtubeLibrary.playlistVideoIds}
-                              startSeconds={0}
-                              requestedRate={youtubeRate}
-                              onReady={({ duration, rates, title }) => {
-                                if (duration > 0) setYouTubeDuration(duration);
-                                setYouTubeRates(rates.length ? rates : [1]);
-                                if (title) setLiveVideoTitle(title);
-                                setYouTubeError("");
-                                setYouTubeLoading(false);
-                              }}
-                              onTime={handleYouTubeTime}
-                              onState={handleYouTubeState}
-                              onRate={(rate, rates) => {
-                                setYouTubeRate(rate);
-                                setYouTubeRates(rates.length ? rates : [1]);
-                                if (activeVideoId) localStorage.setItem(`youtube-rate:${activeVideoId}`, String(rate));
-                              }}
-                              onVideo={handleYouTubeVideo}
-                              onPlaylist={handlePlaylist}
-                              onError={(code) => {
-                                youtubeMayPlayRef.current = false;
-                                confirmVideoPause.current?.(true);
-                                setYouTubeError(youtubeErrorText(code));
-                                setYouTubeLoading(false);
-                              }}
-                            />
-                            {youtubeLoading && (
-                              <div className="frame-loading" role="status"><span aria-hidden="true" />正在載入 YouTube 影片…</div>
-                            )}
-                          </div>
-                          <small>{youtubeTitlesLoading
-                            ? `正在載入 ${youtubeLibrary.playlistVideoIds.length || "播放清單"} 支影片名稱…`
-                            : displayedVideoTitle ? `目前影片：${displayedVideoTitle}` : "正在載入影片資訊…"}</small>
-                          {canManageLibrary && activeVideoId && onYouTubeAction && (
-                            <button
-                              type="button"
-                              className="quiet-button"
-                              disabled={unbindingVideo}
-                              onClick={() => void unbindYouTubeVideo()}
-                            >{unbindingVideo ? "正在解除配對…" : "解除配對"}</button>
-                          )}
-                        </div>
-
-                        <div className="now-card youtube-transport-card">
-                          <div className="now-copy"><span>YouTube 播放</span><strong>{displayedVideoTitle || "已選擇影片"}</strong><small>獨立控制，可和樂譜同時播放</small></div>
-                          <div className="time-readout">
-                            <strong>{formatSeconds(youtubeTime)}</strong>
-                            <span>/ {formatSeconds(youtubeDuration)}</span>
-                          </div>
-                          <input
-                            id={`${idPrefix}-youtube-timeline`}
-                            name="youtubeTime"
-                            className="timeline-slider"
-                            type="range"
-                            min="0"
-                            max={youtubeDuration || 1}
-                            step=".05"
-                            value={Math.max(0, Math.min(youtubeDuration || 1, youtubeTime))}
-                            disabled={youtubeLoading}
-                            onChange={(event) => seekYouTube(Number(event.target.value))}
-                            aria-label="YouTube 影片位置"
-                          />
-                          <div className="transport">
-                            <button type="button" onClick={() => seekYouTube(Math.max(0, youtubeTime - 5))} disabled={youtubeLoading} aria-label="YouTube 倒退五秒">−5秒</button>
-                            <button
-                              type="button"
-                              className={`play-button${youtubeLoading ? " is-loading" : ""}`}
-                              onClick={toggleYouTubePlayback}
-                              disabled={youtubeLoading}
-                              aria-busy={youtubeLoading}
-                              aria-label={youtubeLoading ? "YouTube 影片載入中" : youtubePlaying ? "暫停 YouTube" : "播放 YouTube"}
-                            >{youtubeLoading ? <span className="button-spinner" aria-hidden="true" /> : youtubePlaying ? "Ⅱ" : "▶"}</button>
-                            <button type="button" onClick={() => seekYouTube(youtubeTime + 5)} disabled={youtubeLoading} aria-label="YouTube 前進五秒">+5秒</button>
-                          </div>
-                          <div className={`audio-status${youtubeLoading ? " is-loading" : youtubePlaying ? " is-ready" : ""}`} role="status"><span />{youtubeLoading
-                            ? "正在載入 YouTube 影片，請稍候…"
-                            : "選影片不會自動播放，可與樂譜同時進行"}</div>
-                        </div>
-
-                        <div className="control-card youtube-speed-card">
-                          <div className="section-heading"><span>YouTube 速度</span><output>{youtubeRate}×</output></div>
-                          <div className="rate-options" role="group" aria-label="YouTube 播放速度">
-                            {youtubeRates.map((rate) => (
-                              <button
-                                type="button"
-                                className={Math.abs(rate - youtubeRate) < .001 ? "active" : ""}
-                                aria-pressed={Math.abs(rate - youtubeRate) < .001}
-                                disabled={youtubeLoading}
-                                key={rate}
-                                onClick={() => changeYouTubeRate(rate)}
-                              >{rate}×</button>
-                            ))}
-                          </div>
-                          <div className="speed-preserved"><span>✓</span>只調整 YouTube，不會改變樂譜播放</div>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="player-message" role="status">請先選擇 YouTube 影片；選取後不會自動播放。</div>
-                    )}
-                  </>
-                )}
-
-                {!youtubeAvailable && !canManageLibrary && (
-                  <div className="player-message" role="status">這份樂譜尚未配對 YouTube 影片。</div>
-                )}
-
-                {canManageLibrary && hasUnpairedVideos && (
-                  youtubeAvailable && !showPairingForm ? (
-                    <button
-                      type="button"
-                      className="quiet-button youtube-pair-toggle"
-                      aria-expanded={false}
-                      onClick={() => setShowPairingForm(true)}
-                    >＋ 配對其他 YouTube 影片</button>
-                  ) : (
-                    <div className="control-card setup-card youtube-pairing-card">
-                      <div className="section-heading">
-                        <span>配對 YouTube 影片</span>
-                        {youtubeAvailable ? (
-                          <button type="button" className="quiet-button" onClick={() => setShowPairingForm(false)}>收合</button>
-                        ) : <small>目前樂譜</small>}
-                      </div>
-                      <p className="setup-help">只有你在這裡確認的影片才會出現在播放區。配對代表同一曲目，不同錄音版本的起點仍可能不同。</p>
-                      <form className="youtube-source-form" onSubmit={(event) => { event.preventDefault(); void pairYouTubeVideo(); }}>
-                        <label htmlFor={`${idPrefix}-youtube-pairing-search`}>搜尋尚未配對的影片</label>
-                        <input
-                          id={`${idPrefix}-youtube-pairing-search`}
-                          name="pairingQuery"
-                          type="search"
-                          value={pairingQuery}
-                          onChange={(event) => setPairingQuery(event.target.value)}
-                          placeholder="輸入曲名或影片名稱"
-                          aria-label="搜尋要配對的 YouTube 影片"
-                        />
-                        <select
-                          id={`${idPrefix}-youtube-pairing-select`}
-                          name="pairingVideoId"
-                          value={effectivePairingVideoId}
-                          onChange={(event) => setPairingVideoId(event.target.value)}
-                          aria-label="選擇要配對的 YouTube 影片"
-                        >
-                          <option value="">{unpairedVideoIds.length ? "請選擇影片" : "找不到尚未配對的影片"}</option>
-                          {unpairedVideoIds.map((videoId) => (
-                            <option value={videoId} key={videoId}>{youtubeLibrary.videos[videoId]?.title || videoId}</option>
-                          ))}
-                        </select>
-                        <button className="primary-button" disabled={savingPairing || !effectivePairingVideoId}>
-                          {savingPairing ? "正在配對…" : "配對到這份樂譜"}
-                        </button>
-                      </form>
-                    </div>
-                  )
-                )}
-
-                {!youtubeAvailable && canManageLibrary && (
-                  <div className="control-card setup-card youtube-source-card">
-                    <div className="section-heading"><span>加入 YouTube 影片</span><small>家用 Wi-Fi 設定</small></div>
-                    <p className="setup-help">貼上單支影片或播放清單。加入後還要明確配對，才會成為這份樂譜的音檔。</p>
-                    <form className="youtube-source-form" onSubmit={(event) => { event.preventDefault(); void addYouTubeSource(); }}>
-                      <label htmlFor={`${idPrefix}-youtube-source-url`}>YouTube 連結</label>
-                      <input
-                        id={`${idPrefix}-youtube-source-url`}
-                        name="youtubeSourceUrl"
-                        type="url"
-                        inputMode="url"
-                        value={youtubeSourceUrl}
-                        onChange={(event) => setYouTubeSourceUrl(event.target.value)}
-                        placeholder="https://www.youtube.com/…"
-                        required
-                      />
-                      <button className="primary-button" disabled={savingSetup}>{savingSetup ? "正在加入…" : "加入 YouTube 來源"}</button>
-                    </form>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
+          <YouTubeSection
+            idPrefix={idPrefix}
+            youtubeLibrary={youtubeLibrary}
+            canManageLibrary={canManageLibrary}
+            youtubeOpen={youtubeOpen}
+            onToggleOpen={() => setYoutubeOpenOverride(!youtubeOpen)}
+            youtubeAvailable={youtubeAvailable}
+            pairedCount={scoreVideoIds.length}
+            youtubeQuery={youtubeQuery}
+            onYouTubeQueryChange={setYouTubeQuery}
+            matchingCount={matchingVideoIds.length}
+            allVideoIds={allVideoIds}
+            visibleVideoIds={visibleVideoIds}
+            activeVideoId={activeVideoId}
+            onSelectVideo={onSelectVideo}
+            youtubeRef={youtubeRef}
+            youtubeRate={youtubeRate}
+            onPlayerReady={handleYouTubeReady}
+            onPlayerTime={handleYouTubeTime}
+            onPlayerState={handleYouTubeState}
+            onPlayerRate={handleYouTubeRate}
+            onPlayerVideo={handleYouTubeVideo}
+            onPlaylist={handlePlaylist}
+            onPlayerError={handleYouTubeError}
+            youtubeLoading={youtubeLoading}
+            youtubeTitlesLoading={youtubeTitlesLoading}
+            displayedVideoTitle={displayedVideoTitle}
+            canUnbind={Boolean(canManageLibrary && onYouTubeAction)}
+            unbindingVideo={unbindingVideo}
+            onUnbind={unbindYouTubeVideo}
+            youtubeTime={youtubeTime}
+            youtubeDuration={youtubeDuration}
+            youtubePlaying={youtubePlaying}
+            onSeekYouTube={seekYouTube}
+            onToggleYouTubePlayback={toggleYouTubePlayback}
+            youtubeRates={youtubeRates}
+            onYouTubeRateChange={changeYouTubeRate}
+            hasUnpairedVideos={hasUnpairedVideos}
+            showPairingForm={showPairingForm}
+            onShowPairingForm={setShowPairingForm}
+            pairingQuery={pairingQuery}
+            onPairingQueryChange={setPairingQuery}
+            unpairedVideoIds={unpairedVideoIds}
+            effectivePairingVideoId={effectivePairingVideoId}
+            onPairingVideoChange={setPairingVideoId}
+            savingPairing={savingPairing}
+            onPairVideo={pairYouTubeVideo}
+            youtubeSourceUrl={youtubeSourceUrl}
+            onYouTubeSourceUrlChange={setYouTubeSourceUrl}
+            savingSetup={savingSetup}
+            onAddYouTubeSource={addYouTubeSource}
+          />
         </aside>
       </section>
       {playlistNeedsDiscovery && youtubeLibrary.playlist && (

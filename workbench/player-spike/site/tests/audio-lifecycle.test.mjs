@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
+import { linkPlayerParts } from "./playerParts.mjs";
 
 const audioEngineSourceUrl = new URL("../app/audioEngine.ts", import.meta.url);
 const scoreSyncSourceUrl = new URL("../app/scoreSync.ts", import.meta.url);
@@ -304,9 +305,10 @@ async function createPlayerSession(harness, audioNamespace) {
     useState: (...args) => activeHooks.useState(...args),
     useId: () => "lifecycle-test-id",
   };
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(harness.context, reactProxy)],
-    ["react/jsx-runtime", syntheticModule(harness.context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(harness.context, jsxRuntime(inlineParts))],
     ["./ThemeSwitch", syntheticModule(harness.context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["./audioEngine", audioMod],
     ["./IndependentMetronome", syntheticModule(harness.context, { IndependentMetronome: function FakeMetronome() {} })],
@@ -330,6 +332,7 @@ async function createPlayerSession(harness, audioNamespace) {
     })],
   ]);
 
+  await linkPlayerParts(harness.context, modules, inlineParts);
   const playerModule = await compileTsModule(playerSourceUrl, "PracticePlayer.tsx", harness.context, (specifier) => {
     const dep = modules.get(specifier);
     if (!dep) throw new Error(`Unexpected import in PracticePlayer.tsx: ${specifier}`);

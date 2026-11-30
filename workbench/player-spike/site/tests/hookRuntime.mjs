@@ -96,8 +96,16 @@ export function createHookRuntime() {
   return { hooks, render };
 }
 
-export const jsxRuntime = () => {
-  const jsx = (type, elementProps, key) => ({ type, key, props: elementProps ?? {} });
+/**
+ * A JSX runtime that builds plain { type, key, props } trees. Components in
+ * `inline` are called on the spot and replaced by what they return; that is
+ * only right for components without hooks, such as the stateless pieces
+ * PracticePlayer is split into (see playerParts.mjs).
+ */
+export const jsxRuntime = (inline = new Set()) => {
+  const jsx = (type, elementProps, key) => (inline.has(type)
+    ? type(elementProps ?? {})
+    : { type, key, props: elementProps ?? {} });
   return { Fragment: Symbol("Fragment"), jsx, jsxs: jsx };
 };
 

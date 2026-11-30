@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
+import { linkPlayerParts } from "./playerParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
@@ -155,9 +156,10 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
   await metronomeModule.link(() => { throw new Error("Unexpected metronome import"); });
   await metronomeModule.evaluate();
   const practiceStatusModule = await compilePracticeStatusModule(context);
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(context, { ...hooks, useId: () => "test-id" })],
-    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime(inlineParts))],
     ["./ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["./audioEngine", syntheticModule(context, {
       PracticeAudioEngine: FakePracticeAudioEngine,
@@ -196,6 +198,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
       orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
     })],
   ]);
+  await linkPlayerParts(context, modules, inlineParts);
   const playerModule = new vm.SourceTextModule(javascript, {
     context,
     identifier: playerSourceUrl.href,
