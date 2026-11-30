@@ -11,6 +11,7 @@ import ts from "typescript";
 export const playerPartFiles = [
   "formatTime.ts",
   "drawer.ts",
+  "scoreZoom.ts",
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",
   "DrawerTabs.tsx",
@@ -60,4 +61,17 @@ export async function linkPlayerParts(context, modules, inline) {
 export async function readPlayerSources() {
   const files = ["PracticePlayer.tsx", ...playerPartFiles];
   return (await Promise.all(files.map((file) => readFile(appUrl(file), "utf8")))).join("\n");
+}
+
+/** scoreZoom.ts (it imports nothing at run time) compiled into `context`, for the harnesses that load PdfScore alone. */
+export async function compileScoreZoom(context) {
+  const url = appUrl("scoreZoom.ts");
+  const javascript = ts.transpileModule(await readFile(url, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "scoreZoom.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
+  await mod.link(() => { throw new Error("scoreZoom.ts must not import anything at run time"); });
+  await mod.evaluate();
+  return mod;
 }

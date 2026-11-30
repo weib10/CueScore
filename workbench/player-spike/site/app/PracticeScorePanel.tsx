@@ -1,4 +1,5 @@
 import { PRACTICE_STATUS_OPTIONS, practiceStatusLabel, type PracticeStatus } from "./practiceStatus";
+import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
 import { ThemeSwitch } from "./ThemeSwitch";
 
 type ScoreView = "real" | "recognized";
@@ -16,6 +17,9 @@ type PracticeScorePanelProps = {
   totalPdfUrl?: string;
   knownPageCount: number;
   displayMode: DisplayMode;
+  zoom: ScoreZoom;
+  /** Given only on the iPad and phone; without it the 樂譜大小 control is not drawn at all. */
+  onZoomChange?: (zoom: ScoreZoom) => void;
   onShowTotalScore: () => void;
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
@@ -37,6 +41,8 @@ export function PracticeScorePanel({
   totalPdfUrl,
   knownPageCount,
   displayMode,
+  zoom,
+  onZoomChange,
   onShowTotalScore,
   onScoreViewChange,
   onDisplayModeChange,
@@ -94,6 +100,16 @@ export function PracticeScorePanel({
           <div className="segmented drawer-segmented" role="group" aria-label="樂譜顯示模式">
             <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
             <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>連續</button>
+          </div>
+        </section>
+      )}
+      {onZoomChange && (scoreView === "real" || !hasRecognizedScore) && (
+        <section className="control-card">
+          <div className="section-heading"><span>樂譜大小</span></div>
+          <div className="segmented drawer-segmented" role="group" aria-label="樂譜大小">
+            {ZOOM_LEVELS.map((level) => (
+              <button type="button" key={level} className={zoom === level ? "active" : ""} aria-pressed={zoom === level} onClick={() => onZoomChange(level)}>{level}%</button>
+            ))}
           </div>
         </section>
       )}

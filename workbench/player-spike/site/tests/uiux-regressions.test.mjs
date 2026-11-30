@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
-import { linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
+import { compileScoreZoom, linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
@@ -734,6 +734,7 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const pdfMod = await compileTsModule(pdfScoreSourceUrl, "PdfScore.tsx", context, {
     static: (specifier) => modules.get(specifier),

@@ -69,6 +69,17 @@
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-page { height: 100%; grid-template-rows: auto minmax(0, 1fr); }
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-page .pdf-page-slot { grid-row: 2; container-type: size; }
 
+.score-viewport[data-score-zoom="75"] { --score-zoom: .75; }
+.score-viewport[data-score-zoom="125"] { --score-zoom: 1.25; }
+.score-viewport[data-score-zoom="150"] { --score-zoom: 1.5; }
+.practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-continuous { width: calc(min(100%, 870px) * var(--score-zoom)); }
+.practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-page .pdf-page {
+  width: calc(min(100cqw, 100cqh * var(--page-aspect, .707)) * var(--score-zoom)); max-width: none; max-height: none;
+}
+.practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-page .pdf-page :is(img, canvas) {
+  width: 100%; max-width: none; max-height: none;
+}
+
 .practice-app:not([data-layout="desktop"]) .control-panel {
   position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; height: 54%;
   display: block; overflow: auto; overscroll-behavior: contain;
