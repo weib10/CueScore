@@ -100,3 +100,44 @@ test("pdfRenderScale holds a canvas to the pixel cap and keeps the page's shape"
   assert.ok(scale < (2400 * 3) / 595, "scaled below the wanted size");
   assert.equal(pdfRenderScale(2400, 3, 595, 842, 1e12), (2400 * 3) / 595, "no cap in the way");
 });
+
+
+test("centredScrollOffset puts the middle of the box in the middle of the area and stays inside the scroll range", async () => {
+  const { centredScrollOffset } = await loadZoom();
+  // A 100px box at 700 (area from 100, 400 wide, scrolled 50): its middle is 650 - 100 = 550 into the area; 200 is the middle.
+  assert.equal(centredScrollOffset(50, 700, 100, 100, 400, 2000), 50 + 600 - 150);
+  // Already centred: no move.
+  assert.equal(centredScrollOffset(80, 250, 100, 100, 400, 2000), 80);
+  // Never below 0 or above what the area can scroll.
+  assert.equal(centredScrollOffset(0, 100, 50, 100, 400, 2000), 0);
+  assert.equal(centredScrollOffset(1900, 900, 100, 100, 400, 2000), 2000);
+  assert.equal(centredScrollOffset(0, 900, 100, 100, 400, 0), 0);
+});
+
+test("scrollMeasureIntoView scrolls the .score-viewport itself, sideways only when zoomed, and never the measure's other ancestors", async () => {
+  const { scrollMeasureIntoView } = await loadZoom();
+  const calls = [];
+  const viewport = {
+    scrollTop: 100, scrollLeft: 40, clientTop: 0, clientLeft: 0, clientHeight: 400, clientWidth: 300,
+    scrollHeight: 2000, scrollWidth: 900,
+    getBoundingClientRect: () => ({ top: 50, left: 0 }),
+    scrollTo: (options) => calls.push(options),
+  };
+  const target = {
+    closest: (selector) => (selector === ".score-viewport" ? viewport : null),
+    getBoundingClientRect: () => ({ top: 450, left: 600, height: 100, width: 100 }),
+    scrollIntoView: () => assert.fail("scrollIntoView would scroll the workspace too"),
+  };
+  scrollMeasureIntoView(target, 150);
+  // Vertical: 100 + (450 - 50) - (400 - 100) / 2 = 350; horizontal: 40 + 600 - 100 = 540, within 0..600.
+  assert.deepEqual({ ...calls.pop() }, { top: 350, left: 540, behavior: "smooth" });
+  // At 100% (or no zoom given) the sideways position is left alone.
+  scrollMeasureIntoView(target, 100);
+  assert.deepEqual({ ...calls.pop() }, { top: 350, left: 40, behavior: "smooth" });
+  scrollMeasureIntoView(target);
+  assert.deepEqual({ ...calls.pop() }, { top: 350, left: 40, behavior: "smooth" });
+  // Without a score area (any other host) it falls back to the element's own scrollIntoView.
+  const scrolled = [];
+  scrollMeasureIntoView({ scrollIntoView: (options) => scrolled.push(options) }, 125);
+  assert.deepEqual(scrolled.map((options) => ({ ...options })), [{ block: "center", behavior: "smooth", inline: "center" }]);
+});

@@ -65,3 +65,38 @@ export function pdfRenderScale(
   const pixels = pageWidth * pageHeight * wanted * wanted;
   return pixels > maxPixels ? wanted * Math.sqrt(maxPixels / pixels) : wanted;
 }
+
+/**
+ * The scroll offset that puts the middle of a box (start, size, in viewport coordinates) at the middle of a scroll
+ * area (viewStart, viewSize), kept inside what the area can scroll. `current` is the area's present offset.
+ */
+export function centredScrollOffset(
+  current: number, boxStart: number, boxSize: number, viewStart: number, viewSize: number, maxScroll: number,
+): number {
+  const wanted = current + (boxStart - viewStart) - (viewSize - boxSize) / 2;
+  return Math.min(Math.max(0, wanted), Math.max(0, maxScroll));
+}
+
+/**
+ * Centre a measure in the score area; once zoomed in, sideways as well, because the page can be wider than the screen.
+ * Only the score area (.score-viewport) scrolls. scrollIntoView would scroll every ancestor too, and the workspace
+ * around it is clipped but still scrollable by script: it would slide the closed drawer into view.
+ */
+export function scrollMeasureIntoView(target: Element, zoom?: number): void {
+  const viewport = typeof target.closest === "function" ? target.closest<HTMLElement>(".score-viewport") : null;
+  if (!viewport) {
+    target.scrollIntoView({ block: "center", behavior: "smooth", ...(zoom !== undefined && zoom !== 100 ? { inline: "center" } : {}) });
+    return;
+  }
+  const area = viewport.getBoundingClientRect();
+  const box = target.getBoundingClientRect();
+  const top = centredScrollOffset(
+    viewport.scrollTop, box.top, box.height, area.top + viewport.clientTop, viewport.clientHeight, viewport.scrollHeight - viewport.clientHeight,
+  );
+  const left = zoom !== undefined && zoom !== 100
+    ? centredScrollOffset(
+      viewport.scrollLeft, box.left, box.width, area.left + viewport.clientLeft, viewport.clientWidth, viewport.scrollWidth - viewport.clientWidth,
+    )
+    : viewport.scrollLeft;
+  viewport.scrollTo({ top, left, behavior: "smooth" });
+}

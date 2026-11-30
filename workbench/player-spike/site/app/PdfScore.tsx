@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { pdfRenderScale } from "./scoreZoom";
+import { pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -34,10 +34,6 @@ const activeMeasureSelector = (currentMeasureId: string): string => `[data-measu
 const noteAspect = (box: HTMLElement | null | undefined, width: number, height: number): void => {
   if (width > 0 && height > 0) box?.style?.setProperty("--page-aspect", String(width / height));
 };
-/** Centre the bar; once zoomed in, sideways as well, because the page can be wider than the screen. */
-const scrollToBar = (zoom: number | undefined): ScrollIntoViewOptions => (
-  { block: "center", behavior: "smooth", ...(zoom !== undefined && zoom !== 100 ? { inline: "center" } : {}) }
-);
 
 function PageTurnBar({
   activePageIndex,
@@ -218,7 +214,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
       hotspot = documentRef.current?.querySelector?.(visibleSelector)
         ?? window.document?.querySelector?.(visibleSelector);
     }
-    hotspot?.scrollIntoView(scrollToBar(props.zoom));
+    if (hotspot) scrollMeasureIntoView(hotspot, props.zoom);
   }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber, props.zoom]);
 
   return (
@@ -462,7 +458,7 @@ function PdfDocumentScore(props: PdfScoreProps) {
   useEffect(() => {
     if (!document) return;
     const hotspot = window.document?.querySelector?.(activeMeasureSelector(props.currentMeasureId));
-    hotspot?.scrollIntoView(scrollToBar(props.zoom));
+    if (hotspot) scrollMeasureIntoView(hotspot, props.zoom);
   }, [document, props.currentMeasureId, props.displayMode, props.zoom]);
 
   if (error) return <div className="score-error" role="alert">樂譜載入失敗：{error}</div>;

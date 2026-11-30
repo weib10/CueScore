@@ -1004,3 +1004,14 @@ test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky
   assert.match(css, /\.import-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
   assert.match(css, /\.import-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
 });
+
+test("18. scrolling to a measure moves only the score area, never the clipped workspace that holds the closed drawer", async () => {
+  const [pdf, recognized] = await Promise.all([readFile(pdfScoreSourceUrl, "utf8"), readFile(recognizedScoreSourceUrl, "utf8")]);
+  for (const [name, source] of [["PdfScore", pdf], ["RecognizedScore", recognized]]) {
+    assert.doesNotMatch(source, /\.scrollIntoView\(/, `${name} must not call scrollIntoView, which scrolls every ancestor`);
+    assert.match(source, /scrollMeasureIntoView\(/, name);
+  }
+  const css = await readAppCss();
+  assert.match(css, /\.practice-app:not\(\[data-layout="desktop"\]\) \.workspace\s*\{[^}]*overflow:\s*hidden;\s*overflow:\s*clip/);
+  assert.match(css, /\.practice-app:not\(\[data-layout="desktop"\]\)\s*\{\s*overflow:\s*clip;\s*\}/);
+});

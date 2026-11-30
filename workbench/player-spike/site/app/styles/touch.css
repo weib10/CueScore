@@ -60,7 +60,8 @@
 .practice-app:not([data-layout="desktop"]) .bar-measure { order: 7; flex: 1 1 auto; }
 .practice-app:not([data-layout="desktop"]) .bar-loop { order: 8; }
 
-.practice-app:not([data-layout="desktop"]) .workspace { display: block; position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.practice-app:not([data-layout="desktop"]) { overflow: clip; }
+.practice-app:not([data-layout="desktop"]) .workspace { display: block; position: relative; flex: 1; min-height: 0; overflow: hidden; overflow: clip; }
 .practice-app:not([data-layout="desktop"]) .score-panel { position: absolute; inset: 0; border-right: 0; }
 .practice-app:not([data-layout="desktop"]) .score-toolbar { display: none; }
 .practice-app:not([data-layout="desktop"]) .score-viewport {

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import { scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
 
 type RecognizedScoreProps = {
@@ -185,7 +186,7 @@ export function RecognizedScore({
     if (!hotspots.length) return;
     const stage = stageRef.current;
     const active = stage?.querySelector(`[data-measure-ids~="${currentOccurrence.printedMeasureId}"]`);
-    active?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (active) scrollMeasureIntoView(active);
   }, [currentOccurrence.printedMeasureId, hotspots.length]);
 
   if (error) {
