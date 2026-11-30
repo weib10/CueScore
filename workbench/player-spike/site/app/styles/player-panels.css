@@ -33,7 +33,9 @@
 :root[data-theme="dark"] .recognized-score-canvas { mix-blend-mode: multiply; }
 .measure-layer { position: absolute; inset: 0; pointer-events: none; }
 .measure-hotspot { position: absolute; pointer-events: auto; border: 1.5px solid transparent; background: transparent; border-radius: 3px; padding: 0; cursor: pointer; }
-.measure-hotspot:hover { border-color: rgba(21, 127, 128, .45); background: rgba(47, 174, 168, .08); }
+@media (hover: hover) {
+  .measure-hotspot:hover { border-color: rgba(21, 127, 128, .45); background: rgba(47, 174, 168, .08); }
+}
 .measure-hotspot.is-current { border-color: rgba(21, 127, 128, .78); background: rgba(64, 184, 175, .16); box-shadow: 0 0 0 1px rgba(255,255,255,.55) inset; }
 .playhead-line { position: absolute; top: -4px; bottom: -4px; width: 3px; transform: translateX(-1px); background: #e27748; border-radius: 3px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .75); }
 .score-loading, .score-error { min-height: 400px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; background: var(--dark-panel, #fff); color: var(--muted); text-align: center; }

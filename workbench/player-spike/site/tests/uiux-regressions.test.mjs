@@ -1005,7 +1005,23 @@ test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky
   assert.match(css, /\.import-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
 });
 
-test("18. scrolling to a measure moves only the score area, never the clipped workspace that holds the closed drawer", async () => {
+test("18. a finger leaves no hover on the score: the measure hotspot's :hover style is only for hover-capable pointers", async () => {
+  const css = await readAppCss();
+  const hoverRules = [...css.matchAll(/([^{}]*\.measure-hotspot[^{},]*:hover[^{},]*)\{/g)];
+  assert.equal(hoverRules.length, 1, "one hover rule for the hotspot");
+  // Every :hover rule of the score sits inside @media (hover: hover), where the rule is the only thing at that nesting level.
+  const at = css.indexOf(hoverRules[0][0]);
+  const before = css.slice(0, at);
+  const open = before.lastIndexOf("@media");
+  assert.ok(open >= 0 && /^@media \(hover: hover\)\s*\{\s*$/.test(before.slice(open)), "the rule follows a bare @media (hover: hover) {");
+  // The block is closed again right after the rule.
+  assert.match(css.slice(at), /^[^{}]*\{[^{}]*\}\s*\}/);
+  // And nothing else for the score uses :hover outside of it.
+  const outside = css.replace(/@media \(hover: hover\)\s*\{[^{}]*\{[^{}]*\}\s*\}/g, "");
+  assert.doesNotMatch(outside, /\.(measure-hotspot|pdf-page|score-viewport|recognized-score)[^{},]*:hover/);
+});
+
+test("19. scrolling to a measure moves only the score area, never the clipped workspace that holds the closed drawer", async () => {
   const [pdf, recognized] = await Promise.all([readFile(pdfScoreSourceUrl, "utf8"), readFile(recognizedScoreSourceUrl, "utf8")]);
   for (const [name, source] of [["PdfScore", pdf], ["RecognizedScore", recognized]]) {
     assert.doesNotMatch(source, /\.scrollIntoView\(/, `${name} must not call scrollIntoView, which scrolls every ancestor`);
