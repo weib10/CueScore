@@ -16,7 +16,7 @@ export type KnownIssueCheck =
   | "import-dialog";
 
 const phoneHidesPlayerPracticeStatus =
-  "phone width (<=700px): globals.css sets display:none on .topbar-practice-switch, so the player has no practice-status buttons at all";
+  "phone width (<=700px): styles/responsive.css sets display:none on .topbar-practice-switch, so the player has no practice-status buttons at all";
 
 export const knownIssues: Record<string, Partial<Record<KnownIssueCheck, string>>> = {
   "chromium-phone": { "player-practice-status": phoneHidesPlayerPracticeStatus },

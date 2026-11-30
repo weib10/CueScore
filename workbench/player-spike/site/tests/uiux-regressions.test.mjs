@@ -10,10 +10,21 @@ const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
 const recognizedScoreSourceUrl = new URL("../app/RecognizedScore.tsx", import.meta.url);
 const totalScoreSourceUrl = new URL("../app/TotalScoreReview.tsx", import.meta.url);
 const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
-const globalsCssUrl = new URL("../app/globals.css", import.meta.url);
+const releaseFilesUrl = new URL("../../../../release-files.json", import.meta.url);
 const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
 const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
 const indexHtmlUrl = new URL("../../portable-src/index.html", import.meta.url);
+
+/**
+ * The shipped app.css: the stylesheet slices joined in the order release-files.json
+ * lists them (the cascade order), exactly as build-windows.py writes it.
+ */
+async function readAppCss() {
+  const releaseFiles = JSON.parse(await readFile(releaseFilesUrl, "utf8"));
+  const parts = releaseFiles.release.concatenatedSiteFiles["app.css"];
+  const root = new URL("../../../../", import.meta.url);
+  return (await Promise.all(parts.map((part) => readFile(new URL(part, root), "utf8")))).join("");
+}
 
 function syntheticModule(context, exports) {
   return new vm.SyntheticModule(Object.keys(exports), function initialize() {
@@ -218,8 +229,8 @@ function collectTextOrder(node, out = []) {
   return out;
 }
 
-test("1. control panel DOM order puts transport first and globals.css has no stale order rules", async () => {
-  const css = await readFile(globalsCssUrl, "utf8");
+test("1. control panel DOM order puts transport first and app.css has no stale order rules", async () => {
+  const css = await readAppCss();
   for (const selector of [
     ".youtube-card", ".now-card", ".player-message",
     ".youtube-speed-card", ".youtube-source-card", ".youtube-pairing-card",
@@ -256,7 +267,7 @@ test("1. control panel DOM order puts transport first and globals.css has no sta
 });
 
 test("2. narrow-viewport media query does not globally hide .quiet-button", async () => {
-  const css = await readFile(globalsCssUrl, "utf8");
+  const css = await readAppCss();
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 700px)"));
   assert.doesNotMatch(mobileBlock, /(?:^|\n)[ \t]*\.quiet-button\s*\{\s*display:\s*none\s*;?\s*\}/);
 });
@@ -662,7 +673,7 @@ test("10. URL hash routing syncs open song, back navigation, and initial deep li
 
 test("11. dark mode, CSS invariants, and index.html theme-color", async () => {
   const [css, html] = await Promise.all([
-    readFile(globalsCssUrl, "utf8"),
+    readAppCss(),
     readFile(indexHtmlUrl, "utf8"),
   ]);
   assert.match(css, /:root\[data-theme="dark"\]\s*\.pdf-page[\s\S]*?background:\s*#cfd3c8/);
@@ -853,7 +864,7 @@ test("15. RecognizedScore blurs measure hotspot on pointer click so Spacebar kee
 
 test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot active, empty-card importError clear, YouTube copy", async () => {
   const [css, pdfSource, librarySource, playerSource] = await Promise.all([
-    readFile(globalsCssUrl, "utf8"),
+    readAppCss(),
     readFile(pdfScoreSourceUrl, "utf8"),
     readFile(librarySourceUrl, "utf8"),
     readFile(playerSourceUrl, "utf8"),
@@ -876,7 +887,7 @@ test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot acti
 });
 
 test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky mobile .topbar, CJK text-wrap balance, and scrollable modal shell", async () => {
-  const css = await readFile(globalsCssUrl, "utf8");
+  const css = await readAppCss();
 
   // 1. .song-card flex column with .song-card-head grid and bottom-pinned actions
   assert.match(css, /\.song-card\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);

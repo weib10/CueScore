@@ -1,0 +1,53 @@
+@media (max-width: 900px) {
+  .practice-app { height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; }
+  .topbar { min-height: 64px; padding: 10px 16px; gap: 10px; flex-wrap: wrap; }
+  .topbar .brand-mark { display: none; }
+  .topbar .title-block { flex: 1 1 180px; }
+  .topbar-practice-switch { order: 10; width: 100%; margin-inline-start: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
+  .topbar-practice-switch + .theme-switch { margin-inline-start: auto; }
+  .workspace { display: flex; flex-direction: column; }
+  .score-panel { border-right: 0; border-bottom: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); }
+  .score-viewport { min-height: 52vh; min-height: 52dvh; max-height: 64vh; max-height: 64dvh; --score-page-height: calc(64dvh - 64px); padding: 4px 16px 16px; }
+  .control-panel { overflow: visible; padding: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .local-transport-card,
+  .control-panel > .player-message,
+  .youtube-section { grid-column: 1 / -1; }
+  .practice-badge { display: none; }
+}
+
+@media (max-width: 700px) {
+  body { overscroll-behavior: auto; }
+  .practice-app { height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; }
+  .topbar { position: sticky; top: 0; z-index: 20; min-height: 56px; padding: 6px 10px; gap: 8px; flex-wrap: nowrap; }
+  .topbar .brand-mark,
+  .topbar .title-block p,
+  .topbar-practice-switch { display: none; }
+  .topbar .title-block { flex: 1; min-width: 0; }
+  .topbar .title-block h1 { font-size: 16px; }
+  .topbar .theme-switch { min-height: 40px; }
+  .brand-mark { width: 42px; height: 42px; border-radius: 14px; }
+  .score-toolbar { min-height: 0; padding: 8px 10px; }
+  .score-toolbar > div:first-child { display: none; }
+  .score-toolbar-controls { width: 100%; margin-left: 0; justify-content: flex-start; gap: 6px; }
+  .score-toolbar-controls .quiet-button { min-height: 36px; padding: 6px 9px; font-size: 12px; }
+  .score-toolbar-controls .segmented button { min-height: 34px; padding: 5px 8px; font-size: 12px; }
+  .score-viewport { min-height: 58vh; min-height: 58dvh; max-height: 70vh; max-height: 70dvh; --score-page-height: calc(70dvh - 56px); padding: 2px 8px 12px; }
+  .control-panel { overflow: visible; grid-template-columns: 1fr; padding: 10px; }
+  .local-transport-card { position: sticky; top: 62px; z-index: 8; }
+  .app-footer { display: none; }
+  .library-header { min-height: 66px; padding: 9px 12px; flex-wrap: wrap; }
+  .library-header .quiet-button { display: none; }
+  .pairing-code { min-width: 82px; padding-inline: 7px; }
+  .pairing-code strong { font-size: 15px; }
+  .help-button { padding: 9px 10px; font-size: 13px; }
+  .library-header .title-block p { display: none; }
+  .library-header .title-block h1 { font-size: 17px; }
+  .library-actions .primary-button { padding: 9px 11px; font-size: 13px; }
+  .library-content { width: min(100% - 22px, 560px); padding: 22px 0 32px; }
+  .library-intro { display: block; }
+  .library-intro p { margin-top: 10px; text-align: left; }
+  .song-grid { grid-template-columns: 1fr; }
+  .help-modal { padding: 18px; }
+  .help-actions { align-items: stretch; flex-direction: column; }
+  .help-actions .primary-button { width: 100%; }
+}

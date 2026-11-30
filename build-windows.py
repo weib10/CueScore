@@ -37,6 +37,9 @@ subprocess.run([node, str(player / 'site/node_modules/esbuild/bin/esbuild'),
     '--outdir=' + str(site)], check=True, cwd=source)
 for name, relative in release_files['siteFiles'].items():
     shutil.copyfile(source / relative, site / name)
+for name, parts in release_files['concatenatedSiteFiles'].items():
+    # Joined byte for byte in the listed order (for app.css, the cascade order).
+    (site / name).write_bytes(b''.join((source / relative).read_bytes() for relative in parts))
 for path in audio.rglob('*'):
     if not path.is_file():
         continue

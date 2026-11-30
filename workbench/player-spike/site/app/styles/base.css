@@ -1,0 +1,64 @@
+:root {
+  --ink: var(--dark-ink, #18343d);
+  --muted: var(--dark-muted, #6d7e82);
+  --teal: var(--dark-accent, #157f80);
+  --teal-dark: var(--dark-accent-text, #0f6265);
+  --mint: var(--dark-selected, #d9efea);
+  --paper: var(--dark-panel, #fffefb);
+  --sand: var(--dark-background, #f2eee4);
+  --line: var(--dark-border, #d8dedb);
+  --warm: var(--dark-warm, #d48854);
+  --on-accent: var(--dark-on-accent, #fff);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --dark-ink: #edf6f3;
+  --dark-muted: #b2c6c3;
+  --dark-accent: #79d5c6;
+  --dark-accent-text: #a0ebdf;
+  --dark-selected: #254a46;
+  --dark-panel: #192a2e;
+  --dark-archived-surface: #142125;
+  --dark-background: #101c20;
+  --dark-border: #3b5357;
+  --dark-warm: #f4ad7c;
+  --dark-on-accent: #102c2a;
+  --dark-success-surface: #253e32;
+  --dark-success-text: #a7dfb6;
+  --dark-warning-surface: #423429;
+  --dark-warning-text: #f7c399;
+  --dark-control: #23383c;
+  --dark-idle: #36443f;
+  --dark-secondary-surface: #342f40;
+  --dark-secondary-text: #ddd1e9;
+  --dark-selected-border: #85bdb4;
+  --dark-info-surface: #224541;
+  --dark-error-border: #ad7273;
+  --dark-error-surface: #492b2d;
+  --dark-error-text: #ffb9ad;
+  --dark-warning-border: #916748;
+  --dark-disabled-text: #899c99;
+  --dark-busy-surface: #203d44;
+  --dark-busy-text: #a5dce0;
+  --dark-spinner-track: rgba(16, 44, 42, .38);
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; min-height: 100%; background: var(--dark-background, #e9eee9); color: var(--ink); }
+
+body {
+  font-family: ui-rounded, "SF Pro Rounded", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+button, input, select { font: inherit; }
+button { color: inherit; touch-action: manipulation; }
+button:not(:disabled) { cursor: pointer; }
+button:not(:disabled):hover { filter: brightness(.97); }
+button:not(:disabled):not(.measure-hotspot):active { transform: translateY(1px); }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+

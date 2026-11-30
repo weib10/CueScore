@@ -14,7 +14,11 @@ from pathlib import Path
 RELEASE_FILES_PATH = Path(__file__).resolve().parents[2] / "release-files.json"
 _RELEASE = json.loads(RELEASE_FILES_PATH.read_text(encoding="utf-8"))["release"]
 
-SITE_FILES = frozenset(_RELEASE["siteFiles"]) | frozenset(_RELEASE["generatedSiteFiles"])
+SITE_FILES = (
+    frozenset(_RELEASE["siteFiles"])
+    | frozenset(_RELEASE["concatenatedSiteFiles"])
+    | frozenset(_RELEASE["generatedSiteFiles"])
+)
 REQUIRED_FILES = (
     frozenset(_RELEASE["runtimeFiles"])
     | frozenset(_RELEASE["rootFiles"])

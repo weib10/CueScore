@@ -98,6 +98,7 @@ class PublicSourceTests(unittest.TestCase):
             self.assertEqual(Path(name).name, name)
             self.assertTrue(source_audit.allowed_source_path(Path("windows", name)), name)
         copied = list(release["rootFiles"].values()) + list(release["siteFiles"].values())
+        copied += [part for parts in release["concatenatedSiteFiles"].values() for part in parts]
         for relative in copied:
             if "node_modules" in Path(relative).parts:
                 continue

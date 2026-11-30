@@ -7,7 +7,7 @@
     "Structural rules (homr-runtime, chunks, audio, fixtures, private-data patterns) stay in the verifiers."
   ],
   "release": {
-    "_comment": "runtimeFiles are copied from windows/<name> to the release root and hashed into DEPLOYMENT.json runtimeFiles, in this order. rootFiles and siteFiles map a release name to its source path. All of these plus generatedSiteFiles are required in a release.",
+    "_comment": "runtimeFiles are copied from windows/<name> to the release root and hashed into DEPLOYMENT.json runtimeFiles, in this order. rootFiles and siteFiles map a release name to its source path. concatenatedSiteFiles maps a release name to source files joined byte for byte in the listed order; for app.css that order is the cascade order, so keep each stylesheet slice where it is. All of these plus generatedSiteFiles are required in a release.",
     "runtimeFiles": [
       "server.py",
       "run-windows.py",
@@ -27,12 +27,22 @@
       "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt"
     },
     "siteFiles": {
-      "app.css": "workbench/player-spike/site/app/globals.css",
       "index.html": "workbench/player-spike/portable-src/index.html",
       "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt",
       "LICENSE.txt": "LICENSE",
       "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "pdf.worker.min.mjs": "workbench/player-spike/site/node_modules/pdfjs-dist/build/pdf.worker.min.mjs"
+    },
+    "concatenatedSiteFiles": {
+      "app.css": [
+        "workbench/player-spike/site/app/styles/base.css",
+        "workbench/player-spike/site/app/styles/player-shell.css",
+        "workbench/player-spike/site/app/styles/metronome.css",
+        "workbench/player-spike/site/app/styles/player-panels.css",
+        "workbench/player-spike/site/app/styles/library.css",
+        "workbench/player-spike/site/app/styles/overlays.css",
+        "workbench/player-spike/site/app/styles/responsive.css"
+      ]
     },
     "generatedSiteFiles": [
       "app.js",
@@ -99,7 +109,13 @@
       "workbench/player-spike/homr-requirements.lock",
       "workbench/player-spike/link-portable-dependencies.mjs",
       "workbench/player-spike/portable-src/LibraryApp.tsx",
-      "workbench/player-spike/site/app/globals.css",
+      "workbench/player-spike/site/app/styles/base.css",
+      "workbench/player-spike/site/app/styles/player-shell.css",
+      "workbench/player-spike/site/app/styles/metronome.css",
+      "workbench/player-spike/site/app/styles/player-panels.css",
+      "workbench/player-spike/site/app/styles/library.css",
+      "workbench/player-spike/site/app/styles/overlays.css",
+      "workbench/player-spike/site/app/styles/responsive.css",
       "workbench/player-spike/site/package.json",
       "workbench/player-spike/site/pnpm-lock.yaml"
     ]
