@@ -66,6 +66,51 @@ export function pdfRenderScale(
   return pixels > maxPixels ? wanted * Math.sqrt(maxPixels / pixels) : wanted;
 }
 
+export type RenderLedger = {
+  /**
+   * A render is about to run at `key`: the version number of this attempt, or null when there is nothing to do
+   * because (when `dedupe`) a render at this size is already made or under way.
+   */
+  start: (key: string, dedupe: boolean) => number | null;
+  /** True while no newer attempt has started: only the newest attempt may touch the canvas. */
+  current: (version: number) => boolean;
+  /** The attempt drew its canvas at `key`. */
+  finish: (version: number, key: string) => void;
+  /** The attempt is over, drawn or not (failed, cancelled, or superseded). */
+  settle: (version: number) => void;
+};
+
+/**
+ * What a PDF page remembers about its renders, so a size is skipped only when it is really done or under way.
+ * A size counts as rendered only after the render has succeeded, and as under way only until it ends, so a
+ * failed or cancelled render is tried again the next time the page box reports that size (a render that
+ * fails once must not leave a blank canvas for good). Starting at another size forgets the old one: the
+ * canvas is about to be replaced.
+ */
+export function createRenderLedger(): RenderLedger {
+  let version = 0;
+  let rendered = "";
+  let underWay = "";
+  return {
+    start(key, dedupe) {
+      if (dedupe && (key === rendered || key === underWay)) return null;
+      rendered = "";
+      underWay = key;
+      version += 1;
+      return version;
+    },
+    current: (attempt) => attempt === version,
+    finish(attempt, key) {
+      if (attempt !== version) return;
+      rendered = key;
+      underWay = "";
+    },
+    settle(attempt) {
+      if (attempt === version) underWay = "";
+    },
+  };
+}
+
 /**
  * The scroll offset that puts the middle of a box (start, size, in viewport coordinates) at the middle of a scroll
  * area (viewStart, viewSize), kept inside what the area can scroll. `current` is the area's present offset.

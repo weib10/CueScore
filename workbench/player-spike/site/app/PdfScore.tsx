@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
+import { createRenderLedger, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -339,31 +339,37 @@ function PdfPage({
     if (!shell || !canvas) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
-    let renderVersion = 0;
-    let renderedFor = "";
+    const ledger = createRenderLedger();
 
     const render = async () => {
       const cssWidth = Math.max(300, (zoomed ? shell.clientWidth : shell.parentElement?.clientWidth) || shell.clientWidth);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      // Zoomed, the page box is observed too and its own size changes re-enter here: keep the render already made or under way at this size.
-      if (zoomed && renderedFor === `${cssWidth}x${dpr}`) return;
-      renderedFor = `${cssWidth}x${dpr}`;
-      const version = ++renderVersion;
+      const size = `${cssWidth}x${dpr}`;
+      // Zoomed, the page box is observed too and its own size changes re-enter here: keep the render already made or under
+      // way at this size. A size is remembered only once it has rendered, so a failed or cancelled one is tried again.
+      const version = ledger.start(size, zoomed);
+      if (version === null) return;
       renderTask?.cancel();
       renderTask = null;
-      const page = await document.getPage(pageIndex + 1);
-      const baseViewport = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: pdfRenderScale(cssWidth, dpr, baseViewport.width, baseViewport.height) });
-      if (cancelled || version !== renderVersion) return;
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      shell.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
-      noteAspect(shell, viewport.width, viewport.height);
-      renderTask = page.render({ canvas, viewport });
       try {
-        await renderTask.promise;
-      } catch (reason) {
-        if (!(reason instanceof Error) || reason.name !== "RenderingCancelledException") throw reason;
+        const page = await document.getPage(pageIndex + 1);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: pdfRenderScale(cssWidth, dpr, baseViewport.width, baseViewport.height) });
+        if (cancelled || !ledger.current(version)) return;
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        shell.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
+        noteAspect(shell, viewport.width, viewport.height);
+        renderTask = page.render({ canvas, viewport });
+        try {
+          await renderTask.promise;
+        } catch (reason) {
+          if (!(reason instanceof Error) || reason.name !== "RenderingCancelledException") throw reason;
+          return;
+        }
+        ledger.finish(version, size);
+      } finally {
+        ledger.settle(version);
       }
     };
 

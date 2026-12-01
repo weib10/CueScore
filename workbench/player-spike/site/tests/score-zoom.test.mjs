@@ -102,6 +102,45 @@ test("pdfRenderScale holds a canvas to the pixel cap and keeps the page's shape"
 });
 
 
+test("a render ledger skips a size that is done or under way, but not one that failed or was cancelled", async () => {
+  const { createRenderLedger } = await loadZoom();
+  const ledger = createRenderLedger();
+  const a = ledger.start("900x2", true);
+  assert.equal(a, 1);
+  assert.equal(ledger.start("900x2", true), null, "the same size under way is not started twice");
+  assert.equal(ledger.start("900x2", false), 2, "without dedupe (the page is not zoomed) it always renders");
+  ledger.settle(a); // the superseded attempt ends: the newer one is still under way
+  assert.equal(ledger.start("900x2", true), null, "a superseded attempt does not free the newer one's size");
+
+  // A failed render: settled without finishing, so the next report of the size renders again.
+  const failed = ledger.start("1200x2", true);
+  assert.notEqual(failed, null);
+  ledger.settle(failed);
+  const retry = ledger.start("1200x2", true);
+  assert.notEqual(retry, null, "a failed render is tried again at the same size");
+  ledger.finish(retry, "1200x2");
+  ledger.settle(retry);
+  assert.equal(ledger.start("1200x2", true), null, "a render that succeeded is kept");
+});
+
+test("a render ledger forgets a finished size once another size starts, and only the newest attempt counts", async () => {
+  const { createRenderLedger } = await loadZoom();
+  const ledger = createRenderLedger();
+  const first = ledger.start("900x2", true);
+  ledger.finish(first, "900x2");
+  ledger.settle(first);
+  assert.equal(ledger.start("900x2", true), null);
+
+  const wider = ledger.start("1200x2", true); // the canvas is about to change
+  assert.equal(ledger.current(first), false);
+  assert.equal(ledger.current(wider), true);
+  const back = ledger.start("900x2", true);
+  assert.notEqual(back, null, "back to the first size while the other is under way renders again: the canvas is not at that size");
+  ledger.finish(wider, "1200x2"); // a superseded attempt finishing late must not mark its size done
+  ledger.settle(wider);
+  assert.notEqual(ledger.start("1200x2", true), null, "its size was not recorded");
+});
+
 test("centredScrollOffset puts the middle of the box in the middle of the area and stays inside the scroll range", async () => {
   const { centredScrollOffset } = await loadZoom();
   // A 100px box at 700 (area from 100, 400 wide, scrolled 50): its middle is 650 - 100 = 550 into the area; 200 is the middle.
