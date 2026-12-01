@@ -81,16 +81,45 @@ test("Meta, Ctrl and Alt combinations are left to the browser", () => {
   }
 });
 
-test("typing targets keep their keys: inputs, text areas, selects, buttons and editable content", () => {
-  for (const tagName of ["INPUT", "input", "TEXTAREA", "SELECT", "BUTTON"]) {
-    for (const key of [" ", "a", "c", "-", "\\", "?", "ArrowLeft", "Home"]) {
+test("typing targets keep their keys: inputs, text areas, selects and editable content", () => {
+  for (const tagName of ["INPUT", "input", "TEXTAREA", "SELECT"]) {
+    for (const key of [" ", "a", "c", "-", "\\", "?", "ArrowLeft", "ArrowRight", "Home"]) {
       assert.equal(action(press(key, { target: { tagName } })), null, `${tagName} ${key}`);
     }
+  }
+  // A range input is an INPUT: the arrows and Space stay with it, whatever its type.
+  for (const key of [" ", "ArrowLeft", "ArrowRight", "a"]) {
+    assert.equal(action(press(key, { target: { tagName: "INPUT", type: "range" } })), null, `range ${key}`);
   }
   assert.equal(action(press("a", { target: { tagName: "DIV", isContentEditable: true } })), null);
   assert.equal(action(press("a", { target: { tagName: "DIV" } })), "setA", "a plain element does not block");
   assert.equal(action(press("a", { target: { tagName: "A" } })), "setA");
   assert.equal(action(press("a", { target: null })), "setA", "a key with no target (the document) still works");
+});
+
+test("a focused button (it keeps the focus after a mouse click) keeps only Space and Enter; every other shortcut works", () => {
+  const button = { tagName: "BUTTON" };
+  for (const tagName of ["BUTTON", "button"]) {
+    assert.equal(action({ key: " ", code: "Space", target: { tagName } }), null, "Space is the button's own");
+    assert.equal(action({ key: "Enter", code: "Enter", target: { tagName } }), null, "Enter is the button's own");
+  }
+  const expected = new Map([
+    ["a", "setA"], ["A", "setA"], ["b", "setB"], ["c", "clearLoop"], ["m", "toggleBeat"], ["Home", "restart"],
+    ["-", "bpmDown"], ["=", "bpmUp"], ["+", "bpmUp"], ["0", "bpmReset"], ["\\", "toggleColumn"], ["?", "showHelp"],
+    ["ArrowLeft", "prevMeasure"], ["ArrowRight", "nextMeasure"],
+  ]);
+  for (const [key, name] of expected) assert.equal(action(press(key, { target: button })), name, `button + ${key}`);
+  assert.equal(action({ key: "", code: "NumpadAdd", target: button }), "bpmUp");
+  assert.equal(action(press("a", { target: button, repeat: true })), null, "single-press keys still fire once");
+});
+
+test("the arrows on a drawer tab move between tabs, so the measure does not step as well", () => {
+  const tab = { tagName: "BUTTON", closest: (selector) => (selector === '[role="tablist"]' ? {} : null) };
+  assert.equal(action(press("ArrowLeft", { target: tab })), null);
+  assert.equal(action(press("ArrowRight", { code: "ArrowRight", target: tab })), null);
+  assert.equal(action(press("a", { target: tab })), "setA", "letters still work on a tab");
+  const plain = { tagName: "BUTTON", closest: () => null };
+  assert.equal(action(press("ArrowRight", { target: plain })), "nextMeasure");
 });
 
 test("the total-score dialog owns the keyboard, Escape included", () => {

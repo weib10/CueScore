@@ -67,11 +67,24 @@ export function shortcutForKey(event: ShortcutKeyEvent): ShortcutAction | null {
   }
 }
 
-/** Typing targets keep their keys; so do buttons, which Space and Enter activate themselves. */
+/** Typing targets keep every key (a range input, for one, uses the arrows and Space itself). */
 export function isTypingTarget(target: unknown): boolean {
   const element = target as { tagName?: string; isContentEditable?: boolean } | null | undefined;
   const tag = element?.tagName?.toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || Boolean(element?.isContentEditable);
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(element?.isContentEditable);
+}
+
+/**
+ * The keys a focused button keeps for itself. Chrome and Edge leave the focus on a button after a mouse click, so
+ * every other shortcut must still work there: Space and Enter activate the button (a shortcut on them would
+ * activate it twice), and the arrows move between the tabs of a tablist.
+ */
+function buttonKeepsKey(event: ShortcutKeyEvent): boolean {
+  const target = event.target as { tagName?: string; closest?: (selector: string) => unknown } | null | undefined;
+  if (target?.tagName?.toUpperCase() !== "BUTTON") return false;
+  if (event.key === " " || event.code === "Space" || event.key === "Enter") return true;
+  const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight" || event.code === "ArrowLeft" || event.code === "ArrowRight";
+  return arrow && Boolean(target.closest?.('[role="tablist"]'));
 }
 
 /**
@@ -88,7 +101,7 @@ export function decideKey(event: ShortcutKeyEvent, context: ShortcutContext): Ke
   }
   const target = event.target as { closest?: (selector: string) => unknown } | null | undefined;
   if (context.metronomeVisible && target?.closest?.(".independent-metronome")) return null;
-  if (isTypingTarget(event.target)) return null;
+  if (isTypingTarget(event.target) || buttonKeepsKey(event)) return null;
   if (!action) return null;
   if (event.repeat && singlePress.has(action)) return null;
   return { type: "action", action };

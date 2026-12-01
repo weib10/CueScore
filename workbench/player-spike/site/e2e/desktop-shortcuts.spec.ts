@@ -3,8 +3,9 @@ import {
   drawer, expect, expectPageImageLoaded, isTouchProject, openSong, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
-// The desktop's keyboard shortcuts and its collapsible right column. Shortcuts ignore a focused
-// button, so after any click the tests move the focus off it before pressing keys.
+// The desktop's keyboard shortcuts and its collapsible right column. A focused button keeps Space and
+// Enter for itself (the other shortcuts work with it), so the tests move the focus off a button after a
+// click before pressing keys, except where a test is about the focused button.
 
 const song = () => songWithPages(3);
 const hasAudio = (page: Page) => page.evaluate(() => typeof window.AudioContext === "function");
@@ -67,6 +68,29 @@ test("Space plays and pauses", async ({ page }, testInfo) => {
   await expect(play).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
   await page.keyboard.press("Space");
   await expect(play).toHaveAttribute("aria-label", "播放樂譜");
+});
+
+test("the letter shortcuts work with a control focused after a mouse click; Space stays the button's own", async ({ page }, testInfo) => {
+  const { loopA, loopB } = await openDesktopPlayer(page, testInfo);
+  const play = visiblePlayButton(page);
+  await play.click();
+  // Chrome and Edge keep the focus on a clicked button; WebKit (like Safari) does not, so give it the focus too.
+  await play.focus();
+  await expect(play).toBeFocused();
+  await page.keyboard.press("a");
+  await expect(loopA).toHaveAttribute("aria-pressed", "true");
+  await expect(loopA).not.toContainText("設為起點");
+  await page.keyboard.press("b");
+  await expect(loopB).toHaveAttribute("aria-pressed", "true");
+  await expect(play).toBeFocused();
+  if (await hasAudio(page)) {
+    // Playing since the click: Space on the focused button toggles it once, not twice.
+    await expect(play).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
+    await page.keyboard.press("Space");
+    await expect(play).toHaveAttribute("aria-label", "播放樂譜");
+    await page.waitForTimeout(300);
+    await expect(play).toHaveAttribute("aria-label", "播放樂譜");
+  }
 });
 
 test("A sets the loop start, in either case", async ({ page }, testInfo) => {
