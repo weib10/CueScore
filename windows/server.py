@@ -959,20 +959,9 @@ def access_cookie_header() -> str:
     )
 
 
-def safe_song_id(pdf_bytes: bytes) -> str:
-    return hashlib.sha256(pdf_bytes).hexdigest()[:16]
-
-
 def safe_title(value: str, fallback: str) -> str:
     cleaned = " ".join(value.replace("\x00", "").split()).strip()
     return (cleaned or fallback)[:120]
-
-
-def ensure_pdf(data: bytes) -> None:
-    if not data.startswith(b"%PDF-"):
-        raise ValueError("選取的檔案不是有效的 PDF")
-    if len(data) > MAX_UPLOAD:
-        raise ValueError("PDF 超過 250 MB，請先壓縮後再試")
 
 
 def parse_page_range(first_value: Any, last_value: Any, page_count: int) -> tuple[int, int]:
@@ -991,7 +980,7 @@ def extract_pdf_pages(source: Path, target: Path, first_page: int, last_page: in
 
 
 def store_selected_part_pdf(
-    pdf_bytes: bytes,
+    pdf_bytes: Any,
     destination: Path,
     first_value: Any,
     last_value: Any,
@@ -1001,7 +990,18 @@ def store_selected_part_pdf(
     uploaded = destination.with_name(f".{destination.name}.{token}.uploading.pdf")
     selected = destination.with_name(f".{destination.name}.{token}.selected.pdf")
     try:
-        uploaded.write_bytes(pdf_bytes)
+        source = io.BytesIO(pdf_bytes) if isinstance(pdf_bytes, bytes) else pdf_bytes
+        size = 0
+        with uploaded.open("wb") as output:
+            while chunk := source.read(64 * 1024):
+                if size == 0 and not chunk.startswith(b"%PDF-"):
+                    raise ValueError("選取的檔案不是有效的 PDF")
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise ValueError("PDF 超過 250 MB，請先壓縮後再試")
+                output.write(chunk)
+        if size == 0:
+            raise ValueError("選取的檔案不是有效的 PDF")
         page_count = pdf_page_count(uploaded)
         first_page, last_page = parse_page_range(first_value, last_value, page_count)
         if first_page == 1 and last_page == page_count:
@@ -2178,7 +2178,7 @@ def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
 
 
 @synchronized(MANIFEST_LOCK)
-def refresh_derived_assets(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     # The caller's snapshot may predate a background job or another device.
     raw = load_manifest(project)
     manifest = dict(raw) if isinstance(raw, dict) else {}
@@ -2224,8 +2224,7 @@ def list_songs() -> list[dict[str, Any]]:
     songs: list[dict[str, Any]] = []
     for manifest_path in LIBRARY.glob("*/manifest.json"):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            songs.append(refresh_derived_assets(manifest_path.parent, manifest))
+            songs.append(refresh_derived_assets(manifest_path.parent))
         except (OSError, json.JSONDecodeError):
             continue
     return sorted(songs, key=lambda item: item.get("createdAt", ""), reverse=True)
@@ -3112,7 +3111,14 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             field = form["background"] if "background" in form else None
             if field is None or not getattr(field, "file", None):
                 raise ValueError("請選擇總譜 MusicXML")
-            raw = field.file.read(MAX_MUSICXML_UPLOAD + 1)
+            buffer = io.BytesIO()
+            size = 0
+            while chunk := field.file.read(64 * 1024):
+                size += len(chunk)
+                if size > MAX_MUSICXML_UPLOAD:
+                    raise ValueError("MusicXML 檔案為空或超過 50 MB")
+                buffer.write(chunk)
+            raw = buffer.getvalue()
             filename = str(getattr(field, "filename", "total-score.musicxml"))
             payload = uploaded_musicxml(raw, filename)
             manifest = save_manifest(project, **store_background_musicxml(project, payload))
@@ -3139,8 +3145,6 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             part_field = form["part"] if "part" in form else None
             if part_field is None or not getattr(part_field, "file", None):
                 raise ValueError("請選擇 Clarinet 3 分部譜 PDF")
-            part_bytes = part_field.file.read(MAX_UPLOAD + 1)
-            ensure_pdf(part_bytes)
             page_start_value = form.getfirst("pageStart", "")
             page_end_value = form.getfirst("pageEnd", "")
 
@@ -3154,13 +3158,14 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
                 staged_part = Path(staging_directory) / "clarinet3-original.pdf"
                 source_page_count = store_selected_part_pdf(
-                    part_bytes,
+                    part_field.file,
                     staged_part,
                     page_start_value,
                     page_end_value,
                 )
                 page_start, page_end = parse_page_range(page_start_value, page_end_value, source_page_count)
-                song_id = safe_song_id(staged_part.read_bytes())
+                with staged_part.open("rb") as selected_pdf:
+                    song_id = hashlib.file_digest(selected_pdf, "sha256").hexdigest()[:16]
                 project = LIBRARY / song_id
 
                 if (project / "manifest.json").is_file():
