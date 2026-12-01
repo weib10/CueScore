@@ -58,7 +58,9 @@ body {
 button, input, select { font: inherit; }
 button { color: inherit; touch-action: manipulation; }
 button:not(:disabled) { cursor: pointer; }
-button:not(:disabled):hover { filter: brightness(.97); }
+@media (hover: hover) {
+  button:not(:disabled):hover { filter: brightness(.97); }
+}
 button:not(:disabled):not(.measure-hotspot):active { transform: translateY(1px); }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 
