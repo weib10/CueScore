@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
 import { expect, isTouchProject, openSong, songWithPages, test } from "./fixtures";
 
-// The tip that the screen could not be held awake must be seen: on the iPad and phone the control
-// panel is the drawer (closed, off screen), on the desktop it can be collapsed to a rail.
+// The tip that the screen could not be held awake is for the iPad and phone, and must be seen there: the
+// control panel is the drawer (closed, off screen). The desktop layout never shows it.
 
 const tip = (page: Page) => page.locator(".awake-tip");
 
@@ -41,29 +41,37 @@ async function expectReachable(page: Page) {
   expect(await tip(page).evaluate((element) => element.closest("aside") === null), "not inside the control panel").toBe(true);
 }
 
-test("the tip shows with the drawer closed (iPad, phone) or the column collapsed (desktop), and is dismissed with 知道了", async ({ page }, testInfo) => {
+test("the tip shows with the drawer closed, and is dismissed with 知道了", async ({ page }, testInfo) => {
+  test.skip(!isTouchProject(testInfo), "the desktop layout never shows the tip");
   const song = songWithPages(3);
   await breakScreenAwake(page);
   await openSong(page, song);
-  const touch = isTouchProject(testInfo);
-
-  if (touch) {
-    await expect(page.getByRole("button", { name: "控制", exact: true })).toHaveAttribute("aria-expanded", "false");
-    await expect(page.locator("aside.control-panel")).toHaveAttribute("inert", "");
-  } else {
-    await page.keyboard.press("Backslash");
-    await expect(page.locator("main.practice-app")).toHaveAttribute("data-column", "collapsed");
-  }
+  await expect(page.getByRole("button", { name: "控制", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("aside.control-panel")).toHaveAttribute("inert", "");
 
   await tapUntilTip(page, song.title);
   await expectReachable(page);
 
   const dismiss = tip(page).getByRole("button", { name: "知道了" });
-  if (touch) {
-    const box = (await dismiss.boundingBox())!;
-    expect(box.width, "the button is at least 44px wide").toBeGreaterThanOrEqual(44);
-    expect(box.height, "and 44px tall").toBeGreaterThanOrEqual(44);
-  }
+  const box = (await dismiss.boundingBox())!;
+  expect(box.width, "the button is at least 44px wide").toBeGreaterThanOrEqual(44);
+  expect(box.height, "and 44px tall").toBeGreaterThanOrEqual(44);
   await dismiss.click();
   await expect(tip(page)).toHaveCount(0);
+});
+
+test("the desktop layout shows no tip, even when the wake lock and the clip both fail", async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), "the iPad and phone layouts show it");
+  const song = songWithPages(3);
+  await breakScreenAwake(page);
+  await openSong(page, song);
+  // Give a failure every chance to show: taps (which would start a clip) and a collapsed column.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await page.getByRole("heading", { level: 1, name: song.title, exact: true }).click();
+  }
+  await page.keyboard.press("Backslash");
+  await expect(page.locator("main.practice-app")).toHaveAttribute("data-column", "collapsed");
+  await page.waitForTimeout(500);
+  await expect(tip(page)).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("cuescore.screenAwakeTipShown")), "the tip is not used up").toBeNull();
 });

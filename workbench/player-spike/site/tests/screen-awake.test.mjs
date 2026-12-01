@@ -498,11 +498,11 @@ test("a pause event queued by one controller's stop does not make the next contr
   assert.equal(status.state, "video");
 });
 
-test("the desktop layout never uses the clip: with no wake lock the state is unavailable, with the tip, and taps do nothing", async () => {
+test("the desktop layout never uses the clip: with no wake lock the state is unavailable, with no tip, and taps do nothing", async () => {
   const storage = fakeStorage();
   const { doc, status, controller } = await startController({ clipFallback: false, storage });
   assert.equal(status.state, "unavailable");
-  assert.equal(status.showTip, true, "both ways failed: the same one-time tip");
+  assert.equal(status.showTip, false, "the tip is for the iPad");
   assert.equal(doc.videos.length, 0, "no clip is created");
   assert.equal(doc.gestureListenerCount(), 0, "and no tap is listened for");
   doc.tap("touchend");
@@ -512,7 +512,8 @@ test("the desktop layout never uses the clip: with no wake lock the state is una
   await flush();
   assert.equal(doc.videos.length, 0);
   assert.equal(status.state, "unavailable");
-  assert.equal(storage.data.size, 1);
+  assert.equal(status.showTip, false);
+  assert.equal(storage.data.size, 0, "the tip is not used up either");
 });
 
 test("the desktop layout still uses the wake lock, and has no clip to fall back to when it fails", async () => {
@@ -530,12 +531,18 @@ test("the desktop layout still uses the wake lock, and has no clip to fall back 
   doc.setVisibility("visible");
   await flush();
   assert.equal(status.state, "unavailable", "refused on return: no clip to wait for a tap with");
+  assert.equal(status.showTip, false);
   assert.equal(doc.videos.length, 0);
   assert.equal(doc.gestureListenerCount(), 0);
 
   const refused = await startController({ clipFallback: false, wakeLock: fakeWakeLock({ mode: "reject" }) });
   assert.equal(refused.status.state, "unavailable");
+  assert.equal(refused.status.showTip, false);
   assert.equal(refused.doc.videos.length, 0);
+
+  const noDocument = await startController({ clipFallback: false, doc: null });
+  assert.equal(noDocument.status.state, "unavailable");
+  assert.equal(noDocument.status.showTip, false);
 });
 
 test("a clip an earlier touch layout started is not resumed by the desktop layout", async () => {
@@ -572,6 +579,7 @@ test("useScreenAwake: crossing to or from the desktop layout starts over; iPad a
 
   await settle("desktop");
   assert.equal(latest.state, "unavailable");
+  assert.equal(latest.showTip, false, "no tip on the desktop");
   assert.equal(doc.videos.length, 0, "no clip on the desktop");
   assert.equal(doc.gestureListenerCount(), 0);
 

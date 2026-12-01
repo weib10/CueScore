@@ -12,7 +12,8 @@ import type { LayoutMode } from "./useLayoutMode";
  * When both fail nothing else is tried; the hook only offers a one-time tip to lengthen the auto-lock.
  * The clip is for the iPad and phone. In the desktop layout it is not used at all: a looping clip with sound
  * would show up in the browser's media controls and could take the hardware media keys. There only the wake lock
- * is tried (a secure context, such as 127.0.0.1 on the PC); without it the state is unavailable, with the same tip.
+ * is tried (a secure context, such as 127.0.0.1 on the PC); without it the state is unavailable and nothing is shown:
+ * the tip is for the iPad, which auto-locks, and a desktop would otherwise see it every session over the LAN.
  */
 
 /**
@@ -197,11 +198,13 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     playClip(video, false);
   }
 
+  /** Both ways failed. The tip is offered (once) only where the clip was a way to try: not in the desktop layout. */
   function fail() {
     unwatchClip();
     unlisten();
     current = "unavailable";
-    emit({ state: "unavailable", showTip: claimTip(env.storage) });
+    if (env.clipFallback) emit({ state: "unavailable", showTip: claimTip(env.storage) });
+    else emit({ state: "unavailable" });
   }
 
   /** play() is called straight from the listener, with nothing awaited before it. */
