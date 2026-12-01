@@ -118,7 +118,8 @@ export function YouTubeSection({
   onAddYouTubeSource,
 }: YouTubeSectionProps) {
   return (
-    <section className="control-card youtube-section" aria-label="YouTube 伴奏">
+    // data-awake-ignore: a tap in here is about to start (or control) YouTube, so it must never start the No Sleep clip.
+    <section className="control-card youtube-section" aria-label="YouTube 伴奏" data-awake-ignore>
       <button
         type="button"
         className="youtube-section-toggle"

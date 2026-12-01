@@ -173,7 +173,6 @@ export function PracticePlayer({
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
-  const awake = useScreenAwake(true, layoutMode);
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
   const hasRecognizedScore = Boolean(song.musicXml?.trim());
   const allEvents = useMemo(
@@ -240,6 +239,12 @@ export function PracticePlayer({
   const [audioLoading, setAudioLoading] = useState(false);
   const [pendingPlay, setPendingPlay] = useState(false);
   const [youtubeLoading, setYouTubeLoading] = useState(false);
+  // The person has pressed play on the video, or the iframe reports it playing or buffering, until it reports
+  // paused, ended or cued, errors, or the video is closed or changed. It covers the moment between the press and the
+  // first state report, and the buffering that follows a seek, when youtubePlaying alone is false.
+  const [youtubeWanted, setYouTubeWanted] = useState(false);
+  // iOS allows one audible media session, so while YouTube plays or is about to, the No Sleep clip yields to it.
+  const awake = useScreenAwake(true, layoutMode, { suspended: youtubePlaying || youtubeLoading || youtubeWanted });
   const [youtubeTime, setYouTubeTime] = useState(0);
   const [youtubeDuration, setYouTubeDuration] = useState(0);
   const [youtubeRates, setYouTubeRates] = useState<number[]>([1]);
@@ -388,12 +393,14 @@ export function PracticePlayer({
     setYouTubeError("");
     youtubePlayingRef.current = false;
     setYouTubePlaying(false);
+    setYouTubeWanted(false);
   }, [activeVideoId]);
 
   useEffect(() => {
     if (!youtubeOpen || !activeVideoId) {
       youtubePlayingRef.current = false;
       setYouTubePlaying(false);
+      setYouTubeWanted(false);
       setYouTubeLoading(false);
       return;
     }
@@ -628,6 +635,8 @@ export function PracticePlayer({
     const playing = state === 1;
     youtubePlayingRef.current = playing;
     setYouTubePlaying(playing);
+    if (state === 1 || state === 3) setYouTubeWanted(true);
+    else if (state === 0 || state === 2 || state === 5) setYouTubeWanted(false);
     if (state === 0 || state === 1 || state === 2 || state === 5) {
       setYouTubeLoading(false);
     }
@@ -671,6 +680,7 @@ export function PracticePlayer({
     stopIndependentMetronome();
     youtubeMayPlayRef.current = true;
     setYouTubeError("");
+    setYouTubeWanted(true);
     youtubeRef.current?.play();
   }, [activeVideoId, stopIndependentMetronome]);
 
@@ -953,6 +963,7 @@ export function PracticePlayer({
     confirmVideoPause.current?.(true);
     setYouTubeError(youtubeErrorText(code));
     setYouTubeLoading(false);
+    setYouTubeWanted(false);
   };
 
   useEffect(() => {

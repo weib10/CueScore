@@ -18,9 +18,10 @@ import type { LayoutMode } from "./useLayoutMode";
 
 /**
  * off: not active. waiting: the clip is waiting for a tap. wakelock / video: holding the screen
- * awake that way. unavailable: both ways failed.
+ * awake that way. yielded: other media (the YouTube player) has the audio, so the clip stays stopped
+ * and ignores taps until it is given back. unavailable: both ways failed.
  */
-export type ScreenAwakeState = "off" | "waiting" | "wakelock" | "video" | "unavailable";
+export type ScreenAwakeState = "off" | "waiting" | "wakelock" | "video" | "yielded" | "unavailable";
 
 export type ScreenAwakeStatus = { state: ScreenAwakeState; showTip: boolean };
 
@@ -58,6 +59,8 @@ export type ScreenAwakeEnv = {
 export const TIP_STORAGE_KEY = "cuescore.screenAwakeTipShown";
 /** The taps that count as a user gesture for starting media on iOS (pointerdown does not for touch). */
 export const GESTURE_EVENTS = ["touchend", "click", "keydown"] as const;
+/** A tap on something inside an element with this attribute never starts the clip: it is about to start other media. */
+export const AWAKE_IGNORE_SELECTOR = "[data-awake-ignore]";
 /**
  * Keys that never grant user activation, so a keydown for one of them must not start (or fail) the clip:
  * Escape, the modifiers on their own, and Tab, which only moves the focus.
@@ -115,6 +118,11 @@ export type ScreenAwakeController = {
   stop: () => void;
   /** Start the clip from a user gesture; a no-op unless it is waiting for one. */
   arm: () => void;
+  /**
+   * Other media (the YouTube player) is playing or about to: the clip yields, pausing itself and ignoring taps,
+   * until this is called with false, when it tries once to play again without a tap. The wake lock is not affected.
+   */
+  setSuspended: (suspended: boolean) => void;
 };
 
 export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<ScreenAwakeStatus>) => void): ScreenAwakeController {
@@ -126,7 +134,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   let listening = false;
   let starting = false;
   let refusals = 0; // consecutive NotAllowedError refusals of a tap's play()
-  let retried = false; // the clip was resumed once without a tap since it last started from a tap or the page came back
+  let suspended = false; // other media has the audio: the clip stays stopped
   let watched: VideoLike | null = null; // the clip whose pause event is being listened to
 
   const set = (state: ScreenAwakeState) => {
@@ -148,8 +156,9 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   };
 
   function onGesture(event: unknown) {
-    const { type, key } = (event ?? {}) as { type?: string; key?: string };
+    const { type, key, target } = (event ?? {}) as { type?: string; key?: string; target?: { closest?: (selector: string) => unknown } | null };
     if (type === "keydown" && key !== undefined && NON_ACTIVATING_KEYS.has(key)) return;
+    if (target?.closest?.(AWAKE_IGNORE_SELECTOR)) return;
     arm();
   }
 
@@ -178,24 +187,40 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   }
 
   /**
-   * The system paused the clip while the page is showing: an audio session interruption (a call, an alarm) or
-   * another media element, such as the YouTube player, taking the audio. The screen could lock now, so try once
-   * to play it again without a tap. A refusal, or a second pause before a tap or the page coming back, moves to
-   * "waiting" for the next tap instead of looping pause and play (and fighting the other player for the audio).
-   * Not for pauses we cause: stop() clears running and takes this listener off first, and a pause that was
-   * already queued when the clip started again finds video.paused false. A hidden page is onVisibility's to resume.
+   * The system paused the clip while the page is showing: iOS allows one audible media session, so another media
+   * element, such as the YouTube player, has taken the audio (or a call or an alarm interrupted it). Do not play it
+   * again: that would take the audio back from the other player. Wait for the next tap instead, with no tip;
+   * while the other media plays, setSuspended(true) keeps that tap from starting the clip.
+   * Not for pauses we cause: stop() clears running and takes this listener off first, a yield takes it off too, and
+   * a pause that was already queued when the clip started again finds video.paused false. A hidden page is
+   * onVisibility's to resume.
    */
   function onClipPause() {
     const video = watched;
     if (!running || current !== "video" || !video || !video.paused || starting) return;
     if (env.doc?.visibilityState !== "visible") return;
-    if (retried) {
-      listen();
-      set("waiting");
+    listen();
+    set("waiting");
+  }
+
+  /** Other media starts: stop the clip ourselves, so we do not wait for iOS to pause it, and stop listening for taps. */
+  function yieldClip() {
+    if (current !== "video" && current !== "waiting") return;
+    unwatchClip();
+    unlisten();
+    try { if (sharedVideo && !sharedVideo.paused) sharedVideo.pause(); } catch { /* ignore */ }
+    set("yielded");
+  }
+
+  /** Other media stopped: one play() without a tap (an element that has played may be allowed); refused, wait for a tap. */
+  function resumeAfterYield() {
+    if (current !== "yielded" || !env.doc || !env.clipFallback) return;
+    if (sharedVideo) {
+      playClip(sharedVideo, false);
       return;
     }
-    retried = true;
-    playClip(video, false);
+    listen();
+    set("waiting");
   }
 
   /** Both ways failed. The tip is offered (once) only where the clip was a way to try: not in the desktop layout. */
@@ -221,8 +246,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     result.then(() => {
       starting = false;
       refusals = 0;
-      if (fromGesture) retried = false;
-      if (!running || mySession !== session) {
+      if (!running || mySession !== session || suspended) {
         try { video.pause(); } catch { /* ignore */ }
         return;
       }
@@ -230,7 +254,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       set("video");
     }, (reason: unknown) => {
       starting = false;
-      if (!running || mySession !== session) return;
+      if (!running || mySession !== session || suspended) return;
       if (!fromGesture) {
         listen();
         set("waiting");
@@ -240,13 +264,20 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       // is not ready) stay waiting and keep listening, until it has happened MAX_GESTURE_REFUSALS times.
       // Any other error means the clip itself cannot play: give up at once.
       const refused = (reason as { name?: string } | null)?.name === "NotAllowedError";
-      if (refused && (refusals += 1) < MAX_GESTURE_REFUSALS) return;
+      if (refused && (refusals += 1) < MAX_GESTURE_REFUSALS) {
+        if (current === "yielded") {
+          // The yield ended while this tap's play() was under way.
+          listen();
+          set("waiting");
+        }
+        return;
+      }
       fail();
     });
   }
 
   function arm() {
-    if (!running || starting || current !== "waiting" || !env.doc || !env.clipFallback) return;
+    if (!running || starting || suspended || current !== "waiting" || !env.doc || !env.clipFallback) return;
     const video = ensureVideo(env.doc);
     if (!video) {
       fail();
@@ -259,6 +290,10 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   function startClipPath() {
     if (!env.doc || !env.clipFallback) {
       fail();
+      return;
+    }
+    if (suspended) {
+      set("yielded");
       return;
     }
     if (sharedVideo) {
@@ -293,7 +328,6 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
 
   function onVisibility() {
     if (!running || !env.doc || env.doc.visibilityState !== "visible") return;
-    retried = false;
     if (current === "wakelock") {
       // The system drops the lock while the page is hidden: ask again.
       dropSentinel();
@@ -316,7 +350,6 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       session += 1;
       starting = false;
       refusals = 0;
-      retried = false;
       env.doc?.removeEventListener("visibilitychange", onVisibility);
       unlisten();
       try { sharedVideo?.pause(); } catch { /* ignore */ }
@@ -324,6 +357,13 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       set("off");
     },
     arm,
+    setSuspended(next) {
+      if (suspended === next) return;
+      suspended = next;
+      if (!running) return;
+      if (next) yieldClip();
+      else resumeAfterYield();
+    },
   };
 }
 
@@ -356,16 +396,27 @@ export type ScreenAwake = ScreenAwakeStatus & {
  * layout never uses the clip. Only whether the layout may use the clip matters, not which layout it is, so
  * rotating between the iPad and phone layouts leaves a running clip alone; crossing to or from the desktop
  * layout starts over cleanly (the old controller stops, the new one starts).
+ * `suspended` is true while other media (the YouTube player) is playing or about to: the clip yields to it
+ * (see ScreenAwakeController.setSuspended) without the controller being restarted.
  */
-export function useScreenAwake(active: boolean, layout: LayoutMode): ScreenAwake {
+export function useScreenAwake(active: boolean, layout: LayoutMode, options: { suspended?: boolean } = {}): ScreenAwake {
   const [status, setStatus] = useState<ScreenAwakeStatus>({ state: "off", showTip: false });
   const controllerRef = useRef<ScreenAwakeController | null>(null);
   const clipFallback = layout !== "desktop";
+  const suspended = Boolean(options.suspended);
+  const suspendedRef = useRef(suspended);
+
+  // Declared before the controller's effect: a controller made in the same commit starts with the current value.
+  useEffect(() => {
+    suspendedRef.current = suspended;
+    controllerRef.current?.setSuspended(suspended);
+  }, [suspended]);
 
   useEffect(() => {
     if (!active) return undefined;
     const controller = createScreenAwake(browserEnv(clipFallback), (patch) => setStatus((previous) => ({ ...previous, ...patch })));
     controllerRef.current = controller;
+    controller.setSuspended(suspendedRef.current);
     controller.start();
     return () => {
       controllerRef.current = null;

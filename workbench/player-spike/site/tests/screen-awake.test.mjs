@@ -118,10 +118,10 @@ function fakeDocument({ playMode = "gesture" } = {}) {
       return video;
     },
     /** Dispatch a gesture event to the listeners that are registered right now. */
-    tap(type = "touchend", key = undefined) {
+    tap(type = "touchend", key = undefined, target = undefined) {
       doc.inGesture = true;
       try {
-        for (const entry of [...listeners].filter((item) => item.type === type)) entry.listener({ type, key });
+        for (const entry of [...listeners].filter((item) => item.type === type)) entry.listener({ type, key, target });
       } finally {
         doc.inGesture = false;
       }
@@ -340,93 +340,30 @@ test("coming back with the clip paused resumes it; if play() is refused it waits
   assert.equal(doc.gestureListenerCount(), 0);
 });
 
-test("a clip the system pauses while the page shows is resumed once without a tap, and the state stays video", async () => {
+test("a clip the system pauses while the page shows is not played again: waiting for a tap, with no tip", async () => {
   const { doc, status } = await startController();
   doc.tap("touchend");
   await flush();
   const video = doc.videos[0];
   assert.equal(video.pauseListenerCount(), 1, "listening to the clip's own pause event while it plays");
-  const history = status.history.length;
 
-  video.interrupt();
+  video.interrupt(); // another media element (YouTube) took the audio
   await flush();
-  assert.equal(video.playCalls, 2, "played again");
-  assert.equal(video.paused, false);
-  assert.equal(status.state, "video");
-  assert.equal(status.showTip, false);
-  assert.equal(doc.gestureListenerCount(), 0, "no tap needed");
-  assert.ok(status.history.slice(history).every((state) => state === "video"), "never left video");
-  assert.equal(video.pauseListenerCount(), 1, "still listening");
-});
-
-test("when the resume is refused it waits for the next tap, with no tip, and a tap starts the clip and the watching again", async () => {
-  const { doc, status } = await startController();
-  doc.tap("touchend");
-  await flush();
-  const video = doc.videos[0];
-
-  doc.playMode = "reject";
-  video.interrupt();
-  await flush();
-  assert.equal(video.playCalls, 2);
+  assert.equal(video.playCalls, 1, "no play() of its own: that would take the audio back");
   assert.equal(status.state, "waiting");
-  assert.equal(status.showTip, false, "a refused resume is not a failure");
-  assert.equal(doc.gestureListenerCount(), 3, "listening for a tap");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 3, "listening for the next tap");
   assert.equal(video.pauseListenerCount(), 0, "not watching the pause while waiting");
 
-  doc.playMode = "gesture";
-  video.playedFromGesture = false;
   doc.tap("click");
   await flush();
+  assert.equal(video.playCalls, 2, "a tap starts it again");
   assert.equal(status.state, "video");
-  assert.equal(video.paused, false);
   assert.equal(video.pauseListenerCount(), 1);
   assert.equal(doc.gestureListenerCount(), 0);
 });
 
-test("one immediate retry, then it waits for a tap: no pause and play loop", async () => {
-  const { doc, status } = await startController();
-  doc.tap("touchend");
-  await flush();
-  const video = doc.videos[0];
-
-  video.interrupt();
-  await flush();
-  assert.equal(video.playCalls, 2, "the retry");
-  video.interrupt(); // paused again at once
-  await flush();
-  assert.equal(video.playCalls, 2, "no second retry");
-  assert.equal(status.state, "waiting");
-  assert.equal(status.showTip, false);
-  assert.equal(doc.gestureListenerCount(), 3);
-
-  doc.tap("click"); // a tap restores the one retry
-  await flush();
-  assert.equal(video.playCalls, 3);
-  assert.equal(status.state, "video");
-  video.interrupt();
-  await flush();
-  assert.equal(video.playCalls, 4, "retried again after the tap");
-  assert.equal(status.state, "video");
-});
-
-test("coming back to the page restores the one retry", async () => {
-  const { doc, status } = await startController();
-  doc.tap("touchend");
-  await flush();
-  const video = doc.videos[0];
-  video.interrupt();
-  await flush();
-  assert.equal(video.playCalls, 2);
-  doc.setVisibility("visible"); // the clip is playing: nothing to resume, but the budget is back
-  await flush();
-  video.interrupt();
-  await flush();
-  assert.equal(video.playCalls, 3);
-  assert.equal(status.state, "video");
-});
-
-test("a pause while the page is hidden is left to the visibility resume, which does not use up the retry", async () => {
+test("a pause while the page is hidden is left to the visibility resume", async () => {
   const { doc, status } = await startController();
   doc.tap("touchend");
   await flush();
@@ -442,9 +379,209 @@ test("a pause while the page is hidden is left to the visibility resume, which d
   await flush();
   assert.equal(video.playCalls, 2, "resumed on return");
   assert.equal(status.state, "video");
-  video.interrupt();
+});
+
+test("suspended: the playing clip is paused by us, the state is yielded, no tip, and no tap or key starts it", async () => {
+  const { doc, status, controller } = await startController();
+  doc.tap("touchend");
   await flush();
-  assert.equal(video.playCalls, 3, "and the retry is still there");
+  const video = doc.videos[0];
+  assert.equal(status.state, "video");
+
+  controller.setSuspended(true);
+  assert.equal(video.paused, true, "paused without waiting for iOS to do it");
+  assert.equal(status.state, "yielded");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 0, "no gesture listener");
+  assert.equal(video.pauseListenerCount(), 0, "and no pause watching");
+  await flush(); // the pause event our own pause() queued
+  assert.equal(video.playCalls, 1, "that pause does not make it play again");
+  assert.equal(status.state, "yielded");
+
+  for (const type of ["touchend", "click", "keydown"]) doc.tap(type, "a");
+  controller.arm();
+  doc.setVisibility("hidden");
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(video.playCalls, 1, "no tap, key, arm() or return to the page plays it");
+  assert.equal(status.state, "yielded");
+  assert.equal(status.showTip, false);
+});
+
+test("suspended while the clip is still waiting for its first tap: no video is made and taps do nothing", async () => {
+  const { doc, status, controller } = await startController();
+  assert.equal(status.state, "waiting");
+  controller.setSuspended(true);
+  assert.equal(status.state, "yielded");
+  assert.equal(doc.gestureListenerCount(), 0);
+  doc.tap("touchend");
+  doc.tap("click");
+  await flush();
+  assert.equal(doc.videos.length, 0);
+  assert.equal(status.state, "yielded");
+});
+
+test("suspended before it starts: the clip path begins yielded, and the wake lock is not affected", async () => {
+  const { awake } = await loadAwake();
+  const make = (wakeLock) => {
+    const doc = fakeDocument();
+    const status = { state: "off", showTip: false };
+    const controller = awake.createScreenAwake({ doc, wakeLock, storage: fakeStorage(), clipFallback: true }, (patch) => Object.assign(status, patch));
+    controller.setSuspended(true);
+    controller.start();
+    return { doc, status, controller };
+  };
+  const clip = make(null);
+  await flush();
+  assert.equal(clip.status.state, "yielded");
+  assert.equal(clip.doc.gestureListenerCount(), 0);
+  clip.controller.setSuspended(false);
+  await flush();
+  assert.equal(clip.status.state, "waiting", "never played: waits for the first tap");
+  assert.equal(clip.doc.gestureListenerCount(), 3);
+
+  const lock = make(fakeWakeLock());
+  await flush();
+  assert.equal(lock.status.state, "wakelock");
+  lock.controller.setSuspended(false);
+  lock.controller.setSuspended(true);
+  assert.equal(lock.status.state, "wakelock", "the wake lock does not conflict with media");
+  assert.equal(lock.doc.videos.length, 0);
+});
+
+test("when the suspension ends the clip tries exactly one play() without a tap; refused, it waits for a tap, with no tip", async () => {
+  const { doc, status, controller } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+
+  controller.setSuspended(true);
+  assert.equal(status.state, "yielded");
+  doc.playMode = "ok";
+  controller.setSuspended(false);
+  controller.setSuspended(false); // nothing more happens
+  await flush();
+  assert.equal(video.playCalls, 2, "exactly one resume attempt");
+  assert.equal(status.state, "video");
+  assert.equal(video.paused, false);
+  assert.equal(video.pauseListenerCount(), 1, "watched again");
+
+  controller.setSuspended(true);
+  doc.playMode = "reject";
+  controller.setSuspended(false);
+  await flush();
+  assert.equal(video.playCalls, 3, "one attempt");
+  assert.equal(status.state, "waiting", "refused: the next tap re-arms");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 3);
+
+  doc.playMode = "gesture";
+  video.playedFromGesture = false;
+  doc.tap("click");
+  await flush();
+  assert.equal(video.playCalls, 4);
+  assert.equal(status.state, "video");
+});
+
+test("a play() that is still under way when the suspension starts leaves the clip paused and yielded", async () => {
+  const doc = fakeDocument({ playMode: "ok" });
+  let finish;
+  const original = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const video = original(tag);
+    video.play = () => new Promise((resolve) => { finish = () => { video.paused = false; resolve(); }; });
+    return video;
+  };
+  const { status, controller } = await startController({ doc });
+  doc.tap("click");
+  controller.setSuspended(true);
+  finish();
+  await flush();
+  assert.equal(doc.videos[0].paused, true);
+  assert.equal(status.state, "yielded");
+  assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("taps inside [data-awake-ignore] never start the clip; taps elsewhere do", async () => {
+  const { doc, status } = await startController();
+  const inside = { closest: (selector) => (selector === "[data-awake-ignore]" ? {} : null) };
+  const outside = { closest: () => null };
+  for (const type of ["touchend", "click"]) doc.tap(type, undefined, inside);
+  doc.tap("keydown", "Enter", inside);
+  await flush();
+  assert.equal(doc.videos.length, 0);
+  assert.equal(status.state, "waiting");
+  assert.equal(doc.gestureListenerCount(), 3, "still listening");
+
+  doc.tap("click", undefined, outside);
+  await flush();
+  assert.equal(doc.videos[0].playCalls, 1);
+  assert.equal(status.state, "video");
+});
+
+test("the suspension does nothing in the desktop layout, which has no clip", async () => {
+  const { status, controller, doc } = await startController({ clipFallback: false });
+  controller.setSuspended(true);
+  controller.setSuspended(false);
+  await flush();
+  assert.equal(status.state, "unavailable");
+  assert.equal(doc.videos.length, 0);
+});
+
+test("useScreenAwake: the suspended option yields and resumes the clip without restarting the controller", async () => {
+  const runtime = createHookRuntime();
+  const doc = fakeDocument();
+  const { awake } = await loadAwake({
+    reactHooks: runtime.hooks,
+    globals: { window: { isSecureContext: false }, document: doc, navigator: {}, sessionStorage: fakeStorage() },
+  });
+  let latest = null;
+  const render = (suspended) => runtime.render(({ suspended: flag }) => { latest = awake.useScreenAwake(true, "tablet", { suspended: flag }); }, { suspended });
+  const settle = async (suspended) => {
+    render(suspended);
+    await flush();
+    render(suspended);
+  };
+
+  await settle(false);
+  assert.equal(latest.state, "waiting");
+  doc.tap("touchend");
+  await settle(false);
+  assert.equal(latest.state, "video");
+  const video = doc.videos[0];
+
+  await settle(true);
+  assert.equal(latest.state, "yielded");
+  assert.equal(video.paused, true);
+  assert.equal(doc.gestureListenerCount(), 0);
+  assert.equal(doc.visibilityListenerCount(), 1, "the same controller");
+
+  doc.playMode = "ok";
+  await settle(false);
+  assert.equal(latest.state, "video");
+  assert.equal(video.paused, false);
+  assert.equal(latest.showTip, false);
+
+  // A controller made while the suspension is on starts yielded.
+  const second = createHookRuntime();
+  const doc2 = fakeDocument();
+  const loaded2 = await loadAwake({
+    reactHooks: second.hooks,
+    globals: { window: { isSecureContext: false }, document: doc2, navigator: {}, sessionStorage: fakeStorage() },
+  });
+  let seen = null;
+  const render2 = (layout) => second.render(({ layout: value }) => { seen = loaded2.awake.useScreenAwake(true, value, { suspended: true }); }, { layout });
+  render2("tablet");
+  await flush();
+  render2("tablet");
+  assert.equal(seen.state, "yielded");
+  render2("desktop");
+  await flush();
+  render2("desktop");
+  render2("mobile");
+  await flush();
+  render2("mobile");
+  assert.equal(seen.state, "yielded", "a controller recreated by a layout change keeps the suspension");
 });
 
 test("a pause event that arrives after the clip is playing again is ignored", async () => {
@@ -897,10 +1034,22 @@ test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
   assert.equal(latest.state, "unavailable");
 });
 
-test("PracticePlayer calls useScreenAwake(true, layoutMode) once", async () => {
+test("PracticePlayer calls useScreenAwake once, suspended while YouTube plays, is about to, or loads", async () => {
   const player = await readFile(playerUrl, "utf8");
   assert.equal(player.match(/useScreenAwake\(/g).length, 1);
-  assert.match(player, /const awake = useScreenAwake\(true, layoutMode\);/);
+  assert.match(player, /const awake = useScreenAwake\(true, layoutMode, \{ suspended: youtubePlaying \|\| youtubeLoading \|\| youtubeWanted \}\);/);
+  assert.ok(player.indexOf("const [youtubeWanted") < player.indexOf("useScreenAwake("), "its inputs are declared before the call");
+  // The press sets the intent before playVideo(); the iframe's own reports keep it while playing or buffering and clear it otherwise.
+  assert.match(player, /setYouTubeWanted\(true\);\s*youtubeRef\.current\?\.play\(\);/);
+  assert.match(player, /if \(state === 1 \|\| state === 3\) setYouTubeWanted\(true\);\s*else if \(state === 0 \|\| state === 2 \|\| state === 5\) setYouTubeWanted\(false\);/);
+  assert.match(player, /setYouTubeLoading\(false\);\s*setYouTubeWanted\(false\);\s*\};/, "an error clears it");
+});
+
+test("the YouTube section is marked data-awake-ignore, so its taps never arm the clip", async () => {
+  const section = await readFile(new URL("../app/YouTubeSection.tsx", import.meta.url), "utf8");
+  assert.match(section, /<section className="control-card youtube-section" aria-label="YouTube 伴奏" data-awake-ignore>/);
+  const hook = await readFile(hookUrl, "utf8");
+  assert.match(hook, /AWAKE_IGNORE_SELECTOR = "\[data-awake-ignore\]"/);
 });
 
 test("the tip is a dismissable .player-message outside the control panel, which is the closed drawer or the collapsed column", async () => {
