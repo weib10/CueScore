@@ -49,6 +49,17 @@ export type ScreenAwakeEnv = {
 export const TIP_STORAGE_KEY = "cuescore.screenAwakeTipShown";
 /** The taps that count as a user gesture for starting media on iOS (pointerdown does not for touch). */
 export const GESTURE_EVENTS = ["touchend", "click", "keydown"] as const;
+/**
+ * Keys that never grant user activation, so a keydown for one of them must not start (or fail) the clip:
+ * Escape, the modifiers on their own, and Tab, which only moves the focus.
+ */
+export const NON_ACTIVATING_KEYS: ReadonlySet<string> = new Set(["Escape", "Shift", "Control", "Alt", "Meta", "CapsLock", "Tab"]);
+/**
+ * How many taps in a row the browser may refuse (NotAllowedError) before the clip is given up. A touchend that ended a
+ * scroll, or a key that is not an activation, is refused too; one refusal says little. One physical tap fires
+ * touchend and then click, so three refusals is about two real taps, a fast enough answer for a tip the person is waiting for.
+ */
+export const MAX_GESTURE_REFUSALS = 3;
 
 const CAPTURE = { capture: true } as const;
 
@@ -105,6 +116,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   let sentinel: WakeLockSentinelLike | null = null;
   let listening = false;
   let starting = false;
+  let refusals = 0; // consecutive NotAllowedError refusals of a tap's play()
 
   const set = (state: ScreenAwakeState) => {
     current = state;
@@ -122,7 +134,9 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     }
   };
 
-  function onGesture() {
+  function onGesture(event: unknown) {
+    const { type, key } = (event ?? {}) as { type?: string; key?: string };
+    if (type === "keydown" && key !== undefined && NON_ACTIVATING_KEYS.has(key)) return;
     arm();
   }
 
@@ -157,21 +171,27 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     }
     result.then(() => {
       starting = false;
+      refusals = 0;
       if (!running || mySession !== session) {
         try { video.pause(); } catch { /* ignore */ }
         return;
       }
       unlisten();
       set("video");
-    }, () => {
+    }, (reason: unknown) => {
       starting = false;
       if (!running || mySession !== session) return;
-      if (fromGesture) {
-        fail();
-      } else {
+      if (!fromGesture) {
         listen();
         set("waiting");
+        return;
       }
+      // A tap that was refused: with NotAllowedError (the tap was not an activation after all, or the browser
+      // is not ready) stay waiting and keep listening, until it has happened MAX_GESTURE_REFUSALS times.
+      // Any other error means the clip itself cannot play: give up at once.
+      const refused = (reason as { name?: string } | null)?.name === "NotAllowedError";
+      if (refused && (refusals += 1) < MAX_GESTURE_REFUSALS) return;
+      fail();
     });
   }
 
@@ -244,6 +264,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       running = false;
       session += 1;
       starting = false;
+      refusals = 0;
       env.doc?.removeEventListener("visibilitychange", onVisibility);
       unlisten();
       try { sharedVideo?.pause(); } catch { /* ignore */ }

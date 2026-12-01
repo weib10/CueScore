@@ -59,6 +59,7 @@ function fakeDocument({ playMode = "gesture" } = {}) {
     videos: [],
     inGesture: false,
     playMode, // "gesture": needs a tap, "reject": never plays, "ok": always plays
+    rejectName: "NotAllowedError", // the name of the error play() is refused with
     listeners,
     addEventListener(type, listener, options) {
       listeners.push({ type, listener, capture: Boolean(options?.capture ?? options) });
@@ -86,7 +87,7 @@ function fakeDocument({ playMode = "gesture" } = {}) {
         play() {
           video.playCalls += 1;
           const allowed = doc.playMode === "ok" || (doc.playMode === "gesture" && (doc.inGesture || video.playedFromGesture));
-          if (!allowed) return Promise.reject(new Error("NotAllowedError"));
+          if (!allowed) return Promise.reject(Object.assign(new Error(doc.rejectName), { name: doc.rejectName }));
           if (doc.inGesture) video.playedFromGesture = true;
           video.paused = false;
           return Promise.resolve();
@@ -99,10 +100,10 @@ function fakeDocument({ playMode = "gesture" } = {}) {
       return video;
     },
     /** Dispatch a gesture event to the listeners that are registered right now. */
-    tap(type = "touchend") {
+    tap(type = "touchend", key = undefined) {
       doc.inGesture = true;
       try {
-        for (const entry of [...listeners].filter((item) => item.type === type)) entry.listener({ type });
+        for (const entry of [...listeners].filter((item) => item.type === type)) entry.listener({ type, key });
       } finally {
         doc.inGesture = false;
       }
@@ -119,6 +120,14 @@ function fakeDocument({ playMode = "gesture" } = {}) {
     },
   };
   return doc;
+}
+
+/** Tap n times, letting each play() settle before the next tap. */
+async function tapTimes(doc, times, type = "click") {
+  for (let i = 0; i < times; i += 1) {
+    doc.tap(type);
+    await flush();
+  }
 }
 
 function fakeWakeLock({ mode = "ok" } = {}) {
@@ -381,14 +390,35 @@ test("a play() that settles after stop leaves the clip paused", async () => {
   assert.equal(status.state, "off");
 });
 
-test("when the tap's play() fails everything has failed: unavailable, one tip, nothing else tried", async () => {
+test("a tap that is refused with NotAllowedError is not the end: still waiting, still listening, no tip", async () => {
+  const storage = fakeStorage();
+  const doc = fakeDocument({ playMode: "reject" });
+  const { status } = await startController({ doc, storage });
+  doc.tap("touchend");
+  await flush();
+  assert.equal(status.state, "waiting");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 3, "it keeps listening");
+  assert.equal(storage.data.size, 0, "the tip is not used up");
+
+  doc.playMode = "gesture"; // the next real tap is accepted
+  doc.tap("click");
+  await flush();
+  assert.equal(status.state, "video");
+  assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("three refusals in a row, with nothing in between, is the failure: unavailable, one tip, nothing else tried", async () => {
   const storage = fakeStorage();
   const doc = fakeDocument({ playMode: "reject" });
   const { status, awake } = await startController({ doc, storage });
+  assert.equal(awake.MAX_GESTURE_REFUSALS, 3);
   assert.equal(status.state, "waiting");
   assert.equal(status.showTip, false, "no failure before the first tap");
-  doc.tap("touchend");
-  await flush();
+  await tapTimes(doc, 2);
+  assert.equal(status.state, "waiting", "two refusals are not enough");
+  assert.equal(status.showTip, false);
+  await tapTimes(doc, 1);
   assert.equal(status.state, "unavailable");
   assert.equal(status.showTip, true);
   assert.equal(doc.gestureListenerCount(), 0, "it stops listening");
@@ -396,19 +426,70 @@ test("when the tap's play() fails everything has failed: unavailable, one tip, n
   assert.equal(awake.TIP_STORAGE_KEY.startsWith("cuescore."), true);
 });
 
+test("any other error from the tap's play() fails at once", async () => {
+  for (const name of ["NotSupportedError", "AbortError", "Error"]) {
+    const doc = fakeDocument({ playMode: "reject" });
+    doc.rejectName = name;
+    const { status } = await startController({ doc });
+    doc.tap("touchend");
+    await flush();
+    assert.equal(status.state, "unavailable", name);
+    assert.equal(status.showTip, true, name);
+    assert.equal(doc.gestureListenerCount(), 0, name);
+  }
+});
+
+test("the refusals are counted again after a clip has played, and after stop", async () => {
+  const doc = fakeDocument({ playMode: "reject" });
+  const { status, controller } = await startController({ doc });
+  await tapTimes(doc, 2);
+  doc.playMode = "ok";
+  await tapTimes(doc, 1);
+  assert.equal(status.state, "video");
+  // Interrupted and refused on return: waiting again, with a fresh count.
+  doc.videos[0].paused = true;
+  doc.playMode = "reject";
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(status.state, "waiting");
+  await tapTimes(doc, 2);
+  assert.equal(status.state, "waiting", "2 + 2 refusals would have been enough without the reset");
+  controller.stop();
+  controller.start();
+  await flush();
+  await tapTimes(doc, 2);
+  assert.equal(status.state, "waiting", "stop cleared the count too");
+  await tapTimes(doc, 1);
+  assert.equal(status.state, "unavailable");
+});
+
+test("keydown for Escape, a modifier on its own, or Tab is not a tap; any other key is", async () => {
+  const doc = fakeDocument();
+  const { status } = await startController({ doc });
+  for (const key of ["Escape", "Shift", "Control", "Alt", "Meta", "CapsLock", "Tab"]) {
+    doc.tap("keydown", key);
+    await flush();
+    assert.equal(doc.videos.length, 0, `${key} does not create or play the clip`);
+    assert.equal(status.state, "waiting", key);
+    assert.equal(doc.gestureListenerCount(), 3, `${key} leaves the listeners in place`);
+  }
+  doc.tap("keydown", "a");
+  await flush();
+  assert.equal(doc.videos[0].playCalls, 1);
+  assert.equal(status.state, "video");
+});
+
 test("the tip shows once per page session across mounts, also without a working sessionStorage", async () => {
   for (const throws of [false, true]) {
     const storage = fakeStorage({ throws });
     const loaded = await loadAwake();
     const first = await startController({ doc: fakeDocument({ playMode: "reject" }), storage, loaded });
-    first.doc.tap("click");
-    await flush();
+    await tapTimes(first.doc, 3);
     assert.equal(first.status.showTip, true, `first failure, storage throws=${throws}`);
     first.controller.stop();
 
     const second = await startController({ doc: fakeDocument({ playMode: "reject" }), storage, loaded });
-    second.doc.tap("click");
-    await flush();
+    await tapTimes(second.doc, 3);
     assert.equal(second.status.state, "unavailable");
     assert.equal(second.status.showTip, false, `second failure, storage throws=${throws}`);
   }
@@ -511,8 +592,7 @@ test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
   render();
   await flush();
   render();
-  doc.tap("touchend");
-  await flush();
+  await tapTimes(doc, 3, "touchend");
   render();
   assert.equal(latest.state, "unavailable");
   assert.equal(latest.showTip, true);
