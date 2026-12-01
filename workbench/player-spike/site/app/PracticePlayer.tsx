@@ -18,6 +18,7 @@ import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import { effectiveZoom, readStoredZoom, writeStoredZoom, zoomAttribute, type ScoreZoom } from "./scoreZoom";
 import { ScoreToolbar } from "./ScoreToolbar";
+import { ScreenAwakeTip } from "./ScreenAwakeTip";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { TempoCard } from "./TempoCard";
 import { TotalScoreReview } from "./TotalScoreReview";
@@ -1077,6 +1078,8 @@ export function PracticePlayer({
         />
       </PlayerTopBar>
 
+      {awake.showTip && <ScreenAwakeTip onDismiss={awake.dismissTip} />}
+
       <section className="workspace">
         <div className="score-panel">
           <ScoreToolbar
@@ -1174,9 +1177,6 @@ export function PracticePlayer({
           {practiceStatusError && <div className="player-message error" role="alert">{practiceStatusError}</div>}
           {youtubeError && <div className="player-message error" role="alert">{youtubeError}</div>}
           {youtubeNotice && <div className="player-message" role="status">{youtubeNotice}</div>}
-          {awake.showTip && (
-            <div className="player-message" role="status">請把自動鎖定調長 <button type="button" onClick={awake.dismissTip}>知道了</button></div>
-          )}
 
           <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songBpm={song.bpm} onChangeBpm={changeBpm} />
 

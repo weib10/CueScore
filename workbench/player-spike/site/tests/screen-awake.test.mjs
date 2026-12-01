@@ -522,9 +522,21 @@ test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
   assert.equal(latest.state, "unavailable");
 });
 
-test("PracticePlayer calls useScreenAwake(true) once and shows the tip as a dismissable .player-message", async () => {
+test("PracticePlayer calls useScreenAwake(true) once", async () => {
   const player = await readFile(playerUrl, "utf8");
   assert.equal(player.match(/useScreenAwake\(/g).length, 1);
   assert.match(player, /const awake = useScreenAwake\(true\);/);
-  assert.match(player, /awake\.showTip && \(\s*<div className="player-message" role="status">請把自動鎖定調長 <button type="button" onClick=\{awake\.dismissTip\}>/);
+});
+
+test("the tip is a dismissable .player-message outside the control panel, which is the closed drawer or the collapsed column", async () => {
+  const player = await readFile(playerUrl, "utf8");
+  const tip = await readFile(new URL("../app/ScreenAwakeTip.tsx", import.meta.url), "utf8");
+  assert.equal(player.match(/awake\.showTip/g).length, 1, "rendered in one place");
+  const shown = player.indexOf("awake.showTip");
+  assert.ok(player.indexOf("</PlayerTopBar>") < shown, "after the top bar");
+  assert.ok(shown < player.indexOf("<aside"), "before the aside, so never inside it");
+  assert.match(player, /awake\.showTip && <ScreenAwakeTip onDismiss=\{awake\.dismissTip\} \/>/);
+  assert.match(tip, /className="player-message awake-tip" role="status"/);
+  assert.match(tip, /請把自動鎖定調長/);
+  assert.match(tip, /<button type="button" onClick=\{onDismiss\}>知道了<\/button>/);
 });

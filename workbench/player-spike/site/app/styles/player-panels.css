@@ -179,6 +179,7 @@ input[type="range"] { accent-color: var(--teal); }
 .rate-options button.active { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
 .player-message { padding: 10px 12px; border: 1px solid var(--dark-selected-border, #a8d4c8); border-radius: 12px; background: var(--dark-info-surface, #e8f6f1); color: var(--dark-accent-text, #275f56); font-size: 12px; line-height: 1.45; }
 .player-message.error { border-color: var(--dark-error-border, #efc1b7); background: var(--dark-error-surface, #fff0ed); color: var(--dark-error-text, #934032); }
+.awake-tip { flex: none; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; }
 
 .setup-card { border-color: var(--dark-selected-border, #9ecdc4); background: linear-gradient(155deg, var(--dark-panel, #fffefb), var(--dark-info-surface, #f0f8f5)); }
 .setup-help { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
