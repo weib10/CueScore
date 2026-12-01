@@ -182,10 +182,10 @@ function fakeStorage({ throws = false } = {}) {
 }
 
 /** Run createScreenAwake directly against fakes and collect what it reports. */
-async function startController({ doc = fakeDocument(), wakeLock = null, storage = fakeStorage(), loaded } = {}) {
+async function startController({ doc = fakeDocument(), wakeLock = null, storage = fakeStorage(), clipFallback = true, loaded } = {}) {
   const { awake } = loaded ?? await loadAwake();
   const status = { state: "off", showTip: false, history: [] };
-  const controller = awake.createScreenAwake({ doc, wakeLock, storage }, (patch) => {
+  const controller = awake.createScreenAwake({ doc, wakeLock, storage, clipFallback }, (patch) => {
     Object.assign(status, patch);
     if (patch.state) status.history.push(patch.state);
   });
@@ -226,7 +226,7 @@ test("the hook hands the wake lock over only in a secure context", async () => {
       globals: { window: { isSecureContext: secure }, document: doc, navigator: { wakeLock: fakeWakeLock() }, sessionStorage: fakeStorage() },
     });
     let latest = null;
-    const render = () => runtime.render(() => { latest = awake.useScreenAwake(true); }, {});
+    const render = () => runtime.render(() => { latest = awake.useScreenAwake(true, "tablet"); }, {});
     render();
     await flush();
     render();
@@ -486,7 +486,7 @@ test("a pause event queued by one controller's stop does not make the next contr
   first.controller.stop(); // queues a pause event
   // The next controller resumes the clip (microtasks only) before that event's task runs.
   const status = { state: "off" };
-  const second = loaded.awake.createScreenAwake({ doc, wakeLock: null, storage: fakeStorage() }, (patch) => Object.assign(status, patch));
+  const second = loaded.awake.createScreenAwake({ doc, wakeLock: null, storage: fakeStorage(), clipFallback: true }, (patch) => Object.assign(status, patch));
   second.start();
   for (let i = 0; i < 6; i += 1) await Promise.resolve();
   assert.equal(status.state, "video");
@@ -496,6 +496,106 @@ test("a pause event queued by one controller's stop does not make the next contr
   await flush();
   assert.equal(video.playCalls, calls, "the stale pause event was ignored");
   assert.equal(status.state, "video");
+});
+
+test("the desktop layout never uses the clip: with no wake lock the state is unavailable, with the tip, and taps do nothing", async () => {
+  const storage = fakeStorage();
+  const { doc, status, controller } = await startController({ clipFallback: false, storage });
+  assert.equal(status.state, "unavailable");
+  assert.equal(status.showTip, true, "both ways failed: the same one-time tip");
+  assert.equal(doc.videos.length, 0, "no clip is created");
+  assert.equal(doc.gestureListenerCount(), 0, "and no tap is listened for");
+  doc.tap("touchend");
+  doc.tap("click");
+  doc.tap("keydown", "a");
+  controller.arm();
+  await flush();
+  assert.equal(doc.videos.length, 0);
+  assert.equal(status.state, "unavailable");
+  assert.equal(storage.data.size, 1);
+});
+
+test("the desktop layout still uses the wake lock, and has no clip to fall back to when it fails", async () => {
+  const wakeLock = fakeWakeLock();
+  const { doc, status } = await startController({ clipFallback: false, wakeLock });
+  assert.equal(status.state, "wakelock");
+  assert.equal(status.showTip, false);
+  doc.setVisibility("hidden");
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(wakeLock.requests, 2, "asked again on return");
+  assert.equal(status.state, "wakelock");
+
+  wakeLock.mode = "reject";
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(status.state, "unavailable", "refused on return: no clip to wait for a tap with");
+  assert.equal(doc.videos.length, 0);
+  assert.equal(doc.gestureListenerCount(), 0);
+
+  const refused = await startController({ clipFallback: false, wakeLock: fakeWakeLock({ mode: "reject" }) });
+  assert.equal(refused.status.state, "unavailable");
+  assert.equal(refused.doc.videos.length, 0);
+});
+
+test("a clip an earlier touch layout started is not resumed by the desktop layout", async () => {
+  const loaded = await loadAwake();
+  const doc = fakeDocument();
+  const touch = await startController({ doc, loaded });
+  doc.tap("touchend");
+  await flush();
+  touch.controller.stop();
+  const video = doc.videos[0];
+  assert.equal(video.playCalls, 1);
+
+  const desktop = await startController({ doc, loaded, clipFallback: false });
+  assert.equal(desktop.status.state, "unavailable");
+  assert.equal(video.playCalls, 1, "not played again");
+  assert.equal(video.paused, true);
+});
+
+test("useScreenAwake: crossing to or from the desktop layout starts over; iPad and phone layouts share one run", async () => {
+  const runtime = createHookRuntime();
+  const doc = fakeDocument();
+  const wakeLock = fakeWakeLock({ mode: "reject" });
+  const { awake } = await loadAwake({
+    reactHooks: runtime.hooks,
+    globals: { window: { isSecureContext: true }, document: doc, navigator: { wakeLock }, sessionStorage: fakeStorage() },
+  });
+  let latest = null;
+  const render = (layout) => runtime.render(({ layout: value }) => { latest = awake.useScreenAwake(true, value); }, { layout });
+  const settle = async (layout) => {
+    render(layout);
+    await flush();
+    render(layout);
+  };
+
+  await settle("desktop");
+  assert.equal(latest.state, "unavailable");
+  assert.equal(doc.videos.length, 0, "no clip on the desktop");
+  assert.equal(doc.gestureListenerCount(), 0);
+
+  await settle("tablet"); // a window dragged across the breakpoint, or an iPad
+  assert.equal(latest.state, "waiting", "the clip is back, waiting for a tap");
+  assert.equal(doc.gestureListenerCount(), 3);
+  doc.tap("touchend");
+  await settle("tablet");
+  assert.equal(latest.state, "video");
+  const video = doc.videos[0];
+  const requests = wakeLock.requests;
+  const pauses = video.pauseCalls;
+
+  await settle("mobile"); // iPad to phone layout: the same run, nothing restarts
+  assert.equal(latest.state, "video");
+  assert.equal(wakeLock.requests, requests, "no new wake lock request");
+  assert.equal(video.pauseCalls, pauses, "the clip is not paused and replayed");
+  assert.equal(video.playCalls, 1);
+
+  await settle("desktop");
+  assert.equal(video.paused, true, "leaving for the desktop layout stops the clip");
+  assert.equal(latest.state, "unavailable");
+  assert.equal(doc.gestureListenerCount(), 0);
+  assert.equal(video.pauseListenerCount(), 0);
 });
 
 test("the pause is not watched before the clip plays, nor when giving up", async () => {
@@ -685,7 +785,7 @@ test("the tip shows once per page session across mounts, also without a working 
 test("without a document there is nothing to try: unavailable", async () => {
   const { awake } = await loadAwake();
   const status = {};
-  const controller = awake.createScreenAwake({ doc: null, wakeLock: null, storage: null }, (patch) => Object.assign(status, patch));
+  const controller = awake.createScreenAwake({ doc: null, wakeLock: null, storage: null, clipFallback: true }, (patch) => Object.assign(status, patch));
   controller.start();
   await flush();
   assert.equal(status.state, "unavailable");
@@ -729,7 +829,7 @@ test("useScreenAwake: starts when mounted, stops when active turns false, and wh
     globals: { window: { isSecureContext: false }, document: doc, navigator: {}, sessionStorage: fakeStorage() },
   });
   let latest = null;
-  const render = (active) => runtime.render(({ active: flag }) => { latest = awake.useScreenAwake(flag); }, { active });
+  const render = (active) => runtime.render(({ active: flag }) => { latest = awake.useScreenAwake(flag, "mobile"); }, { active });
 
   render(false);
   await flush();
@@ -775,7 +875,7 @@ test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
     globals: { window: { isSecureContext: false }, document: doc, navigator: {}, sessionStorage: fakeStorage() },
   });
   let latest = null;
-  const render = () => runtime.render(() => { latest = awake.useScreenAwake(true); }, {});
+  const render = () => runtime.render(() => { latest = awake.useScreenAwake(true, "tablet"); }, {});
   render();
   await flush();
   render();
@@ -789,10 +889,10 @@ test("useScreenAwake exposes the tip and dismissTip clears it", async () => {
   assert.equal(latest.state, "unavailable");
 });
 
-test("PracticePlayer calls useScreenAwake(true) once", async () => {
+test("PracticePlayer calls useScreenAwake(true, layoutMode) once", async () => {
   const player = await readFile(playerUrl, "utf8");
   assert.equal(player.match(/useScreenAwake\(/g).length, 1);
-  assert.match(player, /const awake = useScreenAwake\(true\);/);
+  assert.match(player, /const awake = useScreenAwake\(true, layoutMode\);/);
 });
 
 test("the tip is a dismissable .player-message outside the control panel, which is the closed drawer or the collapsed column", async () => {

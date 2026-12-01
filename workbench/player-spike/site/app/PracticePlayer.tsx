@@ -173,7 +173,7 @@ export function PracticePlayer({
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
-  const awake = useScreenAwake(true);
+  const awake = useScreenAwake(true, layoutMode);
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
   const hasRecognizedScore = Boolean(song.musicXml?.trim());
   const allEvents = useMemo(

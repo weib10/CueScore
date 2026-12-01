@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NOSLEEP_AUDIO_MP4_DATA_URI } from "./noSleepClip";
+import type { LayoutMode } from "./useLayoutMode";
 
 /**
  * Keeps the screen from auto-locking while the player is open (spec section 5.4).
@@ -9,6 +10,9 @@ import { NOSLEEP_AUDIO_MP4_DATA_URI } from "./noSleepClip";
  *      Browsers refuse to start media with sound by themselves, so it starts on the
  *      first tap (touchend, click or keydown) after the player opens.
  * When both fail nothing else is tried; the hook only offers a one-time tip to lengthen the auto-lock.
+ * The clip is for the iPad and phone. In the desktop layout it is not used at all: a looping clip with sound
+ * would show up in the browser's media controls and could take the hardware media keys. There only the wake lock
+ * is tried (a secure context, such as 127.0.0.1 on the PC); without it the state is unavailable, with the same tip.
  */
 
 /**
@@ -46,6 +50,8 @@ export type ScreenAwakeEnv = {
   doc: DocumentLike | null;
   wakeLock: WakeLockLike | null;
   storage: Pick<Storage, "getItem" | "setItem"> | null;
+  /** Whether the clip may be used when there is no wake lock (the iPad and phone layouts, not the desktop's). */
+  clipFallback: boolean;
 };
 
 export const TIP_STORAGE_KEY = "cuescore.screenAwakeTipShown";
@@ -237,7 +243,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   }
 
   function arm() {
-    if (!running || starting || current !== "waiting" || !env.doc) return;
+    if (!running || starting || current !== "waiting" || !env.doc || !env.clipFallback) return;
     const video = ensureVideo(env.doc);
     if (!video) {
       fail();
@@ -248,7 +254,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
 
   /** The clip path: resume the page's clip if a tap already started it, else wait for the first tap. */
   function startClipPath() {
-    if (!env.doc) {
+    if (!env.doc || !env.clipFallback) {
       fail();
       return;
     }
@@ -318,7 +324,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   };
 }
 
-function browserEnv(): ScreenAwakeEnv {
+function browserEnv(clipFallback: boolean): ScreenAwakeEnv {
   const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { wakeLock?: WakeLockLike }) : null;
   const secure = typeof window !== "undefined" && window.isSecureContext === true;
   let storage: ScreenAwakeEnv["storage"] = null;
@@ -331,6 +337,7 @@ function browserEnv(): ScreenAwakeEnv {
     doc: typeof document !== "undefined" ? (document as unknown as DocumentLike) : null,
     wakeLock: secure && nav?.wakeLock && typeof nav.wakeLock.request === "function" ? nav.wakeLock : null,
     storage,
+    clipFallback,
   };
 }
 
@@ -341,23 +348,27 @@ export type ScreenAwake = ScreenAwakeStatus & {
 };
 
 /**
- * Hold the screen awake while `active` is true. Call it once in the player screen; the first tap
- * after it opens starts the clip when the wake lock is not available.
+ * Hold the screen awake while `active` is true. Call it once in the player screen; on the iPad and phone
+ * layouts the first tap after it opens starts the clip when the wake lock is not available. The desktop
+ * layout never uses the clip. Only whether the layout may use the clip matters, not which layout it is, so
+ * rotating between the iPad and phone layouts leaves a running clip alone; crossing to or from the desktop
+ * layout starts over cleanly (the old controller stops, the new one starts).
  */
-export function useScreenAwake(active: boolean): ScreenAwake {
+export function useScreenAwake(active: boolean, layout: LayoutMode): ScreenAwake {
   const [status, setStatus] = useState<ScreenAwakeStatus>({ state: "off", showTip: false });
   const controllerRef = useRef<ScreenAwakeController | null>(null);
+  const clipFallback = layout !== "desktop";
 
   useEffect(() => {
     if (!active) return undefined;
-    const controller = createScreenAwake(browserEnv(), (patch) => setStatus((previous) => ({ ...previous, ...patch })));
+    const controller = createScreenAwake(browserEnv(clipFallback), (patch) => setStatus((previous) => ({ ...previous, ...patch })));
     controllerRef.current = controller;
     controller.start();
     return () => {
       controllerRef.current = null;
       controller.stop();
     };
-  }, [active]);
+  }, [active, clipFallback]);
 
   const arm = useCallback(() => controllerRef.current?.arm(), []);
   const dismissTip = useCallback(() => setStatus((previous) => ({ ...previous, showTip: false })), []);
