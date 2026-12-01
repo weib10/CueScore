@@ -78,9 +78,24 @@ export function centredScrollOffset(
 }
 
 /**
+ * How far the page must scroll (positive: down) for a box (top, bottom, in window coordinates) to be wholly in
+ * a window `windowHeight` tall: 0 when it already is, else the smallest move, or its top at the window's top
+ * when it is taller than the window.
+ */
+export function pageScrollToShow(top: number, bottom: number, windowHeight: number): number {
+  if (bottom - top > windowHeight) return top;
+  if (top < 0) return top;
+  if (bottom > windowHeight) return bottom - windowHeight;
+  return 0;
+}
+
+/**
  * Centre a measure in the score area; once zoomed in, sideways as well, because the page can be wider than the screen.
  * Only the score area (.score-viewport) scrolls. scrollIntoView would scroll every ancestor too, and the workspace
  * around it is clipped but still scrollable by script: it would slide the closed drawer into view.
+ * The desktop layout is the exception: narrower than 900px it is one page that scrolls as a whole, and the score
+ * can be out of the window when the person has scrolled down to the cards, so there the page also scrolls, the least
+ * it takes to bring the score area back into the window. The iPad and phone layouts never scroll the page.
  */
 export function scrollMeasureIntoView(target: Element, zoom?: number): void {
   const viewport = typeof target.closest === "function" ? target.closest<HTMLElement>(".score-viewport") : null;
@@ -99,4 +114,9 @@ export function scrollMeasureIntoView(target: Element, zoom?: number): void {
     )
     : viewport.scrollLeft;
   viewport.scrollTo({ top, left, behavior: "smooth" });
+  if (viewport.closest?.("[data-layout]")?.getAttribute("data-layout") === "desktop" && typeof window !== "undefined") {
+    const shown = viewport.getBoundingClientRect();
+    const move = pageScrollToShow(shown.top, shown.bottom, window.innerHeight);
+    if (move !== 0) window.scrollBy({ top: move, behavior: "smooth" });
+  }
 }

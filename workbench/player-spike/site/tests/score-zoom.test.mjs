@@ -3,8 +3,8 @@ import vm from "node:vm";
 import test from "node:test";
 import { compileScoreZoom } from "./playerParts.mjs";
 
-async function loadZoom() {
-  const context = vm.createContext({});
+async function loadZoom(globals = {}) {
+  const context = vm.createContext({ ...globals });
   return (await compileScoreZoom(context)).namespace;
 }
 
@@ -112,6 +112,54 @@ test("centredScrollOffset puts the middle of the box in the middle of the area a
   assert.equal(centredScrollOffset(0, 100, 50, 100, 400, 2000), 0);
   assert.equal(centredScrollOffset(1900, 900, 100, 100, 400, 2000), 2000);
   assert.equal(centredScrollOffset(0, 900, 100, 100, 400, 0), 0);
+});
+
+test("pageScrollToShow moves the page the least that shows the whole box", async () => {
+  const { pageScrollToShow } = await loadZoom();
+  assert.equal(pageScrollToShow(100, 500, 700), 0, "already inside");
+  assert.equal(pageScrollToShow(0, 700, 700), 0, "exactly the window");
+  assert.equal(pageScrollToShow(-300, 100, 700), -300, "above: scroll up until its top is at the window's top");
+  assert.equal(pageScrollToShow(450, 850, 700), 150, "below: scroll down until its bottom is at the window's bottom");
+  assert.equal(pageScrollToShow(900, 1300, 700), 600);
+  assert.equal(pageScrollToShow(200, 1000, 700), 200, "taller than the window: its top goes to the top");
+});
+
+test("on the desktop layout the page is scrolled as well until the score area is in the window; never on the iPad or phone", async () => {
+  const scrolled = [];
+  const window = { innerHeight: 700, scrollBy: (options) => scrolled.push({ ...options }) };
+  const { scrollMeasureIntoView } = await loadZoom({ window });
+  const calls = [];
+  const build = (layout, rect) => {
+    const viewport = {
+      scrollTop: 0, scrollLeft: 0, clientTop: 0, clientLeft: 0, clientHeight: 400, clientWidth: 300,
+      scrollHeight: 2000, scrollWidth: 300,
+      getBoundingClientRect: () => rect,
+      scrollTo: (options) => calls.push(options),
+      closest: (selector) => (selector === "[data-layout]" && layout ? { getAttribute: (name) => (name === "data-layout" ? layout : null) } : null),
+    };
+    return {
+      closest: (selector) => (selector === ".score-viewport" ? viewport : null),
+      getBoundingClientRect: () => ({ top: 450, left: 0, height: 100, width: 100 }),
+      scrollIntoView: () => assert.fail("scrollIntoView would scroll every ancestor"),
+    };
+  };
+
+  scrollMeasureIntoView(build("desktop", { top: 900, bottom: 1300 }));
+  assert.equal(calls.length, 1, "the score area still scrolls");
+  assert.deepEqual(scrolled, [{ top: 600, behavior: "smooth" }], "and the page brings it into the window");
+
+  scrolled.length = 0;
+  scrollMeasureIntoView(build("desktop", { top: -250, bottom: 150 }));
+  assert.deepEqual(scrolled, [{ top: -250, behavior: "smooth" }], "back up too");
+
+  scrolled.length = 0;
+  scrollMeasureIntoView(build("desktop", { top: 80, bottom: 480 }));
+  assert.deepEqual(scrolled, [], "already in the window: the page stays where it is");
+
+  for (const layout of ["tablet", "mobile", null]) {
+    scrollMeasureIntoView(build(layout, { top: 900, bottom: 1300 }));
+    assert.deepEqual(scrolled, [], `the ${layout ?? "unmarked"} layout never scrolls the page`);
+  }
 });
 
 test("scrollMeasureIntoView scrolls the .score-viewport itself, sideways only when zoomed, and never the measure's other ancestors", async () => {
