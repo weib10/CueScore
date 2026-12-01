@@ -92,7 +92,25 @@ function fakeDocument({ playMode = "gesture" } = {}) {
           video.paused = false;
           return Promise.resolve();
         },
-        pause() { video.pauseCalls += 1; video.paused = true; },
+        // Like a browser, the pause event comes in a later task, to whoever is listening by then.
+        pause() {
+          video.pauseCalls += 1;
+          video.paused = true;
+          setTimeout(() => video.dispatch("pause"), 0);
+        },
+        listeners: [],
+        addEventListener(type, listener) { video.listeners.push({ type, listener }); },
+        removeEventListener(type, listener) {
+          const index = video.listeners.findIndex((entry) => entry.type === type && entry.listener === listener);
+          if (index >= 0) video.listeners.splice(index, 1);
+        },
+        dispatch(type) { for (const entry of [...video.listeners].filter((item) => item.type === type)) entry.listener({ type }); },
+        pauseListenerCount() { return video.listeners.filter((entry) => entry.type === "pause").length; },
+        /** The system pauses the clip (an interruption, or another media element taking over). */
+        interrupt() {
+          video.paused = true;
+          video.dispatch("pause");
+        },
         // A video that is put into the page would need these; the hook must never call them.
         appendChild() { assert.fail("the clip must never be inserted into the DOM"); },
       };
@@ -320,6 +338,175 @@ test("coming back with the clip paused resumes it; if play() is refused it waits
   assert.equal(video.playCalls, 4);
   assert.equal(status.state, "video");
   assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("a clip the system pauses while the page shows is resumed once without a tap, and the state stays video", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  assert.equal(video.pauseListenerCount(), 1, "listening to the clip's own pause event while it plays");
+  const history = status.history.length;
+
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 2, "played again");
+  assert.equal(video.paused, false);
+  assert.equal(status.state, "video");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 0, "no tap needed");
+  assert.ok(status.history.slice(history).every((state) => state === "video"), "never left video");
+  assert.equal(video.pauseListenerCount(), 1, "still listening");
+});
+
+test("when the resume is refused it waits for the next tap, with no tip, and a tap starts the clip and the watching again", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+
+  doc.playMode = "reject";
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 2);
+  assert.equal(status.state, "waiting");
+  assert.equal(status.showTip, false, "a refused resume is not a failure");
+  assert.equal(doc.gestureListenerCount(), 3, "listening for a tap");
+  assert.equal(video.pauseListenerCount(), 0, "not watching the pause while waiting");
+
+  doc.playMode = "gesture";
+  video.playedFromGesture = false;
+  doc.tap("click");
+  await flush();
+  assert.equal(status.state, "video");
+  assert.equal(video.paused, false);
+  assert.equal(video.pauseListenerCount(), 1);
+  assert.equal(doc.gestureListenerCount(), 0);
+});
+
+test("one immediate retry, then it waits for a tap: no pause and play loop", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 2, "the retry");
+  video.interrupt(); // paused again at once
+  await flush();
+  assert.equal(video.playCalls, 2, "no second retry");
+  assert.equal(status.state, "waiting");
+  assert.equal(status.showTip, false);
+  assert.equal(doc.gestureListenerCount(), 3);
+
+  doc.tap("click"); // a tap restores the one retry
+  await flush();
+  assert.equal(video.playCalls, 3);
+  assert.equal(status.state, "video");
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 4, "retried again after the tap");
+  assert.equal(status.state, "video");
+});
+
+test("coming back to the page restores the one retry", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 2);
+  doc.setVisibility("visible"); // the clip is playing: nothing to resume, but the budget is back
+  await flush();
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 3);
+  assert.equal(status.state, "video");
+});
+
+test("a pause while the page is hidden is left to the visibility resume, which does not use up the retry", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+
+  doc.visibilityState = "hidden";
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 1, "no attempt while hidden");
+  assert.equal(status.state, "video");
+
+  doc.setVisibility("visible");
+  await flush();
+  assert.equal(video.playCalls, 2, "resumed on return");
+  assert.equal(status.state, "video");
+  video.interrupt();
+  await flush();
+  assert.equal(video.playCalls, 3, "and the retry is still there");
+});
+
+test("a pause event that arrives after the clip is playing again is ignored", async () => {
+  const { doc, status } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  video.dispatch("pause"); // video.paused is false
+  await flush();
+  assert.equal(video.playCalls, 1);
+  assert.equal(status.state, "video");
+});
+
+test("the pause stop() causes is ignored, and nothing listens to the clip after stop", async () => {
+  const { doc, status, controller } = await startController();
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  controller.stop();
+  assert.equal(video.pauseListenerCount(), 0, "the listener is taken off with the rest");
+  await flush(); // the pause event stop's own pause() queued fires now
+  assert.equal(video.playCalls, 1, "not played again");
+  assert.equal(video.paused, true);
+  assert.equal(status.state, "off");
+
+  // A pause event that reaches a stopped controller is dropped too.
+  video.dispatch("pause");
+  await flush();
+  assert.equal(video.playCalls, 1);
+});
+
+test("a pause event queued by one controller's stop does not make the next controller play again", async () => {
+  const loaded = await loadAwake();
+  const doc = fakeDocument();
+  const first = await startController({ doc, loaded });
+  doc.tap("touchend");
+  await flush();
+  const video = doc.videos[0];
+  first.controller.stop(); // queues a pause event
+  // The next controller resumes the clip (microtasks only) before that event's task runs.
+  const status = { state: "off" };
+  const second = loaded.awake.createScreenAwake({ doc, wakeLock: null, storage: fakeStorage() }, (patch) => Object.assign(status, patch));
+  second.start();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert.equal(status.state, "video");
+  assert.equal(video.paused, false);
+  assert.equal(video.pauseListenerCount(), 1, "the new controller is watching when the stale event arrives");
+  const calls = video.playCalls;
+  await flush();
+  assert.equal(video.playCalls, calls, "the stale pause event was ignored");
+  assert.equal(status.state, "video");
+});
+
+test("the pause is not watched before the clip plays, nor when giving up", async () => {
+  const doc = fakeDocument({ playMode: "reject" });
+  doc.rejectName = "NotSupportedError";
+  const { status } = await startController({ doc });
+  assert.equal(doc.videos.length, 0);
+  doc.tap("touchend");
+  await flush();
+  assert.equal(status.state, "unavailable");
+  assert.equal(doc.videos[0].pauseListenerCount(), 0);
 });
 
 test("visibility does not touch a clip that is still playing", async () => {

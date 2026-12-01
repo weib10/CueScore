@@ -31,6 +31,8 @@ type VideoLike = {
   setAttribute: (name: string, value: string) => void;
   play: () => Promise<void> | void;
   pause: () => void;
+  addEventListener: (type: "pause", listener: () => void) => void;
+  removeEventListener: (type: "pause", listener: () => void) => void;
 };
 type DocumentLike = {
   visibilityState?: string;
@@ -117,9 +119,13 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
   let listening = false;
   let starting = false;
   let refusals = 0; // consecutive NotAllowedError refusals of a tap's play()
+  let retried = false; // the clip was resumed once without a tap since it last started from a tap or the page came back
+  let watched: VideoLike | null = null; // the clip whose pause event is being listened to
 
   const set = (state: ScreenAwakeState) => {
     current = state;
+    if (state === "video") watchClip();
+    else unwatchClip();
     emit({ state });
   };
 
@@ -152,7 +158,41 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     for (const type of GESTURE_EVENTS) env.doc.removeEventListener(type, onGesture, CAPTURE);
   }
 
+  function watchClip() {
+    if (watched || !sharedVideo) return;
+    watched = sharedVideo;
+    watched.addEventListener("pause", onClipPause);
+  }
+
+  function unwatchClip() {
+    const video = watched;
+    watched = null;
+    video?.removeEventListener("pause", onClipPause);
+  }
+
+  /**
+   * The system paused the clip while the page is showing: an audio session interruption (a call, an alarm) or
+   * another media element, such as the YouTube player, taking the audio. The screen could lock now, so try once
+   * to play it again without a tap. A refusal, or a second pause before a tap or the page coming back, moves to
+   * "waiting" for the next tap instead of looping pause and play (and fighting the other player for the audio).
+   * Not for pauses we cause: stop() clears running and takes this listener off first, and a pause that was
+   * already queued when the clip started again finds video.paused false. A hidden page is onVisibility's to resume.
+   */
+  function onClipPause() {
+    const video = watched;
+    if (!running || current !== "video" || !video || !video.paused || starting) return;
+    if (env.doc?.visibilityState !== "visible") return;
+    if (retried) {
+      listen();
+      set("waiting");
+      return;
+    }
+    retried = true;
+    playClip(video, false);
+  }
+
   function fail() {
+    unwatchClip();
     unlisten();
     current = "unavailable";
     emit({ state: "unavailable", showTip: claimTip(env.storage) });
@@ -172,6 +212,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
     result.then(() => {
       starting = false;
       refusals = 0;
+      if (fromGesture) retried = false;
       if (!running || mySession !== session) {
         try { video.pause(); } catch { /* ignore */ }
         return;
@@ -243,6 +284,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
 
   function onVisibility() {
     if (!running || !env.doc || env.doc.visibilityState !== "visible") return;
+    retried = false;
     if (current === "wakelock") {
       // The system drops the lock while the page is hidden: ask again.
       dropSentinel();
@@ -265,6 +307,7 @@ export function createScreenAwake(env: ScreenAwakeEnv, emit: (patch: Partial<Scr
       session += 1;
       starting = false;
       refusals = 0;
+      retried = false;
       env.doc?.removeEventListener("visibilitychange", onVisibility);
       unlisten();
       try { sharedVideo?.pause(); } catch { /* ignore */ }
