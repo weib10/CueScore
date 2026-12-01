@@ -1024,6 +1024,16 @@ test("18. a finger leaves no hover on the score or the buttons: their :hover sty
   assert.equal([...css.matchAll(/button:not\(:disabled\):hover/g)].length, 1, "one global button hover rule");
   assert.match(css, /@media \(hover: hover\)\s*\{\s*button:not\(:disabled\):hover\s*\{\s*filter:\s*brightness\(\.97\);\s*\}\s*\}/);
   assert.doesNotMatch(outside, /button:not\(:disabled\):hover/);
+
+  // touch.css is for the touch layouts, where nothing may keep a :hover after a tap: every :hover rule in it,
+  // the phone menu's included, sits in a bare @media (hover: hover) block.
+  const releaseFiles = JSON.parse(await readFile(releaseFilesUrl, "utf8"));
+  const touchPart = releaseFiles.release.concatenatedSiteFiles["app.css"].find((part) => part.endsWith("/touch.css"));
+  assert.ok(touchPart, "touch.css is one of the stylesheet slices");
+  const touchCss = await readFile(new URL(touchPart, new URL("../../../../", import.meta.url)), "utf8");
+  const hoverBlocks = [...touchCss.matchAll(/@media \(hover: hover\)\s*\{\s*[^{}]*:hover[^{}]*\{[^{}]*\}\s*\}/g)];
+  assert.ok(hoverBlocks.length >= 1, "the phone menu's hover rule is in a (hover: hover) block");
+  assert.doesNotMatch(touchCss.replace(/@media \(hover: hover\)\s*\{\s*[^{}]*:hover[^{}]*\{[^{}]*\}\s*\}/g, ""), /:hover/, "no :hover outside it");
 });
 
 test("19. scrolling to a measure moves only the score area, never the clipped workspace that holds the closed drawer", async () => {

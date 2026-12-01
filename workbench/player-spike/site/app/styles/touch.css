@@ -183,5 +183,7 @@
   box-shadow: 0 14px 34px rgba(18, 45, 42, .3);
 }
 .more-menu-panel > button { min-height: 48px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font-size: 14px; font-weight: 700; text-align: left; }
-.more-menu-panel > button:not(.theme-switch):hover { background: var(--mint); }
+@media (hover: hover) {
+  .more-menu-panel > button:not(.theme-switch):hover { background: var(--mint); }
+}
 .more-menu-panel > .theme-switch { justify-content: space-between; margin-top: 4px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; background: transparent; }
