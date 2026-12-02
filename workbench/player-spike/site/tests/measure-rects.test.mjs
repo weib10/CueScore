@@ -60,3 +60,22 @@ test("the first measure always opens a group, even when nothing is marked visibl
   assert.equal(attached.length, 1);
   assert.equal(attached[0].printedMeasureIds.length, 4);
 });
+
+test("consecutive identical rectangles in a 1:1 map collapse into one hotspot anchored to the first bar", () => {
+  // Barline-aligned maps repeat one printed rectangle across every bar of an
+  // expanded multi-measure rest; stacking separate buttons would make taps jump
+  // to the last bar of the rest instead of the first.
+  const shared = { x: .15, y: .1, width: .45, height: .05 };
+  const rawRects = [
+    { pageIndex: 0, sequenceIndex: 0, rect: shared },
+    { pageIndex: 0, sequenceIndex: 1, rect: { ...shared } },
+    { pageIndex: 0, sequenceIndex: 2, rect: { ...shared } },
+    { pageIndex: 0, sequenceIndex: 3, rect: { x: .6, y: .1, width: .3, height: .05 } },
+  ];
+  const attached = attachMeasureIdentities(measures(4, () => false), rawRects);
+  assert.equal(attached.length, 2);
+  assert.equal(attached[0].printedMeasureId, "measure-0");
+  assert.equal(attached[0].printedNumber, 1);
+  assert.deepEqual(attached[0].printedMeasureIds, ["measure-0", "measure-1", "measure-2"]);
+  assert.deepEqual(attached[1].printedMeasureIds, ["measure-3"]);
+});

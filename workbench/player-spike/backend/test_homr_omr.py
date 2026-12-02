@@ -890,6 +890,310 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 server.build_homr_measure_map(pages, staff_box_pages, page_sizes, output_path)
 
+    def _draw_synthetic_score_png(
+        self,
+        path: Path,
+        *,
+        width: int = 1200,
+        height: int = 400,
+        staff_left: int = 80,
+        staff_right: int = 1100,
+        staff_top: int = 150,
+        sp: int = 14,
+        barlines: list[int] | None = None,
+        stems: list[int] | None = None,
+        add_margin_text: bool = False,
+        draw_terminal: bool = True,
+    ) -> None:
+        from PIL import Image, ImageDraw
+
+        img = Image.new("L", (width, height), 255)
+        draw = ImageDraw.Draw(img)
+        staff_bot = staff_top + 4 * sp
+        # Draw 5 horizontal staff lines
+        for line_idx in range(5):
+            y = staff_top + line_idx * sp
+            draw.line([(staff_left, y), (staff_right, y)], fill=15, width=2)
+        # Draw treble-clef-like ink blob on the left
+        draw.rectangle([staff_left + 10, max(0, staff_top - 6), staff_left + 36, min(height - 1, staff_bot + 6)], fill=25)
+        # Optional right closing double barline
+        if draw_terminal:
+            draw.line([(staff_right - 10, staff_top), (staff_right - 10, staff_bot)], fill=15, width=2)
+            draw.rectangle([staff_right - 4, staff_top, staff_right, staff_bot], fill=15)
+        # Draw interior barlines spanning exact line 1..line 5
+        for bx in (barlines or []):
+            draw.line([(bx, staff_top), (bx, staff_bot)], fill=15, width=2)
+        # Draw realistic noteheads + stems (which must NOT be chosen over real barlines)
+        for sx in (stems or []):
+            draw.line([(sx, max(0, staff_top - 10)), (sx, min(height - 1, staff_bot + 10))], fill=15, width=2)
+            draw.ellipse([sx - sp, staff_top + sp, sx - 1, staff_top + 2 * sp], fill=15)
+        # Optional vertical margin text separated by a blank gap past staff_right
+        if add_margin_text:
+            draw.rectangle([staff_right + 45, max(0, staff_top - 20), staff_right + 58, min(height - 1, staff_bot + 20)], fill=20)
+        img.save(path)
+
+    def test_aligns_measure_rectangles_to_detected_barlines_on_synthetic_png(self) -> None:
+        # Three measures with intentionally asymmetric widths so a proportional
+        # guess would miss by >100px, plus distracting note stems and margin ink.
+        barlines = [320, 860]
+        stems = [240, 500, 620, 740, 960]
+
+        def bar(num: int, notes: int) -> ET.Element:
+            m = ET.Element("measure", {"number": str(num), "width": "200"})
+            if num == 1:
+                attrs = ET.SubElement(m, "attributes")
+                ET.SubElement(attrs, "divisions").text = "1"
+            for _ in range(notes):
+                n = ET.SubElement(m, "note")
+                p = ET.SubElement(n, "pitch")
+                ET.SubElement(p, "step").text = "C"
+                ET.SubElement(p, "octave").text = "5"
+                ET.SubElement(n, "duration").text = "1"
+            return m
+
+        pages = [[[bar(1, 4), bar(2, 4), bar(3, 4)]]]
+        staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-barlines-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            self._draw_synthetic_score_png(
+                page_png, barlines=barlines, stems=stems, add_margin_text=True
+            )
+            output_path = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rects = [item["rect"] for item in payload["measures"]]
+        self.assertEqual(len(rects), 3)
+        b1_px = (rects[0]["x"] + rects[0]["width"]) * 1200
+        b2_px = (rects[1]["x"] + rects[1]["width"]) * 1200
+        end_px = (rects[2]["x"] + rects[2]["width"]) * 1200
+        self.assertLess(abs(b1_px - 320), 4.0, f"barline 1 snapped to {b1_px}, expected 320")
+        self.assertLess(abs(b2_px - 860), 4.0, f"barline 2 snapped to {b2_px}, expected 860")
+        self.assertLess(abs(end_px - 1100), 6.0, f"right edge snapped to {end_px}, expected 1100")
+
+    def test_folds_expanded_multirest_bars_onto_one_barline_aligned_slot(self) -> None:
+        # Bar 1..4 is a 4-bar multi-measure rest printed as one wide slot (left..780),
+        # followed by bar 5 (780..1100). All four rest bars must share the exact same rect.
+        m1 = ET.fromstring(
+            '<measure number="1"><attributes><divisions>1</divisions>'
+            '<measure-style><multiple-rest>4</multiple-rest></measure-style></attributes>'
+            '<note><rest/><duration>4</duration></note></measure>'
+        )
+        rest_bars = [
+            ET.fromstring(f'<measure number="{n}"><note><rest/><duration>4</duration></note></measure>')
+            for n in (2, 3, 4)
+        ]
+        m5 = ET.fromstring(
+            '<measure number="5"><note><pitch><step>G</step><octave>4</octave></pitch>'
+            '<duration>4</duration></note></measure>'
+        )
+        pages = [[[m1, *rest_bars, m5]]]
+        staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-mr-barlines-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            self._draw_synthetic_score_png(page_png, barlines=[780])
+            output_path = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rects = [item["rect"] for item in payload["measures"]]
+        self.assertEqual(len(rects), 5)
+        for idx in (1, 2, 3):
+            self.assertEqual(rects[idx], rects[0], "expanded multi-rest bars must share one rect")
+        split_px = (rects[0]["x"] + rects[0]["width"]) * 1200
+        self.assertLess(abs(split_px - 780), 4.0, f"multi-rest boundary snapped to {split_px}, expected 780")
+        self.assertAlmostEqual(rects[4]["x"], rects[0]["x"] + rects[0]["width"], places=5)
+
+    def test_falls_back_to_homr_staff_boxes_when_page_image_is_blank(self) -> None:
+        from PIL import Image
+
+        pages, staff_box_pages = self._two_page_layout()
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-blank-") as directory:
+            p0 = Path(directory) / "page-001.png"
+            p1 = Path(directory) / "page-002.png"
+            Image.new("L", (1000, 300), 255).save(p0)
+            Image.new("L", (1200, 400), 255).save(p1)
+            output_path = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1000, 300), (1200, 400)], output_path, page_files=[p0, p1]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["source"], "homr-staff-boxes")
+        self.assertEqual(len(payload["measures"]), 5)
+
+    def test_compressed_multirest_never_swallows_following_pitched_or_ordinary_rest_bars(self) -> None:
+        # Compressed 4-bar rest -> pitched bar -> ordinary single-bar rest.
+        # None of them are hidden continuations, so all three must remain separate slots.
+        m1 = ET.fromstring(
+            '<measure number="1" width="200"><attributes><divisions>1</divisions>'
+            '<measure-style><multiple-rest>4</multiple-rest></measure-style></attributes>'
+            '<note><rest/><duration>4</duration></note></measure>'
+        )
+        m2 = ET.fromstring(
+            '<measure number="2" width="200"><note><pitch><step>C</step><octave>5</octave></pitch>'
+            '<duration>4</duration></note></measure>'
+        )
+        m3 = ET.fromstring(
+            '<measure number="3" width="200"><note><rest/><duration>4</duration></note></measure>'
+        )
+        slots, _, _, _, _, _ = server.group_system_printed_slots([m1, m2, m3], 1, 0)
+        self.assertEqual([slot.member_count for slot in slots], [1, 1, 1])
+
+        # Compressed 2-bar rest immediately followed by a separately-printed rest with width
+        m_mr2 = ET.fromstring(
+            '<measure number="1" width="200"><attributes><divisions>1</divisions>'
+            '<measure-style><multiple-rest>2</multiple-rest></measure-style></attributes>'
+            '<note><rest/><duration>4</duration></note></measure>'
+        )
+        m_sep_rest = ET.fromstring(
+            '<measure number="2" width="200"><note><rest/><duration>4</duration></note></measure>'
+        )
+        slots_sep, _, _, _, _, _ = server.group_system_printed_slots([m_mr2, m_sep_rest], 1, 0)
+        self.assertEqual([slot.member_count for slot in slots_sep], [1, 1])
+
+        # Expanded 4-bar rest whose 3rd bar carries a muted <cue/> note still folds cleanly
+        m_exp1 = ET.fromstring(
+            '<measure number="1" width="200"><attributes><divisions>1</divisions>'
+            '<measure-style><multiple-rest>4</multiple-rest></measure-style></attributes>'
+            '<note><rest/><duration>4</duration></note></measure>'
+        )
+        m_exp2 = ET.fromstring('<measure number="2"><note><rest/><duration>4</duration></note></measure>')
+        m_exp3_cue = ET.fromstring(
+            '<measure number="3"><note><cue/><pitch><step>G</step><octave>4</octave></pitch>'
+            '<duration>4</duration></note></measure>'
+        )
+        m_exp4 = ET.fromstring('<measure number="4"><note><rest/><duration>4</duration></note></measure>')
+        slots_cue, _, _, _, _, _ = server.group_system_printed_slots(
+            [m_exp1, m_exp2, m_exp3_cue, m_exp4], 1, 0
+        )
+        self.assertEqual([slot.member_count for slot in slots_cue], [4])
+
+    def test_preserves_narrow_final_bar_with_and_without_terminal_barline(self) -> None:
+        # Three bars with interior barlines at 570 and 1070 on an 80..1100 staff:
+        # the narrow 28-30px final bar must not be discarded or promoted to music_right.
+        def bar(num: int) -> ET.Element:
+            m = ET.Element("measure", {"number": str(num), "width": "200"})
+            if num == 1:
+                ET.SubElement(ET.SubElement(m, "attributes"), "divisions").text = "1"
+            n = ET.SubElement(m, "note")
+            p = ET.SubElement(n, "pitch")
+            ET.SubElement(p, "step").text = "C"
+            ET.SubElement(p, "octave").text = "5"
+            ET.SubElement(n, "duration").text = "4"
+            return m
+
+        for draw_terminal in (True, False):
+            with self.subTest(draw_terminal=draw_terminal):
+                pages = [[[bar(1), bar(2), bar(3)]]]
+                staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+                with tempfile.TemporaryDirectory(prefix="clarinet-narrow-final-") as directory:
+                    page_png = Path(directory) / "page-001.png"
+                    self._draw_synthetic_score_png(
+                        page_png, barlines=[570, 1070], draw_terminal=draw_terminal
+                    )
+                    output_path = Path(directory) / "measure-map.json"
+                    server.build_homr_measure_map(
+                        pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
+                    )
+                    payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+                self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+                rects = [item["rect"] for item in payload["measures"]]
+                b1_px = (rects[0]["x"] + rects[0]["width"]) * 1200
+                b2_px = (rects[1]["x"] + rects[1]["width"]) * 1200
+                end_px = (rects[2]["x"] + rects[2]["width"]) * 1200
+                self.assertLess(abs(b1_px - 570), 4.0, f"b1={b1_px}")
+                self.assertLess(abs(b2_px - 1070), 4.0, f"b2={b2_px}")
+                self.assertGreater(end_px, 1094.0, f"final bar clipped: end={end_px}")
+
+    def test_top_edge_staff_clamps_top_and_bottom_independently(self) -> None:
+        # Staff near the top edge (staff_top=12, sp=14 -> staff_bot=68, pad_y=40.3):
+        # clipping top at 0 must not push the bottom boundary past (68 + 40.3) / 400.
+        m1 = ET.fromstring(
+            '<measure number="1"><attributes><divisions>1</divisions></attributes>'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration></note></measure>'
+        )
+        m2 = ET.fromstring(
+            '<measure number="2"><note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration></note></measure>'
+        )
+        pages = [[[m1, m2]]]
+        staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 12 / 400, "bottom": 68 / 400}]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-top-edge-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            self._draw_synthetic_score_png(page_png, staff_top=12, barlines=[600])
+            output_path = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rect = payload["measures"][0]["rect"]
+        self.assertAlmostEqual(rect["y"], 0.0, places=5)
+        expected_bot = (68.0 + 56.0 * 0.72) / 400.0
+        self.assertLess(abs((rect["y"] + rect["height"]) - expected_bot), 0.015)
+
+    def test_cancellation_during_barline_alignment_raises_processing_cancelled(self) -> None:
+        m1 = ET.fromstring('<measure number="1"><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration></note></measure>')
+        m2 = ET.fromstring('<measure number="2"><note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration></note></measure>')
+        pages = [[[m1, m2]]]
+        staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+        job = server.ProcessingJob("cancel-align")
+        job.cancelled.set()
+        with tempfile.TemporaryDirectory(prefix="clarinet-cancel-align-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            self._draw_synthetic_score_png(page_png, barlines=[600])
+            with self.assertRaises(server.ProcessingCancelled):
+                server.build_homr_measure_map(
+                    pages, staff_box_pages, [(1200, 400)], Path(directory) / "measure-map.json",
+                    page_files=[page_png], job=job,
+                )
+
+    def test_mixed_success_page_tracks_per_system_alignment_and_rejects_low_overall_match(self) -> None:
+        # Page with 1 real 2-bar staff (top) + 1 blank staff (bottom):
+        # systems[0].aligned=True, systems[1].aligned=False; overall 1/2=50% passes.
+        from PIL import Image, ImageDraw
+
+        def bar(num: int) -> ET.Element:
+            return ET.fromstring(
+                f'<measure number="{num}"><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration></note></measure>'
+            )
+
+        pages = [[[bar(1), bar(2)], [bar(3), bar(4)]]]
+        staff_box_pages = [[
+            {"left": 80 / 1200, "right": 1100 / 1200, "top": 100 / 600, "bottom": 156 / 600},
+            {"left": 80 / 1200, "right": 1100 / 1200, "top": 380 / 600, "bottom": 436 / 600},
+        ]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-mixed-align-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 600), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                y = 100 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            for bx in (560, 1098):
+                draw.line([(bx, 100), (bx, 156)], fill=15, width=2)
+            img.save(page_png)
+
+            aligned = server.align_measure_map_to_barlines(pages, staff_box_pages, [page_png])
+            self.assertIsNotNone(aligned)
+            payload, stats = aligned
+            self.assertEqual([s["aligned"] for s in payload["systems"]], [True, False])
+            self.assertEqual((stats["alignedSystems"], stats["totalSystems"]), (1, 2))
+
+            # If system 2 has 4 bars (3 missing barlines), overall match is 1/4 < 50% -> fallback to None.
+            pages_low = [[[bar(1), bar(2)], [bar(3), bar(4), bar(5), bar(6)]]]
+            self.assertIsNone(server.align_measure_map_to_barlines(pages_low, staff_box_pages, [page_png]))
+
 
 class PngSizeTests(unittest.TestCase):
     def _write_png(self, path: Path, width: int, height: int) -> None:

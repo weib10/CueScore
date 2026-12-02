@@ -969,12 +969,29 @@ function fallbackRawMeasureRects(score: ParsedScore, measures: ParsedMeasure[]):
   return result;
 }
 
+const IDENTICAL_RECT_TOLERANCE = 1e-6;
+
+function isSameMappedRect(
+  group: MeasureRect,
+  source: OmrMeasureMap["measures"][number],
+): boolean {
+  return (
+    group.pageIndex === source.pageIndex
+    && Math.abs(group.rect.x - source.rect.x) <= IDENTICAL_RECT_TOLERANCE
+    && Math.abs(group.rect.y - source.rect.y) <= IDENTICAL_RECT_TOLERANCE
+    && Math.abs(group.rect.width - source.rect.width) <= IDENTICAL_RECT_TOLERANCE
+    && Math.abs(group.rect.height - source.rect.height) <= IDENTICAL_RECT_TOLERANCE
+  );
+}
+
 /**
  * `layoutVisible` reads MusicXML's engraving hint `width`, which only survives
  * when the file came straight out of the recognizer. A hand-rebuilt part can
  * carry one rectangle per measure and no `width` at all; grouping by the hint
  * would then collapse the whole piece into the first rectangle. One rectangle
- * per measure is already an unambiguous pairing, so trust the count instead.
+ * per measure is already an unambiguous pairing, so trust the count instead,
+ * while collapsing consecutive identical rectangles (an expanded multi-measure
+ * rest sharing one printed box) into a single clickable hotspot.
  */
 export function attachMeasureIdentities(
   measures: ParsedMeasure[],
@@ -990,6 +1007,10 @@ export function attachMeasureIdentities(
       const source = rawRects[rawIndex];
       if (!source) {
         current = undefined;
+        continue;
+      }
+      if (oneRectPerMeasure && current && isSameMappedRect(current, source)) {
+        current.printedMeasureIds.push(measure.printedMeasureId);
         continue;
       }
       current = {
