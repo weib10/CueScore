@@ -1461,6 +1461,7 @@ def health_payload(
         "memoryMode": "local",
         "recognizerReady": recognizer_ready,
         "recognizerMode": recognizer_mode,
+        "groupedHotspots": True,
     }
 
 
@@ -1815,18 +1816,1169 @@ def mark_page_break(measure: ET.Element) -> None:
     measure.insert(0, element)
 
 
+BARLINE_MAP_SOURCE = "homr-barlines-v1"
+_MULTIREST_SLOT_SQRT = 3.2
+_MAX_SLOT_QUARTERS = 4.0
+
+
+class _GrayscalePage:
+    __slots__ = ("width", "height", "pixels")
+
+    def __init__(self, width: int, height: int, pixels: bytes) -> None:
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+
+
+class _StaffGeometry:
+    __slots__ = ("anchors", "staff_space", "staff_left", "staff_right", "ink_threshold")
+
+    def __init__(
+        self,
+        anchors: tuple[tuple[float, float], ...],
+        staff_space: float,
+        staff_left: int,
+        staff_right: int,
+        ink_threshold: int,
+    ) -> None:
+        self.anchors = anchors
+        self.staff_space = staff_space
+        self.staff_left = staff_left
+        self.staff_right = staff_right
+        self.ink_threshold = ink_threshold
+
+    @property
+    def staff_height(self) -> float:
+        return 4.0 * self.staff_space
+
+    def top_y(self, x: float) -> float:
+        if len(self.anchors) == 1:
+            return self.anchors[0][1]
+        if x <= self.anchors[0][0]:
+            ax0, ay0 = self.anchors[0]
+            ax1, ay1 = self.anchors[1]
+            slope = (ay1 - ay0) / max(1.0, ax1 - ax0)
+            return ay0 + slope * (x - ax0)
+        if x >= self.anchors[-1][0]:
+            ax0, ay0 = self.anchors[-2]
+            ax1, ay1 = self.anchors[-1]
+            slope = (ay1 - ay0) / max(1.0, ax1 - ax0)
+            return ay1 + slope * (x - ax1)
+        for index in range(len(self.anchors) - 1):
+            ax0, ay0 = self.anchors[index]
+            ax1, ay1 = self.anchors[index + 1]
+            if ax0 <= x <= ax1:
+                ratio = (x - ax0) / max(1.0, ax1 - ax0)
+                return ay0 + ratio * (ay1 - ay0)
+        return self.anchors[0][1]
+
+
+class _BarlineCandidate:
+    __slots__ = ("x", "x_left", "x_right", "score", "is_double")
+
+    def __init__(self, x: float, x_left: int, x_right: int, score: float, is_double: bool) -> None:
+        self.x = x
+        self.x_left = x_left
+        self.x_right = x_right
+        self.score = score
+        self.is_double = is_double
+
+
+class _PrintedSlot:
+    __slots__ = ("member_count", "slot_quarters", "multi_rest", "extra_sqrt")
+
+    def __init__(
+        self,
+        member_count: int,
+        slot_quarters: list[float],
+        multi_rest: bool,
+        extra_sqrt: float,
+    ) -> None:
+        self.member_count = member_count
+        self.slot_quarters = slot_quarters
+        self.multi_rest = multi_rest
+        self.extra_sqrt = extra_sqrt
+
+
+def _load_grayscale_page(path: Path) -> _GrayscalePage | None:
+    """Decode a rendered score page to 8-bit grayscale bytes via Pillow."""
+    if not path.is_file():
+        return None
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(path) as image:
+            gray = image.convert("L")
+            width, height = gray.size
+            if width < 40 or height < 40:
+                return None
+            return _GrayscalePage(width=width, height=height, pixels=gray.tobytes())
+    except OSError:
+        return None
+
+
+def _measure_multirest_count(measure: ET.Element) -> int:
+    for child in measure:
+        if _local_name(child) != "attributes":
+            continue
+        for attr in child:
+            if _local_name(attr) != "measure-style":
+                continue
+            for item in attr:
+                if _local_name(item) == "multiple-rest" and item.text:
+                    try:
+                        return int(item.text.strip())
+                    except ValueError:
+                        return 0
+    return 0
+
+
+def _measure_has_non_cue_pitch(measure: ET.Element) -> bool:
+    for child in measure:
+        if _local_name(child) != "note":
+            continue
+        if any(_local_name(item) == "cue" for item in child):
+            continue
+        if any(_local_name(item) == "pitch" for item in child):
+            return True
+    return False
+
+
+def _is_multirest_continuation(measure: ET.Element, has_any_width: bool) -> bool:
+    """Return True only when ``measure`` has positive evidence of being a hidden multi-rest bar."""
+    if has_any_width and "width" in measure.attrib:
+        return False
+    if _measure_multirest_count(measure) > 1:
+        return False
+    if _measure_has_non_cue_pitch(measure):
+        return False
+    for child in measure:
+        tag = _local_name(child)
+        if tag == "attributes":
+            if any(_local_name(item) in {"time", "key", "clef"} for item in child):
+                return False
+        elif tag == "barline":
+            if any(_local_name(item) in {"repeat", "ending"} for item in child):
+                return False
+        elif tag == "direction":
+            if any(_local_name(item) == "rehearsal" for item in child.iter()):
+                return False
+    return True
+
+
+def group_system_printed_slots(
+    system: list[ET.Element],
+    running_divisions: int,
+    running_fifths: int,
+) -> tuple[list[_PrintedSlot], list[float], int, bool, int, int]:
+    """Fold expanded multi-measure rests into printed slots and estimate weights.
+
+    A ``<multiple-rest>N</multiple-rest>`` marker only folds the next ``N - 1``
+    measures when all ``N - 1`` continuation bars exist in the same system and
+    satisfy ``_is_multirest_continuation`` (preventing compressed markers from
+    swallowing a separately printed rest or leaking across pitched bars).
+    """
+    divisions = max(1, running_divisions)
+    fifths = running_fifths
+    sys_fifths = running_fifths
+    sys_has_time = False
+
+    has_explicit_multirest = any(_measure_multirest_count(measure) > 1 for measure in system)
+    has_any_width = any("width" in measure.attrib for measure in system[1:])
+
+    slots: list[_PrintedSlot] = []
+    skip_rest = 0
+    for offset, measure in enumerate(system):
+        has_time_here = False
+        has_key_here = False
+        has_clef_here = False
+        mr_count = 0
+        for child in measure:
+            if _local_name(child) != "attributes":
+                continue
+            for attr in child:
+                name = _local_name(attr)
+                if name == "divisions" and attr.text:
+                    try:
+                        divisions = max(1, int(attr.text))
+                    except ValueError:
+                        pass
+                elif name == "key":
+                    has_key_here = True
+                    for item in attr:
+                        if _local_name(item) == "fifths" and item.text:
+                            try:
+                                fifths = int(item.text)
+                            except ValueError:
+                                pass
+                elif name == "time":
+                    has_time_here = True
+                elif name == "clef":
+                    has_clef_here = True
+                elif name == "measure-style":
+                    for item in attr:
+                        if _local_name(item) == "multiple-rest" and item.text:
+                            try:
+                                mr_count = int(item.text.strip())
+                            except ValueError:
+                                pass
+        if offset == 0:
+            sys_fifths = fifths
+            sys_has_time = has_time_here
+
+        slot_quarters: list[float] = []
+        for child in measure:
+            if _local_name(child) != "note":
+                continue
+            if any(_local_name(item) in {"chord", "grace", "cue"} for item in child):
+                continue
+            voice = next(
+                (item.text.strip() for item in child if _local_name(item) == "voice" and item.text),
+                "1",
+            )
+            if voice != "1":
+                continue
+            dur_el = next((item for item in child if _local_name(item) == "duration"), None)
+            try:
+                dur_val = int(dur_el.text) if (dur_el is not None and dur_el.text) else divisions
+            except ValueError:
+                dur_val = divisions
+            slot_quarters.append(max(0.0625, dur_val / divisions))
+
+        fold = False
+        if mr_count > 1:
+            skip_rest = 0
+        elif skip_rest > 0 and slots and _is_multirest_continuation(measure, has_any_width):
+            fold = True
+            skip_rest -= 1
+        elif (
+            not has_explicit_multirest
+            and offset > 0
+            and has_any_width
+            and "width" not in measure.attrib
+            and slots
+            and _is_multirest_continuation(measure, has_any_width=True)
+        ):
+            fold = True
+
+        if fold:
+            slots[-1].member_count += 1
+            slots[-1].multi_rest = True
+        else:
+            skip_rest = 0
+            extra_sqrt = 0.0
+            if offset > 0:
+                if has_time_here:
+                    extra_sqrt += 1.4
+                if has_key_here:
+                    extra_sqrt += 0.9
+                if has_clef_here:
+                    extra_sqrt += 1.0
+            slots.append(_PrintedSlot(
+                member_count=1,
+                slot_quarters=slot_quarters,
+                multi_rest=mr_count > 1,
+                extra_sqrt=extra_sqrt,
+            ))
+            if mr_count > 1:
+                needed_continuations = mr_count - 1
+                following = system[offset + 1 : offset + 1 + needed_continuations]
+                if len(following) == needed_continuations and all(
+                    _is_multirest_continuation(item, has_any_width) for item in following
+                ):
+                    skip_rest = needed_continuations
+
+    slot_sqrts: list[float] = []
+    for slot in slots:
+        if slot.multi_rest or slot.member_count > 1:
+            bars = max(2, slot.member_count)
+            value = _MULTIREST_SLOT_SQRT + 0.35 * math.log2(bars) + slot.extra_sqrt
+        else:
+            value = sum(
+                math.sqrt(min(_MAX_SLOT_QUARTERS, quarters)) for quarters in slot.slot_quarters
+            ) + slot.extra_sqrt
+            if value <= 0:
+                value = 1.0
+        slot_sqrts.append(value)
+
+    total_sqrt = sum(slot_sqrts) or 1.0
+    count = max(1, len(slots))
+    weights = [0.5 / count + 0.5 * value / total_sqrt for value in slot_sqrts]
+    return slots, weights, sys_fifths, sys_has_time, divisions, fifths
+
+
+def _locate_staff_lines(
+    page: _GrayscalePage,
+    x0: int,
+    x1: int,
+    y0: int,
+    y1: int,
+    est_staff_h: float,
+) -> _StaffGeometry | None:
+    """Locate the five horizontal staff lines with piecewise-linear vertical tracking."""
+    width, height, pixels = page.width, page.height, page.pixels
+    x0 = max(0, min(width - 1, x0))
+    x1 = max(0, min(width - 1, x1))
+    y0 = max(0, min(height - 1, y0))
+    y1 = max(0, min(height - 1, y1))
+    span_x = x1 - x0
+    span_y = y1 - y0
+    if span_x < 40 or span_y < 16:
+        return None
+
+    samples: list[int] = []
+    for y in range(y0, y1 + 1, 2):
+        row_off = y * width
+        samples.extend(pixels[row_off + x0 : row_off + x1 + 1 : 4])
+    if not samples:
+        return None
+    samples.sort()
+    background = samples[int(len(samples) * 0.85)]
+    ink_threshold = max(65, min(215, background - 52))
+
+    def detect_slice(
+        sx0: int,
+        sx1: int,
+        sp_hint: float | None = None,
+        yt_hint: float | None = None,
+    ) -> tuple[float, float] | None:
+        sx0 = max(0, sx0)
+        sx1 = min(width - 1, sx1)
+        slice_w = sx1 - sx0 + 1
+        if slice_w < 25:
+            return None
+        row_counts = [0.0] * (span_y + 1)
+        for dy in range(span_y + 1):
+            row_off = (y0 + dy) * width
+            row = pixels[row_off + sx0 : row_off + sx1 + 1]
+            row_counts[dy] = sum(1 for px in row if px < ink_threshold) / slice_w
+
+        est_sp = sp_hint if sp_hint is not None else max(4.0, est_staff_h / 4.0)
+        if sp_hint is not None:
+            sp_min = max(3.5, sp_hint - 0.8)
+            sp_max = min(span_y / 4.1, sp_hint + 0.8)
+            steps_sp = 6
+        else:
+            sp_min = max(3.5, est_sp * 0.65)
+            sp_max = min(span_y / 4.1, est_sp * 1.45)
+            steps_sp = max(8, int((sp_max - sp_min) * 4))
+
+        best_score = -1.0
+        best_params: tuple[float, float] | None = None
+        for step in range(steps_sp + 1):
+            sp = sp_min + (sp_max - sp_min) * step / max(1, steps_sp)
+            max_yt = int(span_y - 4.0 * sp)
+            if max_yt < 0:
+                continue
+            if yt_hint is not None:
+                lo_yt = max(0, int(yt_hint - y0 - 16))
+                hi_yt = min(max_yt, int(yt_hint - y0 + 16))
+            else:
+                lo_yt, hi_yt = 0, max_yt
+            for yt_i in range(lo_yt, hi_yt + 1):
+                line_sum = 0.0
+                for line_idx in range(5):
+                    cy = int(round(yt_i + line_idx * sp))
+                    peak = row_counts[cy]
+                    if cy > 0 and row_counts[cy - 1] > peak:
+                        peak = row_counts[cy - 1]
+                    if cy < span_y and row_counts[cy + 1] > peak:
+                        peak = row_counts[cy + 1]
+                    line_sum += peak
+                space_sum = 0.0
+                for space_idx in range(4):
+                    cy = int(round(yt_i + (space_idx + 0.5) * sp))
+                    if 0 <= cy <= span_y:
+                        space_sum += row_counts[cy]
+                score = line_sum - 0.5 * space_sum
+                if score > best_score:
+                    best_score = score
+                    best_params = (y0 + yt_i, sp)
+
+        if best_params is None or best_score < 0.9:
+            return None
+
+        yt_base, sp = best_params
+        offsets: list[float] = []
+        for line_idx in range(5):
+            cy = int(round(yt_base + line_idx * sp)) - y0
+            lo = max(0, cy - 2)
+            hi = min(span_y, cy + 2)
+            num = sum((y0 + idx) * row_counts[idx] for idx in range(lo, hi + 1))
+            den = sum(row_counts[idx] for idx in range(lo, hi + 1))
+            if den > 0:
+                offsets.append((num / den) - line_idx * sp)
+        return (sum(offsets) / len(offsets) if offsets else yt_base), sp
+
+    global_res = detect_slice(x0, x1)
+    if global_res is None:
+        return None
+    global_yt, global_sp = global_res
+
+    n_segs = 4 if span_x >= 400 else (2 if span_x >= 180 else 1)
+    anchors: list[tuple[float, float]] = []
+    sp_vals = [global_sp]
+    for seg in range(n_segs):
+        sx0 = x0 + int(span_x * seg / n_segs)
+        sx1 = x0 + int(span_x * (seg + 1) / n_segs)
+        seg_res = detect_slice(sx0, sx1, sp_hint=global_sp, yt_hint=global_yt)
+        if seg_res is not None and abs(seg_res[0] - global_yt) <= 18.0:
+            anchors.append((0.5 * (sx0 + sx1), seg_res[0]))
+            sp_vals.append(seg_res[1])
+    sp = sorted(sp_vals)[len(sp_vals) // 2]
+    if not anchors:
+        anchors = [(0.5 * (x0 + x1), global_yt)]
+
+    provisional = _StaffGeometry(
+        anchors=tuple(anchors),
+        staff_space=sp,
+        staff_left=x0,
+        staff_right=x1,
+        ink_threshold=ink_threshold,
+    )
+
+    search_left = max(0, x0 - int(0.28 * width))
+    search_right = min(width - 1, x1 + int(0.12 * width))
+    flags: list[bool] = []
+    for x in range(search_left, search_right + 1):
+        yt = provisional.top_y(x)
+        hits = 0
+        for line_idx in range(5):
+            cy = int(round(yt + line_idx * sp))
+            for dy in (-2, -1, 0, 1, 2):
+                yy = cy + dy
+                if 0 <= yy < height and pixels[yy * width + x] < ink_threshold:
+                    hits += 1
+                    break
+        flags.append(hits >= 4)
+
+    # Walk outward from inside the homr box so detached vertical margin text
+    # separated by a blank gap cannot pull staff_left/staff_right off the staff.
+    mid_idx = max(0, min(len(flags) - 1, ((x0 + x1) // 2) - search_left))
+    x0_idx = max(0, min(len(flags) - 1, x0 - search_left))
+    x1_idx = max(0, min(len(flags) - 1, x1 - search_left))
+    gap_limit = max(20, int(1.6 * sp))
+
+    start_r = max(mid_idx, x1_idx - max(30, int(2.5 * sp)))
+    last_true = start_r
+    blank_run = 0
+    for idx in range(start_r, len(flags)):
+        if flags[idx]:
+            last_true = idx
+            blank_run = 0
+        else:
+            blank_run += 1
+            if idx >= x1_idx and blank_run >= gap_limit:
+                break
+    det_right = search_left + last_true
+
+    start_l = min(mid_idx, x0_idx + max(30, int(2.5 * sp)))
+    first_true = start_l
+    blank_run = 0
+    for idx in range(start_l, -1, -1):
+        if flags[idx]:
+            first_true = idx
+            blank_run = 0
+        else:
+            blank_run += 1
+            if idx <= x0_idx and blank_run >= gap_limit:
+                break
+    det_left = search_left + first_true
+
+    max_inward = max(35, int(0.035 * width))
+    staff_left = min(det_left, x0 + max_inward)
+    staff_right = max(det_right, x1 - max_inward)
+    if staff_right <= staff_left + 20:
+        return None
+    return _StaffGeometry(
+        anchors=tuple(anchors),
+        staff_space=sp,
+        staff_left=staff_left,
+        staff_right=staff_right,
+        ink_threshold=ink_threshold,
+    )
+
+
+def _interline_ink_profile(
+    page: _GrayscalePage,
+    yt: float,
+    sp: float,
+    thresh: int,
+    sx0: int,
+    sx1: int,
+) -> tuple[float, float]:
+    """Measure average and peak ink density across the four inter-line spaces."""
+    sx0 = max(0, sx0)
+    sx1 = min(page.width - 1, sx1)
+    if sx1 <= sx0:
+        return 0.0, 0.0
+    width, height, pixels = page.width, page.height, page.pixels
+    space_fracs: list[float] = []
+    for space_idx in range(4):
+        sy0 = max(0, int(round(yt + (space_idx + 0.22) * sp)))
+        sy1 = min(height - 1, int(round(yt + (space_idx + 0.78) * sp)))
+        if sy1 < sy0:
+            continue
+        dark = 0
+        total = 0
+        for yy in range(sy0, sy1 + 1):
+            row_off = yy * width
+            row = pixels[row_off + sx0 : row_off + sx1 + 1]
+            dark += sum(1 for px in row if px < thresh)
+            total += len(row)
+        space_fracs.append(dark / max(1, total))
+    if not space_fracs:
+        return 0.0, 0.0
+    return sum(space_fracs) / len(space_fracs), max(space_fracs)
+
+
+def _detect_barline_candidates(
+    page: _GrayscalePage,
+    staff: _StaffGeometry,
+) -> list[_BarlineCandidate]:
+    """Detect and score candidate vertical barlines spanning line 1 to line 5."""
+    width, height, pixels = page.width, page.height, page.pixels
+    x_start, x_end = staff.staff_left, staff.staff_right
+    sp = staff.staff_space
+    staff_h = staff.staff_height
+    thresh = staff.ink_threshold
+
+    col_cov: list[float] = []
+    col_run: list[float] = []
+    col_ends_ok: list[bool] = []
+    col_above: list[float] = []
+    col_below: list[float] = []
+
+    end_band = max(2, int(round(0.32 * sp)))
+    protrude_h = max(3, int(round(0.75 * sp)))
+
+    for x in range(x_start, x_end + 1):
+        yt = staff.top_y(x)
+        iy_top = max(0, int(round(yt)))
+        iy_bot = min(height - 1, int(round(yt + staff_h)))
+        n_rows = max(1, iy_bot - iy_top + 1)
+
+        dark_cnt = 0
+        cur_run = 0
+        max_run = 0
+        gap_allow = 0
+        top_dark = 0
+        bot_dark = 0
+
+        for idx_y, y in enumerate(range(iy_top, iy_bot + 1)):
+            row_off = y * width
+            px = pixels[row_off + x]
+            if x > 0 and pixels[row_off + x - 1] < px:
+                px = pixels[row_off + x - 1]
+            if x + 1 < width and pixels[row_off + x + 1] < px:
+                px = pixels[row_off + x + 1]
+            if px < thresh:
+                dark_cnt += 1
+                cur_run += 1
+                gap_allow = 0
+                if cur_run > max_run:
+                    max_run = cur_run
+                if idx_y < end_band:
+                    top_dark += 1
+                if idx_y >= n_rows - end_band:
+                    bot_dark += 1
+            else:
+                gap_allow += 1
+                if gap_allow <= 1:
+                    cur_run += 1
+                else:
+                    cur_run = 0
+
+        cov = dark_cnt / n_rows
+        run_frac = min(1.0, max_run / n_rows)
+        min_end = max(1, int(end_band * 0.55))
+        ends_ok = top_dark >= min_end and bot_dark >= min_end
+
+        ab_dark = 0
+        ab_tot = 0
+        for dy in range(3, 3 + protrude_h):
+            yy = iy_top - dy
+            if yy >= 0:
+                ab_tot += 1
+                row_off = yy * width
+                px = pixels[row_off + x]
+                if x > 0 and pixels[row_off + x - 1] < px:
+                    px = pixels[row_off + x - 1]
+                if x + 1 < width and pixels[row_off + x + 1] < px:
+                    px = pixels[row_off + x + 1]
+                if px < thresh:
+                    ab_dark += 1
+        bl_dark = 0
+        bl_tot = 0
+        for dy in range(3, 3 + protrude_h):
+            yy = iy_bot + dy
+            if yy < height:
+                bl_tot += 1
+                row_off = yy * width
+                px = pixels[row_off + x]
+                if x > 0 and pixels[row_off + x - 1] < px:
+                    px = pixels[row_off + x - 1]
+                if x + 1 < width and pixels[row_off + x + 1] < px:
+                    px = pixels[row_off + x + 1]
+                if px < thresh:
+                    bl_dark += 1
+
+        col_cov.append(cov)
+        col_run.append(run_frac)
+        col_ends_ok.append(ends_ok)
+        col_above.append(ab_dark / max(1, ab_tot))
+        col_below.append(bl_dark / max(1, bl_tot))
+
+    raw_strokes: list[dict[str, Any]] = []
+    n_cols = len(col_cov)
+    i = 0
+    while i < n_cols:
+        if col_cov[i] >= 0.80 and col_run[i] >= 0.78 and col_ends_ok[i]:
+            j = i
+            while j + 1 < n_cols and col_cov[j + 1] >= 0.72 and col_run[j + 1] >= 0.70:
+                j += 1
+            stroke_w = j - i + 1
+            near_right = (x_start + j) >= (x_end - int(3.0 * sp))
+            max_sw = max(14, int(1.15 * sp)) if near_right else max(10, int(0.65 * sp))
+            if stroke_w <= max_sw:
+                best_k = max(range(i, j + 1), key=lambda k: col_cov[k] + col_run[k])
+                raw_strokes.append({
+                    "x": x_start + (i + j) / 2.0,
+                    "x_left": x_start + i,
+                    "x_right": x_start + j,
+                    "cov": col_cov[best_k],
+                    "run": col_run[best_k],
+                    "above": col_above[best_k],
+                    "below": col_below[best_k],
+                })
+            i = j + 1
+        else:
+            i += 1
+
+    clusters: list[dict[str, Any]] = []
+    merge_gap = max(4, int(1.25 * sp))
+    for stroke in raw_strokes:
+        if clusters and (stroke["x_left"] - clusters[-1]["x_right"]) <= merge_gap:
+            cluster = clusters[-1]
+            cluster["count"] += 1
+            cluster["x_right"] = stroke["x_right"]
+            cluster["x"] = 0.5 * (cluster["x_left"] + cluster["x_right"])
+            cluster["cov"] = max(cluster["cov"], stroke["cov"])
+            cluster["run"] = max(cluster["run"], stroke["run"])
+            cluster["above"] = min(cluster["above"], stroke["above"])
+            cluster["below"] = min(cluster["below"], stroke["below"])
+        else:
+            clusters.append({
+                "x": stroke["x"],
+                "x_left": stroke["x_left"],
+                "x_right": stroke["x_right"],
+                "count": 1,
+                "cov": stroke["cov"],
+                "run": stroke["run"],
+                "above": stroke["above"],
+                "below": stroke["below"],
+            })
+
+    candidates: list[_BarlineCandidate] = []
+    check_w = max(4, int(round(0.75 * sp)))
+    gap_px = max(2, int(round(0.18 * sp)))
+    for cluster in clusters:
+        cx = cluster["x"]
+        yt = staff.top_y(cx)
+        left_avg, left_max = _interline_ink_profile(
+            page, yt, sp, thresh, cluster["x_left"] - gap_px - check_w, cluster["x_left"] - gap_px
+        )
+        right_avg, right_max = _interline_ink_profile(
+            page, yt, sp, thresh, cluster["x_right"] + gap_px, cluster["x_right"] + gap_px + check_w
+        )
+        is_double = cluster["count"] >= 2
+        protrude_pen = (0.50 if cluster["above"] > 0.60 else 0.0) + (0.50 if cluster["below"] > 0.60 else 0.0)
+        blob_pen = 0.0
+        if not is_double:
+            max_side_blob = max(left_max, right_max)
+            avg_side = max(left_avg, right_avg)
+            if max_side_blob > 0.52:
+                blob_pen += 0.95
+            elif max_side_blob > 0.34:
+                blob_pen += 0.45
+            if avg_side > 0.28:
+                blob_pen += 0.40
+
+        score = (
+            1.25 * cluster["cov"]
+            + 0.85 * cluster["run"]
+            + (0.60 if is_double else 0.0)
+            - protrude_pen
+            - blob_pen
+        )
+        if score > 0.70:
+            candidates.append(_BarlineCandidate(
+                x=cx,
+                x_left=cluster["x_left"],
+                x_right=cluster["x_right"],
+                score=score,
+                is_double=is_double,
+            ))
+    return candidates
+
+
+def _find_music_left(
+    page: _GrayscalePage,
+    staff: _StaffGeometry,
+    fifths: int,
+    has_time: bool,
+    music_right: float,
+    first_interior_x: float | None,
+) -> float:
+    """Estimate where bar 1 starts after clef/key/time and snap into a clean local gap."""
+    sp = staff.staff_space
+    s_left = float(staff.staff_left)
+    est_header = sp * (4.0 + 0.95 * min(7, abs(fifths)) + (2.3 if has_time else 0.0))
+    est_left = min(music_right - 2.0 * sp, s_left + est_header)
+    if first_interior_x is not None and est_left > first_interior_x - 1.5 * sp:
+        est_left = max(s_left + 2.8 * sp, first_interior_x - 2.2 * sp)
+
+    # Nudge within a small window to land in the whitespace gap after clef/key/time
+    # rather than slicing through a time signature digit or the opening notehead.
+    lo = max(int(s_left + 2.8 * sp), int(est_left - 0.9 * sp))
+    hi = min(int(music_right - 2.0 * sp), int(est_left + 0.9 * sp))
+    if first_interior_x is not None:
+        hi = min(hi, int(first_interior_x - 1.5 * sp))
+    if hi <= lo + 2:
+        return est_left
+
+    best_x = est_left
+    best_cost = float("inf")
+    step = max(2, int(round(0.25 * sp)))
+    half_strip = max(2, int(round(0.22 * sp)))
+    for x in range(lo, hi + 1, step):
+        yt = staff.top_y(x)
+        avg_ink, max_ink = _interline_ink_profile(
+            page, yt, sp, staff.ink_threshold, x - half_strip, x + half_strip
+        )
+        # Prefer clean vertical whitespace close to the engraved header estimate
+        cost = avg_ink + 0.6 * max_ink + 0.08 * abs(x - est_left) / max(1.0, sp)
+        if cost < best_cost:
+            best_cost = cost
+            best_x = float(x)
+    return best_x
+
+
+def _align_system_dp(
+    page: _GrayscalePage,
+    staff: _StaffGeometry,
+    candidates: list[_BarlineCandidate],
+    slots: list[_PrintedSlot],
+    weights: list[float],
+    fifths: int,
+    has_time: bool,
+    job: ProcessingJob | None = None,
+) -> tuple[list[tuple[float, float]], int, int]:
+    """Select K-1 interior barlines via DP using soft engraving-width priors."""
+    k_slots = len(weights)
+    sp = staff.staff_space
+    s_left = float(staff.staff_left)
+    s_right = float(staff.staff_right)
+
+    # Only snap music_right to a candidate genuinely sitting at the staff's right end
+    # so a narrow closing bar's interior barline is never promoted to the system end.
+    music_right = s_right
+    terminal_cands = [
+        c for c in candidates
+        if abs(c.x_right - s_right) <= (max(14.0, 1.5 * sp) if c.is_double else max(8.0, 0.9 * sp))
+    ]
+    if terminal_cands:
+        music_right = float(max(terminal_cands, key=lambda c: c.x_right).x_right)
+
+    earliest_x = s_left + sp * (3.4 + 0.8 * min(7, abs(fifths)))
+    est_span = max(1.0, music_right - earliest_x)
+    min_slot_w = max(1.1 * sp, est_span * 0.012)
+
+    interior = [
+        c for c in candidates
+        if c.x > earliest_x + 1.2 * sp and c.x < music_right - min_slot_w
+    ]
+    # Bound interior candidates so DP stays fast even on speckled or dense systems.
+    max_candidates = min(120, max(36, k_slots * 3))
+    if len(interior) > max_candidates:
+        interior = sorted(
+            sorted(interior, key=lambda c: c.score, reverse=True)[:max_candidates],
+            key=lambda c: c.x,
+        )
+    first_cand_x = interior[0].x if interior else None
+    music_left = _find_music_left(page, staff, fifths, has_time, music_right, first_cand_x)
+
+    if k_slots <= 1:
+        return [(music_left, music_right)], 0, 0
+
+    span = max(1.0, music_right - music_left)
+    if k_slots * min_slot_w > span:
+        # Impossible to fit k_slots at min_slot_w: skip DP allocation and fall back immediately.
+        rects: list[tuple[float, float]] = []
+        cursor = music_left
+        for weight in weights:
+            nxt = cursor + weight * span
+            rects.append((cursor, nxt))
+            cursor = nxt
+        return rects, 0, k_slots - 1
+    cum_w: list[float] = []
+    acc = 0.0
+    for weight in weights[:-1]:
+        acc += weight
+        cum_w.append(acc)
+
+    nodes: list[tuple[float, float, bool]] = [(c.x, c.score, True) for c in interior]
+    for cw in cum_w:
+        vx = music_left + cw * span
+        if not any(abs(node_x - vx) < 0.6 * sp for node_x, _, _ in nodes):
+            nodes.append((vx, -3.5, False))
+    nodes.sort(key=lambda item: item[0])
+
+    n_nodes = len(nodes)
+    n_bounds = k_slots - 1
+
+    has_long_mr = any(slot.member_count >= 4 for slot in slots)
+    lambda_w = 2.0 if has_long_mr else 2.6
+    lambda_pos = 0.25 if has_long_mr else 0.45
+
+    def slot_cost(
+        x_prev: float,
+        x_curr: float,
+        slot_idx: int,
+        target_cum: float | None,
+    ) -> float | None:
+        width_px = x_curr - x_prev
+        if width_px < min_slot_w:
+            return None
+        w_actual = width_px / span
+        target_w = weights[slot_idx]
+        slot = slots[slot_idx]
+        is_mr = slot.multi_rest or slot.member_count > 1
+        lw = lambda_w * (0.25 if slot.member_count >= 4 else (0.45 if is_mr else 1.0))
+        log_dev = math.log(max(1e-4, w_actual) / max(1e-4, target_w))
+        # Softly cap extreme single-bar width deviations (e.g. a narrow pickup or
+        # closing bar) so DP never discards a real barline to invent a fake split.
+        cost = -lw * min(1.15, math.log1p(log_dev * log_dev))
+        if target_cum is not None:
+            pos_actual = (x_curr - music_left) / span
+            lp = lambda_pos * (0.25 if is_mr else 1.0)
+            cost -= lp * ((pos_actual - target_cum) ** 2) * k_slots
+        return cost
+
+    neg_inf = -1e18
+    dp = [[neg_inf] * n_nodes for _ in range(n_bounds)]
+    parent = [[-1] * n_nodes for _ in range(n_bounds)]
+
+    for j, (x_j, node_sc, _) in enumerate(nodes):
+        sc = slot_cost(music_left, x_j, 0, cum_w[0])
+        if sc is not None:
+            dp[0][j] = node_sc + sc
+
+    for b in range(1, n_bounds):
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+        tcum = cum_w[b]
+        for j in range(b, n_nodes):
+            x_j, node_sc, _ = nodes[j]
+            best_v = neg_inf
+            best_p = -1
+            for i in range(b - 1, j):
+                prev_v = dp[b - 1][i]
+                if prev_v <= neg_inf * 0.5:
+                    continue
+                sc = slot_cost(nodes[i][0], x_j, b, tcum)
+                if sc is None:
+                    continue
+                val = prev_v + node_sc + sc
+                if val > best_v:
+                    best_v = val
+                    best_p = i
+            dp[b][j] = best_v
+            parent[b][j] = best_p
+
+    best_final = neg_inf
+    best_last = -1
+    for j in range(n_bounds - 1, n_nodes):
+        prev_v = dp[n_bounds - 1][j]
+        if prev_v <= neg_inf * 0.5:
+            continue
+        sc = slot_cost(nodes[j][0], music_right, k_slots - 1, None)
+        if sc is None:
+            continue
+        val = prev_v + sc
+        if val > best_final:
+            best_final = val
+            best_last = j
+
+    if best_last < 0:
+        rects: list[tuple[float, float]] = []
+        cursor = music_left
+        for weight in weights:
+            nxt = cursor + weight * span
+            rects.append((cursor, nxt))
+            cursor = nxt
+        return rects, 0, n_bounds
+
+    chosen: list[tuple[float, float, bool]] = []
+    cur = best_last
+    for b in range(n_bounds - 1, -1, -1):
+        chosen.append(nodes[cur])
+        cur = parent[b][cur]
+    chosen.reverse()
+
+    matched_real = sum(1 for _, _, is_real in chosen if is_real)
+    bounds = [music_left] + [node_x for node_x, _, _ in chosen] + [music_right]
+    return [(bounds[idx], bounds[idx + 1]) for idx in range(k_slots)], matched_real, n_bounds
+
+
+def _rect_run_lengths(rects: list[dict[str, float]]) -> list[int]:
+    """Return consecutive identical-rect group sizes matching songParser's 1e-6 rule."""
+    tol = 1e-6
+    runs: list[int] = []
+    prev: dict[str, float] | None = None
+    for rect in rects:
+        if (
+            prev is not None
+            and abs(rect["x"] - prev["x"]) <= tol
+            and abs(rect["y"] - prev["y"]) <= tol
+            and abs(rect["width"] - prev["width"]) <= tol
+            and abs(rect["height"] - prev["height"]) <= tol
+        ):
+            runs[-1] += 1
+        else:
+            runs.append(1)
+            prev = rect
+    return runs
+
+
+def align_measure_map_to_barlines(
+    pages: list[list[list[ET.Element]]],
+    staff_box_pages: list[list[dict[str, float]]],
+    page_files: list[Path | None],
+    *,
+    page_sizes: list[tuple[int, int]] | None = None,
+    job: ProcessingJob | None = None,
+    preserve_rects_by_system: dict[tuple[int, int], list[dict[str, float]]] | None = None,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Build a barline-aligned measure-map payload from rendered score PNGs.
+
+    Decodes one page at a time, honours ``job.cancelled`` between pages/systems,
+    and returns ``(payload, stats)`` when enough barlines align cleanly, or
+    ``None`` when page images are unavailable/unusable so callers can fall back
+    to ``homr-staff-boxes``.
+    """
+    if not pages or len(page_files) < len(pages):
+        return None
+    if not any(path is not None and path.is_file() for path in page_files[: len(pages)]):
+        return None
+
+    page_entries: list[dict[str, Any]] = []
+    measures: list[dict[str, Any]] = []
+    system_meta: list[dict[str, Any]] = []
+    sequence_index = 0
+    running_divisions = 1
+    running_fifths = 0
+    total_matched = 0
+    total_needed = 0
+    aligned_systems = 0
+    total_systems = 0
+
+    for page_index, systems in enumerate(pages):
+        if job is not None and job.cancelled.is_set():
+            raise ProcessingCancelled("辨識已取消")
+        boxes = staff_box_pages[page_index] if page_index < len(staff_box_pages) else []
+        if len(boxes) != len(systems):
+            raise RuntimeError("homr 的五線譜位置與辨識結果不一致")
+        page_path = page_files[page_index]
+        gray = _load_grayscale_page(page_path) if page_path is not None else None
+        if gray is not None:
+            pw, ph = gray.width, gray.height
+        elif page_path is not None and page_path.is_file():
+            pw, ph = png_size(page_path)
+        elif page_sizes is not None and page_index < len(page_sizes):
+            pw, ph = page_sizes[page_index]
+        else:
+            pw, ph = (1, 1)
+        page_entries.append({"pageIndex": page_index, "width": pw, "height": ph})
+
+        for sys_index, (system, box) in enumerate(zip(systems, boxes)):
+            if job is not None and job.cancelled.is_set():
+                raise ProcessingCancelled("辨識已取消")
+            total_systems += 1
+            slots, weights, sys_fifths, sys_has_time, running_divisions, running_fifths = (
+                group_system_printed_slots(system, running_divisions, running_fifths)
+            )
+            band = max(0.0, box["bottom"] - box["top"])
+            pad_top = max(0.0, box["top"] - band * 0.8)
+            pad_bot = min(1.0, box["bottom"] + band * 0.8)
+            saved_staff_box = {
+                "left": box["left"],
+                "right": box["right"],
+                "top": box["top"],
+                "bottom": box["bottom"],
+            }
+
+            staff: _StaffGeometry | None = None
+            if gray is not None:
+                staff = _locate_staff_lines(
+                    gray,
+                    int(box["left"] * pw),
+                    int(box["right"] * pw),
+                    int(pad_top * ph),
+                    int(pad_bot * ph),
+                    max(8.0, band * ph),
+                )
+
+            slot_xs: list[tuple[float, float]] | None = None
+            matched = 0
+            needed = max(0, len(slots) - 1)
+            sys_aligned = False
+            if gray is not None and staff is not None:
+                candidates = _detect_barline_candidates(gray, staff)
+                slot_xs, matched, needed = _align_system_dp(
+                    gray, staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
+                )
+                sys_aligned = needed == 0 or matched * 2 >= needed
+
+            if sys_aligned and gray is not None and staff is not None and slot_xs is not None:
+                aligned_systems += 1
+                total_matched += matched
+                total_needed += needed
+
+                mid_x = 0.5 * (staff.staff_left + staff.staff_right)
+                yt_mid = staff.top_y(mid_x)
+                pad_y = staff.staff_height * 0.72
+                top_frac = max(0.0, (yt_mid - pad_y) / ph)
+                bot_frac = min(1.0, (yt_mid + staff.staff_height + pad_y) / ph)
+                rect_y = top_frac
+                rect_h = max(0.001, bot_frac - top_frac)
+                saved_staff_box = {
+                    "left": max(0.0, staff.staff_left / pw),
+                    "right": min(1.0, staff.staff_right / pw),
+                    "top": max(0.0, yt_mid / ph),
+                    "bottom": min(1.0, (yt_mid + staff.staff_height) / ph),
+                }
+                for slot, (sx0, sx1) in zip(slots, slot_xs):
+                    rx = max(0.0, min(0.999, sx0 / pw))
+                    rw = max(0.001, min(1.0 - rx, (sx1 - sx0) / pw))
+                    for _ in range(slot.member_count):
+                        measures.append({
+                            "pageIndex": page_index,
+                            "sequenceIndex": sequence_index,
+                            "rect": {"x": rx, "y": rect_y, "width": rw, "height": rect_h},
+                        })
+                        sequence_index += 1
+                system_meta.append({
+                    "pageIndex": page_index,
+                    "aligned": True,
+                    "matchedBarlines": matched,
+                    "neededBarlines": needed,
+                    "staffBox": saved_staff_box,
+                })
+            else:
+                preserved = (
+                    preserve_rects_by_system.get((page_index, sys_index))
+                    if preserve_rects_by_system
+                    else None
+                )
+                expected_runs = [slot.member_count for slot in slots]
+                if preserved is not None and _rect_run_lengths(preserved) == expected_runs:
+                    aligned_systems += 1
+                    for rect in preserved:
+                        measures.append({
+                            "pageIndex": page_index,
+                            "sequenceIndex": sequence_index,
+                            "rect": dict(rect),
+                        })
+                        sequence_index += 1
+                    system_meta.append({
+                        "pageIndex": page_index,
+                        "aligned": True,
+                        "matchedBarlines": 0,
+                        "neededBarlines": needed,
+                        "staffBox": saved_staff_box,
+                    })
+                    continue
+
+                total_needed += needed
+                span = max(0.001, box["right"] - box["left"])
+                staff_space = (band * ph / pw / 4.0) if (pw > 0 and ph > 0) else 0.0
+                inset = staff_space * (5.0 + min(7, abs(sys_fifths)) + (2.5 if sys_has_time else 0.0))
+                if not (0.0 < inset < span * 0.5):
+                    inset = 0.0
+                cursor = box["left"] + inset
+                music_span = max(0.001, span - inset)
+                rect_h = max(0.001, pad_bot - pad_top)
+                for idx, (slot, weight) in enumerate(zip(slots, weights)):
+                    rw = (box["right"] - cursor) if idx == len(slots) - 1 else (music_span * weight)
+                    rw = max(0.001, rw)
+                    for _ in range(slot.member_count):
+                        measures.append({
+                            "pageIndex": page_index,
+                            "sequenceIndex": sequence_index,
+                            "rect": {"x": cursor, "y": pad_top, "width": rw, "height": rect_h},
+                        })
+                        sequence_index += 1
+                    cursor += rw
+                system_meta.append({
+                    "pageIndex": page_index,
+                    "aligned": False,
+                    "matchedBarlines": matched,
+                    "neededBarlines": needed,
+                    "staffBox": saved_staff_box,
+                })
+
+        # Release decoded page pixels before moving to the next page.
+        gray = None
+
+    if not measures or aligned_systems == 0:
+        return None
+    if total_needed > 0 and total_matched * 2 < total_needed:
+        return None
+
+    payload = {
+        "schemaVersion": 1,
+        "source": BARLINE_MAP_SOURCE,
+        "pages": page_entries,
+        "systems": system_meta,
+        "measures": measures,
+    }
+    stats = {
+        "matched": total_matched,
+        "needed": total_needed,
+        "alignedSystems": aligned_systems,
+        "totalSystems": total_systems,
+    }
+    return payload, stats
+
+
 def build_homr_measure_map(
     pages: list[list[list[ET.Element]]],
     staff_box_pages: list[list[dict[str, float]]],
     page_sizes: list[tuple[int, int]],
     output_path: Path,
+    page_files: list[Path] | None = None,
+    *,
+    job: ProcessingJob | None = None,
 ) -> str:
     """Turn homr's staff boxes into one clickable rectangle per measure.
 
-    homr reports the box of every detected staff but no barline positions, so
-    each system's width is shared out between its measures. The vertical band
-    is measured, which is what the player needs to highlight the right line.
+    When ``page_files`` are provided, locate the real five-line staves and snap
+    interior measure boundaries to detected barlines via DP. Fall back to the
+    proportional ``homr-staff-boxes`` split when page images are unavailable or
+    no barlines can be located.
     """
+    if page_files is not None:
+        aligned = align_measure_map_to_barlines(
+            pages, staff_box_pages, list(page_files), page_sizes=page_sizes, job=job
+        )
+        if aligned is not None:
+            payload, _ = aligned
+            atomic_json(output_path, payload)
+            return output_path.name
+
     measures: list[dict[str, Any]] = []
     page_entries: list[dict[str, Any]] = []
     sequence_index = 0
@@ -1925,8 +3077,11 @@ def run_homr(
 
     try:
         measure_map = build_homr_measure_map(
-            pages, staff_box_pages, page_sizes, project / "measure-map.json"
+            pages, staff_box_pages, page_sizes, project / "measure-map.json",
+            page_files=page_files, job=job,
         )
+    except ProcessingCancelled:
+        raise
     except (RuntimeError, OSError):
         # The score still plays without a map; the player falls back to the
         # layout hints in the merged MusicXML.
