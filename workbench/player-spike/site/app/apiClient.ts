@@ -10,6 +10,26 @@
 
 export type ApiErrorBody = { error?: string };
 
+/** One library folder as the server stores it (ids are made by the server, 16 hex characters). */
+export type LibraryFolder = { id: string; name: string; createdAt: string };
+
+/**
+ * The server's normalized folder state.  `folders` is in display order; `assignments`
+ * maps a song id to the id of the one folder it is in (a song missing from it is unfiled).
+ * Every folder endpoint answers with the whole object.
+ */
+export type FoldersState = {
+  schemaVersion?: number;
+  folders: LibraryFolder[];
+  assignments: Record<string, string>;
+};
+
+/**
+ * The folder fields GET /api/songs adds to its response.  `foldersError` is a one-line
+ * message when folders.json could not be read; the listing is still complete.
+ */
+export type SongsFolderFields = { folders?: FoldersState; foldersError?: string };
+
 /** A response whose body has already been read and parsed as JSON. */
 export type ApiResult<T> = {
   ok: boolean;
@@ -62,8 +82,14 @@ export const fetchSongs = <T>() => requestJson<T>("/api/songs", { cache: "no-sto
 /** POST /api/pair: pair this device using the 6-digit code. */
 export const postPair = <T>(code: string) => postJson<T>("/api/pair", { code });
 
-/** POST /api/import: add a score.  `body` is the import form's FormData. */
-export const postImport = <T>(body: FormData) => requestJson<T>("/api/import", { method: "POST", body });
+/**
+ * POST /api/import: add a score.  `body` is the import form's FormData.  `folderId`
+ * puts the song in that folder; leave it out (or null) to send the form unchanged.
+ */
+export function postImport<T>(body: FormData, folderId?: string | null) {
+  if (folderId) body.set("folderId", folderId);
+  return requestJson<T>("/api/import", { method: "POST", body });
+}
 
 /** POST /api/songs/<id>/practice: set the practice status. */
 export const postPracticeStatus = <T>(songId: string, practiceStatus: string) => (
@@ -88,6 +114,25 @@ export const postImportBackground = <T>(songId: string, body: FormData) => (
 /** POST /api/songs/<id>/select-clarinet: choose the Clarinet 3 part in the full score. */
 export const postSelectClarinet = <T>(songId: string, partId: string) => (
   postJson<T>(`/api/songs/${songId}/select-clarinet`, { partId })
+);
+
+/** POST /api/folders/create: add a folder at the end of the list. */
+export const createFolder = <T = FoldersState>(name: string) => postJson<T>("/api/folders/create", { name });
+
+/** POST /api/folders/<id>/rename. */
+export const renameFolder = <T = FoldersState>(folderId: string, name: string) => (
+  postJson<T>(`/api/folders/${folderId}/rename`, { name })
+);
+
+/** POST /api/folders/<id>/delete: removes the folder and its assignments, never a song. */
+export const deleteFolder = <T = FoldersState>(folderId: string) => postJson<T>(`/api/folders/${folderId}/delete`, {});
+
+/** POST /api/folders/reorder: `ids` must be every existing folder id, in the new order. */
+export const reorderFolders = <T = FoldersState>(ids: string[]) => postJson<T>("/api/folders/reorder", { ids });
+
+/** POST /api/songs/<id>/folder: move a song into a folder, or to unfiled with null. */
+export const setSongFolder = <T = FoldersState>(songId: string, folderId: string | null) => (
+  postJson<T>(`/api/songs/${songId}/folder`, { folderId })
 );
 
 /** POST /api/youtube/<action>: change the YouTube settings. */

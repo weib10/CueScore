@@ -1,0 +1,253 @@
+/**
+ * What the library list shows: the folder, practice-status and title-search filters,
+ * the card order, the counts on the pills and folder tabs, and the folder a device
+ * remembers.  Pure functions only (no React, no fetch), so the UI package wires them
+ * up and the tests exercise them directly.
+ */
+import type { FoldersState } from "./apiClient";
+import {
+  normalizePracticeStatus,
+  practiceStatusRank,
+  type PracticeFilter,
+} from "./practiceStatus";
+
+/** "all" shows every song, "unfiled" the songs in no folder, anything else is a folder id. */
+export type FolderSelection = string;
+export const ALL_FOLDERS = "all";
+export const UNFILED_FOLDER = "unfiled";
+
+/** The least a song needs to be filtered and sorted (a SongManifest fits). */
+export type ListedSong = {
+  id: string;
+  title?: string;
+  status?: string;
+  practiceStatus?: unknown;
+};
+
+/** Song id to folder id, as in the server's folders object. */
+export type FolderAssignments = Readonly<Record<string, string>>;
+
+/** The folders that exist, when the caller wants assignments to a missing folder treated as unfiled. */
+export type KnownFolders = ReadonlyArray<{ id: string }>;
+
+export type LibraryFilter = {
+  folder: FolderSelection;
+  practice: PracticeFilter;
+  query: string;
+};
+
+/** Songs whose cards sit first: the server is still working on them. */
+export const BUSY_SONG_STATUSES: ReadonlySet<string> = new Set(["queued", "rendering", "recognizing"]);
+
+const hasOwn = (target: object, key: string) => Object.prototype.hasOwnProperty.call(target, key);
+
+/** A well-formed folders object from whatever the server sent (or the empty one). */
+export function normalizeFoldersState(value: unknown): FoldersState {
+  const empty: FoldersState = { folders: [], assignments: {} };
+  if (!value || typeof value !== "object") return empty;
+  const raw = value as { schemaVersion?: unknown; folders?: unknown; assignments?: unknown };
+  const folders: FoldersState["folders"] = [];
+  if (Array.isArray(raw.folders)) {
+    for (const entry of raw.folders) {
+      if (!entry || typeof entry !== "object") continue;
+      const { id, name, createdAt } = entry as { id?: unknown; name?: unknown; createdAt?: unknown };
+      if (typeof id !== "string" || !id || typeof name !== "string") continue;
+      folders.push({ id, name, createdAt: typeof createdAt === "string" ? createdAt : "" });
+    }
+  }
+  const assignments: Record<string, string> = {};
+  if (raw.assignments && typeof raw.assignments === "object" && !Array.isArray(raw.assignments)) {
+    for (const [songId, folderId] of Object.entries(raw.assignments)) {
+      if (typeof folderId === "string" && folderId) assignments[songId] = folderId;
+    }
+  }
+  const state: FoldersState = { folders, assignments };
+  if (typeof raw.schemaVersion === "number") state.schemaVersion = raw.schemaVersion;
+  return state;
+}
+
+/**
+ * The text a title is searched by: NFKC (so full-width and half-width forms match),
+ * lower case, and no whitespace at all (so "a b" finds "ab" and the other way round).
+ */
+export function normalizeSearch(text: unknown): string {
+  if (typeof text !== "string") return "";
+  return text.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+}
+
+/**
+ * The folder a song is in, or null for unfiled.  An assignment to a folder that is not in
+ * `folders` (when given) counts as unfiled, so a stale entry never hides a song.
+ */
+function folderOf(songId: string, assignments: FolderAssignments, folders?: KnownFolders): string | null {
+  if (!hasOwn(assignments, songId)) return null;
+  const folderId = assignments[songId];
+  if (typeof folderId !== "string" || !folderId) return null;
+  if (folders && !folders.some((folder) => folder.id === folderId)) return null;
+  return folderId;
+}
+
+function inFolder(
+  song: ListedSong,
+  folder: FolderSelection,
+  assignments: FolderAssignments,
+  folders?: KnownFolders,
+): boolean {
+  if (folder === ALL_FOLDERS) return true;
+  const assigned = folderOf(song.id, assignments, folders);
+  return folder === UNFILED_FOLDER ? assigned === null : assigned === folder;
+}
+
+/** `normalizedQuery` is already through normalizeSearch; an empty one matches every title. */
+function titleMatches(song: ListedSong, normalizedQuery: string): boolean {
+  return !normalizedQuery || normalizeSearch(song.title).includes(normalizedQuery);
+}
+
+/** The songs that are in the folder AND have the practice status AND match the title search. */
+export function filterSongs<S extends ListedSong>(
+  songs: readonly S[],
+  filter: LibraryFilter,
+  assignments: FolderAssignments,
+  folders?: KnownFolders,
+): S[] {
+  const query = normalizeSearch(filter.query);
+  return songs.filter((song) => (
+    inFolder(song, filter.folder, assignments, folders)
+    && titleMatches(song, query)
+    && (filter.practice === "all" || normalizePracticeStatus(song.practiceStatus) === filter.practice)
+  ));
+}
+
+/**
+ * The numbers on the practice-status pills: songs in the current folder that match the
+ * search, split by status.  `all` is their total, whatever pill is selected.
+ */
+export function practiceCounts(
+  songs: readonly ListedSong[],
+  scope: Pick<LibraryFilter, "folder" | "query">,
+  assignments: FolderAssignments,
+  folders?: KnownFolders,
+): Record<PracticeFilter, number> {
+  const counts: Record<PracticeFilter, number> = { all: 0, practicing: 0, todo: 0, archived: 0 };
+  for (const song of filterSongs(songs, { ...scope, practice: "all" }, assignments, folders)) {
+    counts.all += 1;
+    counts[normalizePracticeStatus(song.practiceStatus)] += 1;
+  }
+  return counts;
+}
+
+export type FolderCounts = {
+  all: number;
+  unfiled: number;
+  /** Folder id to song count; every known folder has an entry, an empty one with 0. */
+  byFolder: Record<string, number>;
+};
+
+/**
+ * The numbers on the folder tabs.  With a `query`, only songs whose title matches it are
+ * counted (the default counts every song).  Practice status never narrows these.
+ */
+export function folderCounts(
+  songs: readonly ListedSong[],
+  assignments: FolderAssignments,
+  folders: KnownFolders,
+  query = "",
+): FolderCounts {
+  const counts: FolderCounts = { all: 0, unfiled: 0, byFolder: {} };
+  for (const folder of folders) counts.byFolder[folder.id] = 0;
+  const normalizedQuery = normalizeSearch(query);
+  for (const song of songs) {
+    if (!titleMatches(song, normalizedQuery)) continue;
+    counts.all += 1;
+    const folderId = folderOf(song.id, assignments, folders);
+    if (folderId === null) counts.unfiled += 1;
+    else counts.byFolder[folderId] += 1;
+  }
+  return counts;
+}
+
+/**
+ * The card order: songs the server is working on first, then practicing, to-practice,
+ * archived, and within each group the order the songs came in.
+ */
+function compareBySongState(
+  left: { song: ListedSong; index: number },
+  right: { song: ListedSong; index: number },
+): number {
+  const leftBusy = BUSY_SONG_STATUSES.has(left.song.status ?? "") ? 0 : 1;
+  const rightBusy = BUSY_SONG_STATUSES.has(right.song.status ?? "") ? 0 : 1;
+  if (leftBusy !== rightBusy) return leftBusy - rightBusy;
+  const leftRank = practiceStatusRank(normalizePracticeStatus(left.song.practiceStatus));
+  const rightRank = practiceStatusRank(normalizePracticeStatus(right.song.practiceStatus));
+  if (leftRank !== rightRank) return leftRank - rightRank;
+  return left.index - right.index;
+}
+
+/**
+ * Sort cards.  Without `frozenOrder` this is the full sort above.  With it (a list of song
+ * ids, normally the order from the last full sort) songs already in the list keep that order
+ * whatever their status is now, and songs not in it come after, in the full-sort order.  So a
+ * practice-status change moves no card until the caller sorts again without `frozenOrder`.
+ */
+export function sortSongs<S extends ListedSong>(songs: readonly S[], frozenOrder?: readonly string[] | null): S[] {
+  const entries = songs.map((song, index) => ({ song, index }));
+  if (!frozenOrder) return entries.sort(compareBySongState).map((entry) => entry.song);
+  const position = new Map<string, number>();
+  frozenOrder.forEach((id, place) => { if (!position.has(id)) position.set(id, place); });
+  const kept = entries.filter((entry) => position.has(entry.song.id));
+  const added = entries.filter((entry) => !position.has(entry.song.id));
+  kept.sort((left, right) => (position.get(left.song.id) as number) - (position.get(right.song.id) as number));
+  added.sort(compareBySongState);
+  return [...kept, ...added].map((entry) => entry.song);
+}
+
+/** The ids of songs in display order: store this to freeze the order later. */
+export function songOrderIds(songs: readonly ListedSong[]): string[] {
+  return songs.map((song) => song.id);
+}
+
+/** Filter then sort: the cards to show.  Pass `frozenOrder` to keep cards where they were. */
+export function visibleSongs<S extends ListedSong>(
+  songs: readonly S[],
+  filter: LibraryFilter,
+  assignments: FolderAssignments,
+  options: { folders?: KnownFolders; frozenOrder?: readonly string[] | null } = {},
+): S[] {
+  return sortSongs(filterSongs(songs, filter, assignments, options.folders), options.frozenOrder);
+}
+
+/** localStorage key for the folder this device was last looking at. */
+export const FOLDER_STORAGE_KEY = "library-folder";
+
+type FolderStorageRead = Pick<Storage, "getItem">;
+type FolderStorageWrite = Pick<Storage, "setItem">;
+
+/**
+ * The folder remembered on this device: "all", "unfiled", or a folder id that is still in
+ * `folders`.  Anything else (nothing stored, a deleted folder, storage that throws or is
+ * missing) is "all".
+ */
+export function readRememberedFolder(storage: FolderStorageRead | null | undefined, folders: KnownFolders): FolderSelection {
+  try {
+    const stored = storage?.getItem(FOLDER_STORAGE_KEY);
+    if (stored === UNFILED_FOLDER) return UNFILED_FOLDER;
+    if (typeof stored === "string" && folders.some((folder) => folder.id === stored)) return stored;
+  } catch { /* storage blocked: fall through to "all" */ }
+  return ALL_FOLDERS;
+}
+
+export function writeRememberedFolder(storage: FolderStorageWrite | null | undefined, value: FolderSelection): void {
+  try {
+    storage?.setItem(FOLDER_STORAGE_KEY, value);
+  } catch { /* the choice still applies for this visit */ }
+}
+
+/**
+ * The folder id a new import goes into: the folder being viewed, or null (no folder) when
+ * viewing "all" or "unfiled".  With `folders`, a folder that no longer exists gives null.
+ */
+export function defaultImportFolderId(selection: FolderSelection, folders?: KnownFolders): string | null {
+  if (selection === ALL_FOLDERS || selection === UNFILED_FOLDER) return null;
+  if (folders && !folders.some((folder) => folder.id === selection)) return null;
+  return selection;
+}
