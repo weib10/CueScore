@@ -4422,6 +4422,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             self.json_response({"error": str(error)}, error.status)
         except ValueError as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except OSError:
+            self.json_response({"error": "無法寫入資料夾設定檔，請稍後再試"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def handle_youtube_action(self, action: str) -> None:
         try:

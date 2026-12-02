@@ -146,6 +146,13 @@ class FolderNameAndCreateTests(FoldersTestCase):
         self.assertEqual([f["id"] for f in stored["folders"]], ids)
         self.assertTrue(all("order" not in folder for folder in stored["folders"]))
 
+    def test_a_write_failure_answers_500_without_dropping_the_request(self) -> None:
+        with mock.patch.object(server, "atomic_json", side_effect=OSError("locked by antivirus")):
+            status, payload = self.post("/api/folders/create", {"name": "合奏 A"})
+        self.assertEqual(status, 500)
+        self.assertIn("error", payload)
+        self.assertFalse((self.library / "folders.json").exists())
+
     def test_a_client_supplied_id_is_ignored(self) -> None:
         status, payload = self.post("/api/folders/create", {"name": "合奏 A", "id": "0123456789abcdef"})
         self.assertEqual(status, 200)
