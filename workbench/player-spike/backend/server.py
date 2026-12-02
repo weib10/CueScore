@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -283,6 +284,295 @@ def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_youtube_library(value)
     atomic_json(YOUTUBE_LIBRARY_FILE, normalized)
     return normalized
+
+
+# ---------------------------------------------------------------------------
+# Library folders: library/folders.json (schemaVersion 1)
+#
+# {"schemaVersion": 1,
+#  "folders": [{"id", "name", "createdAt"}],   # array order is display order
+#  "assignments": {songId: folderId}}         # one folder per song
+#
+# Nothing here touches a song's manifest.json.  FOLDERS_LOCK serializes every
+# read-modify-write; it is never held together with MANIFEST_LOCK or
+# YOUTUBE_LOCK (no nesting), so lock-order deadlocks cannot happen.
+# ---------------------------------------------------------------------------
+FOLDERS_LOCK = threading.RLock()
+FOLDER_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
+MAX_FOLDERS = 50
+MAX_FOLDER_NAME_LENGTH = 40
+FOLDERS_BROKEN_MESSAGE = (
+    "資料夾設定檔損壞或無法讀取，目前先把所有曲目顯示為未分類；"
+    "下次修改資料夾時，會先把損壞的舊檔另存備份再重新建立。"
+)
+
+
+class FolderError(Exception):
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = int(status)
+
+
+def folders_file() -> Path:
+    return LIBRARY / "folders.json"
+
+
+def song_has_manifest(song_id: Any) -> bool:
+    if not isinstance(song_id, str) or song_id in ("", ".", "..") or any(ch in song_id for ch in "/\\\x00"):
+        return False
+    try:
+        return (LIBRARY / song_id / "manifest.json").is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def parse_folders_value(value: Any) -> dict[str, Any] | None:
+    """Return the raw (unfiltered) state, or None when the structure is wrong."""
+    if not isinstance(value, dict):
+        return None
+    version = value.get("schemaVersion")
+    if isinstance(version, bool) or version != 1:
+        return None
+    raw_folders, raw_assignments = value.get("folders"), value.get("assignments")
+    if not isinstance(raw_folders, list) or not isinstance(raw_assignments, dict):
+        return None
+    folders: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_folders:
+        if not isinstance(item, dict):
+            return None
+        folder_id, name, created_at = item.get("id"), item.get("name"), item.get("createdAt")
+        if (
+            not isinstance(folder_id, str) or not FOLDER_ID_PATTERN.fullmatch(folder_id) or folder_id in seen
+            or not isinstance(name, str) or not name.strip() or not isinstance(created_at, str)
+        ):
+            return None
+        seen.add(folder_id)
+        folders.append({"id": folder_id, "name": name, "createdAt": created_at})
+    assignments: dict[str, str] = {}
+    for song_id, folder_id in raw_assignments.items():
+        if not isinstance(folder_id, str):
+            return None
+        assignments[song_id] = folder_id
+    return {"folders": folders, "assignments": assignments}
+
+
+def read_folders_raw() -> tuple[dict[str, Any], bool]:
+    """Read folders.json as stored.  The flag is True when it exists but is unusable."""
+    empty: dict[str, Any] = {"folders": [], "assignments": {}}
+    try:
+        text = folders_file().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return empty, False
+    except (OSError, UnicodeDecodeError):
+        return empty, True
+    try:
+        parsed = parse_folders_value(json.loads(text))
+    except (json.JSONDecodeError, RecursionError):
+        return empty, True
+    return (empty, True) if parsed is None else (parsed, False)
+
+
+def live_folders_state(raw: dict[str, Any]) -> dict[str, Any]:
+    """Drop assignments that point at a missing song or a missing folder."""
+    folder_ids = {folder["id"] for folder in raw["folders"]}
+    return {
+        "folders": [dict(folder) for folder in raw["folders"]],
+        "assignments": {
+            song_id: folder_id for song_id, folder_id in raw["assignments"].items()
+            if folder_id in folder_ids and song_has_manifest(song_id)
+        },
+    }
+
+
+def load_folders() -> tuple[dict[str, Any], str | None]:
+    """The filtered folders object for clients, plus a message when the file is broken."""
+    with FOLDERS_LOCK:
+        raw, broken = read_folders_raw()
+        return live_folders_state(raw), (FOLDERS_BROKEN_MESSAGE if broken else None)
+
+
+def quarantine_broken_folders_file() -> None:
+    path = folders_file()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for attempt in range(100):
+        target = path.with_name(f"{path.name}.broken-{stamp}" + (f"-{attempt}" if attempt else ""))
+        if target.exists():
+            continue
+        try:
+            path.rename(target)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR) from error
+        return
+    raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
+def mutate_folders(change: Any, *, only_if_changed: bool = False) -> dict[str, Any]:
+    """Read, apply ``change(state)``, and write back under FOLDERS_LOCK.
+
+    A broken file is renamed aside (never overwritten) right before the write.
+    With ``only_if_changed`` nothing is written unless the stored file would
+    actually differ (a broken file reads as empty, so it is left alone), so
+    internal clean-ups never create or move files needlessly.
+    """
+    with FOLDERS_LOCK:
+        raw, broken = read_folders_raw()
+        state = live_folders_state(raw)
+        change(state)
+        if only_if_changed and state == raw:
+            return state
+        if broken:
+            quarantine_broken_folders_file()
+        atomic_json(folders_file(), {"schemaVersion": 1, **state})
+        return state
+
+
+def folders_public(state: dict[str, Any]) -> dict[str, Any]:
+    return {"folders": state["folders"], "assignments": state["assignments"]}
+
+
+def clean_folder_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise FolderError("請輸入資料夾名稱")
+    name = value.strip()
+    if len(name) > MAX_FOLDER_NAME_LENGTH:
+        raise FolderError(f"資料夾名稱最多 {MAX_FOLDER_NAME_LENGTH} 個字")
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        raise FolderError("資料夾名稱不能包含控制字元")
+    return name
+
+
+def folder_name_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def find_folder(state: dict[str, Any], folder_id: Any) -> dict[str, Any]:
+    for folder in state["folders"]:
+        if folder["id"] == folder_id:
+            return folder
+    raise FolderError("找不到資料夾", HTTPStatus.NOT_FOUND)
+
+
+def ensure_folder_name_is_free(state: dict[str, Any], name: str, except_id: str | None = None) -> None:
+    key = folder_name_key(name)
+    for folder in state["folders"]:
+        if folder["id"] != except_id and folder_name_key(folder["name"]) == key:
+            raise FolderError("已經有同名的資料夾")
+
+
+def ensure_folder_exists(folder_id: str) -> None:
+    find_folder(load_folders()[0], folder_id)
+
+
+def create_folder(name: Any) -> dict[str, Any]:
+    cleaned = clean_folder_name(name)
+
+    def change(state: dict[str, Any]) -> None:
+        if len(state["folders"]) >= MAX_FOLDERS:
+            raise FolderError(f"資料夾最多 {MAX_FOLDERS} 個")
+        ensure_folder_name_is_free(state, cleaned)
+        taken = {folder["id"] for folder in state["folders"]}
+        folder_id = secrets.token_hex(8)
+        while folder_id in taken:
+            folder_id = secrets.token_hex(8)
+        state["folders"].append({"id": folder_id, "name": cleaned, "createdAt": now_iso()})
+
+    return folders_public(mutate_folders(change))
+
+
+def rename_folder(folder_id: str, name: Any) -> dict[str, Any]:
+    cleaned = clean_folder_name(name)
+
+    def change(state: dict[str, Any]) -> None:
+        folder = find_folder(state, folder_id)
+        ensure_folder_name_is_free(state, cleaned, except_id=folder_id)
+        folder["name"] = cleaned
+
+    return folders_public(mutate_folders(change))
+
+
+def delete_folder(folder_id: str) -> dict[str, Any]:
+    """Remove the folder and its assignments; the songs themselves are never touched."""
+    def change(state: dict[str, Any]) -> None:
+        find_folder(state, folder_id)
+        state["folders"] = [folder for folder in state["folders"] if folder["id"] != folder_id]
+        state["assignments"] = {
+            song_id: assigned for song_id, assigned in state["assignments"].items() if assigned != folder_id
+        }
+
+    return folders_public(mutate_folders(change))
+
+
+def reorder_folders(ids: Any) -> dict[str, Any]:
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise FolderError("請提供完整的資料夾順序")
+
+    def change(state: dict[str, Any]) -> None:
+        by_id = {folder["id"]: folder for folder in state["folders"]}
+        if len(ids) != len(by_id) or set(ids) != set(by_id):
+            raise FolderError("資料夾順序必須剛好包含目前所有的資料夾")
+        state["folders"] = [by_id[folder_id] for folder_id in ids]
+
+    return folders_public(mutate_folders(change))
+
+
+def set_song_folder(song_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    if "folderId" not in body:
+        raise FolderError("請指定資料夾，或用 null 移到未分類")
+    folder_id = body["folderId"]
+    if folder_id is not None and not isinstance(folder_id, str):
+        raise FolderError("資料夾代碼格式不正確")
+
+    def change(state: dict[str, Any]) -> None:
+        if not song_has_manifest(song_id):
+            raise FolderError("找不到曲目", HTTPStatus.NOT_FOUND)
+        if folder_id is None:
+            state["assignments"].pop(song_id, None)
+        else:
+            find_folder(state, folder_id)
+            state["assignments"][song_id] = folder_id
+
+    return folders_public(mutate_folders(change))
+
+
+def clear_song_folder(song_id: str) -> None:
+    """Forget a deleted song's assignment so a re-import of the same PDF cannot inherit it."""
+    mutate_folders(lambda state: state["assignments"].pop(song_id, None), only_if_changed=True)
+
+
+def assign_imported_song(song_id: str, folder_id: str | None, *, song_is_new: bool) -> None:
+    """Apply an import's optional folderId.
+
+    A new project always starts from a clean slate (the id is a PDF hash, so an
+    old assignment could otherwise come back); an existing one only moves when
+    a folder was explicitly sent.
+    """
+    if folder_id is None and not song_is_new:
+        return
+
+    def change(state: dict[str, Any]) -> None:
+        if folder_id is None:
+            state["assignments"].pop(song_id, None)
+        else:
+            find_folder(state, folder_id)
+            state["assignments"][song_id] = folder_id
+
+    mutate_folders(change, only_if_changed=folder_id is None)
+
+
+def run_folders_action(action: str, body: dict[str, Any]) -> dict[str, Any]:
+    parts = action.split("/")
+    if parts == ["create"]:
+        return create_folder(body.get("name"))
+    if parts == ["reorder"]:
+        return reorder_folders(body.get("ids"))
+    if len(parts) == 2 and parts[1] == "rename":
+        return rename_folder(parts[0], body.get("name"))
+    if len(parts) == 2 and parts[1] == "delete":
+        return delete_folder(parts[0])
+    raise FolderError("未知操作", HTTPStatus.NOT_FOUND)
 
 
 def parse_youtube_url(value: str) -> dict[str, str | None]:
@@ -3319,6 +3609,12 @@ def delete_song(project: Path) -> None:
         if changed:
             save_youtube_library(library)
         shutil.rmtree(resolved)
+    try:
+        clear_song_folder(resolved.name)
+    except (FolderError, OSError):
+        # The song is gone; a leftover assignment is filtered on read and
+        # reset when the same PDF is imported again.
+        pass
 
 
 def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
@@ -3973,7 +4269,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             if not self.require_library_access():
                 return
             is_host = is_this_host_client(self.client_address[0])
-            self.json_response({
+            folders, folders_error = load_folders()
+            payload = {
                 "songs": list_songs(),
                 "canWrite": self.has_library_access(),
                 "canControlHost": is_host,
@@ -3981,7 +4278,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 "port": PORT,
                 "ipadUrl": ipad_access_url(PORT),
                 "youtubeLibrary": load_youtube_library(),
-            })
+                "folders": folders,
+            }
+            if folders_error:
+                payload["foldersError"] = folders_error
+            self.json_response(payload)
             return
         if parsed.path.startswith("/library/"):
             self._serve_library_path(parsed.path, head_only=head_only)
@@ -4041,6 +4342,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 return
             self.handle_youtube_action(parsed.path.removeprefix("/api/youtube/"))
             return
+        if parsed.path.startswith("/api/folders/"):
+            if not self.require_write_access():
+                return
+            action = parsed.path.removeprefix("/api/folders/")
+            self.respond_folders(lambda body: run_folders_action(action, body))
+            return
         parts = [part for part in parsed.path.split("/") if part]
         if len(parts) == 4 and parts[:2] == ["api", "songs"]:
             song_id, action = parts[2], parts[3]
@@ -4075,6 +4382,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 except Exception as error:
                     self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
                 return
+            if action == "folder":
+                self.respond_folders(lambda body: set_song_folder(song_id, body))
+                return
             if action == "retry-background":
                 self.json_response({"error": "新版本已停止建立新的總譜背景"}, HTTPStatus.GONE)
                 return
@@ -4104,6 +4414,14 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
         self.json_response({"error": "未知操作"}, HTTPStatus.NOT_FOUND)
+
+    def respond_folders(self, action: Any) -> None:
+        try:
+            self.json_response(action(self.read_json()))
+        except FolderError as error:
+            self.json_response({"error": str(error)}, error.status)
+        except ValueError as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 
     def handle_youtube_action(self, action: str) -> None:
         try:
@@ -4309,6 +4627,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             youtube_url = str(form.getfirst("youtubeUrl", "") or "").strip()
             if youtube_url:
                 parse_youtube_url(youtube_url)
+            folder_id = str(form.getfirst("folderId", "") or "").strip() or None
+            if folder_id:
+                ensure_folder_exists(folder_id)
 
             with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
                 staged_part = Path(staging_directory) / "clarinet3-original.pdf"
@@ -4324,6 +4645,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 project = LIBRARY / song_id
 
                 if (project / "manifest.json").is_file():
+                    assign_imported_song(song_id, folder_id, song_is_new=False)
                     existing = load_manifest(project)
                     updates: dict[str, Any] = {}
                     if title_field.strip():
@@ -4345,33 +4667,37 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 # A previously rejected upload may have left an otherwise empty
                 # hash directory. Reusing it lets the next valid selection recover
                 # without requiring anyone to clean up files by hand.
-                project.mkdir(parents=True, mode=0o775, exist_ok=True)
-                part_path = project / "clarinet3-original.pdf"
-                staged_part.replace(part_path)
-                os.chmod(part_path, 0o664)
+                # FOLDERS_LOCK keeps a concurrent folder write from dropping the
+                # new assignment while the song has no manifest yet.
+                with FOLDERS_LOCK:
+                    assign_imported_song(song_id, folder_id, song_is_new=True)
+                    project.mkdir(parents=True, mode=0o775, exist_ok=True)
+                    part_path = project / "clarinet3-original.pdf"
+                    staged_part.replace(part_path)
+                    os.chmod(part_path, 0o664)
 
-                manifest = {
-                    "schemaVersion": 1,
-                    "id": song_id,
-                    "title": title,
-                    "instrument": "B-flat Clarinet 3",
-                    "createdAt": now_iso(),
-                    "updatedAt": now_iso(),
-                    "status": "queued",
-                    "statusText": "等待本機處理…",
-                    "practiceStatus": DEFAULT_PRACTICE_STATUS,
-                    "partPdf": part_path.name,
-                    "sourcePageStart": page_start,
-                    "sourcePageEnd": page_end,
-                    "sourcePageCount": source_page_count,
-                    "totalPdf": None,
-                    "pageUrls": [],
-                    "musicXml": None,
-                    "hasBackgroundDraft": False,
-                    "bpm": 76,
-                    "error": None,
-                }
-                atomic_json(project / "manifest.json", manifest)
+                    manifest = {
+                        "schemaVersion": 1,
+                        "id": song_id,
+                        "title": title,
+                        "instrument": "B-flat Clarinet 3",
+                        "createdAt": now_iso(),
+                        "updatedAt": now_iso(),
+                        "status": "queued",
+                        "statusText": "等待本機處理…",
+                        "practiceStatus": DEFAULT_PRACTICE_STATUS,
+                        "partPdf": part_path.name,
+                        "sourcePageStart": page_start,
+                        "sourcePageEnd": page_end,
+                        "sourcePageCount": source_page_count,
+                        "totalPdf": None,
+                        "pageUrls": [],
+                        "musicXml": None,
+                        "hasBackgroundDraft": False,
+                        "bpm": 76,
+                        "error": None,
+                    }
+                    atomic_json(project / "manifest.json", manifest)
                 youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
                 start_song_processing(project)
                 self.json_response({"song": normalize_manifest(project, manifest), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)

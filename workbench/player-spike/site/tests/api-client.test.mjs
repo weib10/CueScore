@@ -74,6 +74,23 @@ test("fetchSongs: GET /api/songs with cache no-store", async () => {
   assert.deepEqual(plain(result.data), { songs: [], canWrite: true });
 });
 
+test("fetchSongs: hands the folders object and foldersError through untouched", async () => {
+  const { api, replies } = await loadApiClient();
+  const folders = {
+    folders: [{ id: "0123456789abcdef", name: "合奏 A", createdAt: "2026-12-03T00:00:00+00:00" }],
+    assignments: { aaaaaaaaaaaaaaa1: "0123456789abcdef" },
+  };
+  replies.push(jsonReply({ songs: [], canWrite: true, folders }));
+  const result = await api.fetchSongs();
+  assert.deepEqual(plain(result.data.folders), folders);
+  assert.equal("foldersError" in result.data, false);
+
+  replies.push(jsonReply({ songs: [], canWrite: true, folders: { folders: [], assignments: {} }, foldersError: "資料夾設定檔損壞" }));
+  const broken = await api.fetchSongs();
+  assert.deepEqual(plain(broken.data.folders), { folders: [], assignments: {} });
+  assert.equal(broken.data.foldersError, "資料夾設定檔損壞");
+});
+
 test("postPair: POST /api/pair with a JSON code", async () => {
   const { api, calls, replies } = await loadApiClient();
   replies.push(jsonReply({ ok: true }));

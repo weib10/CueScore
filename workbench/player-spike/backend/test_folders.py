@@ -1,0 +1,812 @@
+#!/usr/bin/env python3
+"""Library folders: library/folders.json, its endpoints, and how songs interact with it.
+
+Every rule in docs/phase3-plan-2026-12.md section 3 has a test here.  Folder
+names are synthetic.
+"""
+
+from __future__ import annotations
+
+import atexit
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import re
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+
+TEST_ROOT = tempfile.TemporaryDirectory(prefix="clarinet-folders-")
+atexit.register(TEST_ROOT.cleanup)
+os.environ["CLARINET_ROOT"] = TEST_ROOT.name
+SERVER_PATH = Path(__file__).with_name("server.py")
+SPEC = importlib.util.spec_from_file_location("clarinet_server_folders", SERVER_PATH)
+assert SPEC and SPEC.loader
+server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(server)
+
+SONG_A = "aaaaaaaaaaaaaaa1"
+SONG_B = "bbbbbbbbbbbbbbb2"
+SONG_LEGACY = "synth-song-01"  # older libraries have ids that are not 16 hex characters
+HEX16 = re.compile(r"^[0-9a-f]{16}$")
+
+
+class FoldersTestCase(unittest.TestCase):
+    """A loopback server over a disposable library, plus helpers."""
+
+    handler_cls: type = server.PracticeHandler
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory(prefix="clarinet-folders-case-")
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.library = self.root / "library"
+        self.library.mkdir()
+        (self.root / "public-site").mkdir()
+        for target, value in (
+            ("ROOT", self.root),
+            ("SITE", self.root / "public-site"),
+            ("LIBRARY", self.library),
+            ("YOUTUBE_LIBRARY_FILE", self.root / "youtube-library.json"),
+            ("ACCESS_TOKEN_FILE", self.root / "access-control.json"),
+            ("_ACCESS_TOKEN", None),
+        ):
+            patcher = mock.patch.object(server, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler_cls)
+        self.port = self.httpd.server_address[1]
+        thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.folders_path = self.library / "folders.json"
+        for song_id in (SONG_A, SONG_B, SONG_LEGACY):
+            self.make_song(song_id)
+
+    # -- helpers ---------------------------------------------------------
+    def make_song(self, song_id: str) -> None:
+        project = self.library / song_id
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "manifest.json").write_text(json.dumps({
+            "id": song_id,
+            "title": f"曲目 {song_id[:4]}",
+            "createdAt": "2026-01-01T00:00:00+00:00",
+            "status": "confirmed",
+            "musicXml": "clarinet3.musicxml",
+            "pageUrls": [],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def request(self, method: str, path: str, body: Any = None, *, raw: bytes | None = None,
+                headers: dict[str, str] | None = None) -> tuple[int, Any]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            payload = raw if raw is not None else (json.dumps(body).encode("utf-8") if body is not None else None)
+            sent = {"Content-Type": "application/json", **(headers or {})} if payload is not None else (headers or {})
+            conn.request(method, path, payload, sent)
+            response = conn.getresponse()
+            text = response.read().decode("utf-8")
+            return response.status, (json.loads(text) if text else None)
+        finally:
+            conn.close()
+
+    def post(self, path: str, body: Any = None) -> tuple[int, Any]:
+        return self.request("POST", path, {} if body is None else body)
+
+    def create(self, name: str) -> str:
+        status, payload = self.post("/api/folders/create", {"name": name})
+        self.assertEqual(status, 200, payload)
+        return payload["folders"][-1]["id"]
+
+    def songs_payload(self) -> dict[str, Any]:
+        status, payload = self.request("GET", "/api/songs")
+        self.assertEqual(status, 200)
+        return payload
+
+    def stored(self) -> dict[str, Any]:
+        return json.loads(self.folders_path.read_text(encoding="utf-8"))
+
+    def write_folders_file(self, value: Any) -> None:
+        self.folders_path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+    def manifest_hashes(self) -> dict[str, str]:
+        return {
+            path.parent.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(self.library.glob("*/manifest.json"))
+        }
+
+    def names(self, payload: dict[str, Any]) -> list[str]:
+        return [folder["name"] for folder in payload["folders"]]
+
+
+class FolderNameAndCreateTests(FoldersTestCase):
+    def test_create_generates_a_server_side_id_and_appends_in_order(self) -> None:
+        for name in ("合奏 A", "獨奏", "室內樂"):
+            status, payload = self.post("/api/folders/create", {"name": name})
+            self.assertEqual(status, 200)
+        self.assertEqual(self.names(payload), ["合奏 A", "獨奏", "室內樂"])
+        ids = [folder["id"] for folder in payload["folders"]]
+        self.assertEqual(len(set(ids)), 3)
+        for folder_id in ids:
+            self.assertRegex(folder_id, HEX16)
+        self.assertEqual(payload["assignments"], {})
+        self.assertEqual(set(payload), {"folders", "assignments"})
+        for folder in payload["folders"]:
+            self.assertEqual(set(folder), {"id", "name", "createdAt"})
+        # The file stores the same order, a schema version, and no "order" field.
+        stored = self.stored()
+        self.assertEqual(stored["schemaVersion"], 1)
+        self.assertEqual([f["id"] for f in stored["folders"]], ids)
+        self.assertTrue(all("order" not in folder for folder in stored["folders"]))
+
+    def test_a_client_supplied_id_is_ignored(self) -> None:
+        status, payload = self.post("/api/folders/create", {"name": "合奏 A", "id": "0123456789abcdef"})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(payload["folders"][0]["id"], "0123456789abcdef")
+
+    def test_names_are_trimmed_and_length_limited(self) -> None:
+        status, payload = self.post("/api/folders/create", {"name": "  　合奏 A \t"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["folders"][0]["name"], "合奏 A")
+        status, payload = self.post("/api/folders/create", {"name": "字" * 40})
+        self.assertEqual(status, 200)
+        for bad in ("", "   ", "　", "字" * 41, None, 12, ["a"], "兩行\n名稱"):
+            with self.subTest(name=bad):
+                status, payload = self.post("/api/folders/create", {"name": bad})
+                self.assertEqual(status, 400)
+                self.assertIn("error", payload)
+        status, payload = self.post("/api/folders/create", {})
+        self.assertEqual(status, 400)
+        self.assertEqual(len(self.stored()["folders"]), 2)
+
+    def test_names_must_be_unique_under_nfkc_and_casefold(self) -> None:
+        self.create("Ensemble A")
+        for clash in ("ensemble a", "ENSEMBLE A", "Ｅｎｓｅｍｂｌｅ　Ａ", "  Ensemble A  "):
+            with self.subTest(name=clash):
+                status, payload = self.post("/api/folders/create", {"name": clash})
+                self.assertEqual(status, 400)
+                self.assertIn("同名", payload["error"])
+        self.assertEqual(len(self.stored()["folders"]), 1)
+        status, _ = self.post("/api/folders/create", {"name": "Ensemble B"})
+        self.assertEqual(status, 200)
+
+    def test_at_most_fifty_folders(self) -> None:
+        for index in range(50):
+            self.create(f"資料夾 {index}")
+        status, payload = self.post("/api/folders/create", {"name": "第 51 個"})
+        self.assertEqual(status, 400)
+        self.assertIn("50", payload["error"])
+        self.assertEqual(len(self.stored()["folders"]), 50)
+
+    def test_error_bodies_are_chinese_json(self) -> None:
+        status, payload = self.post("/api/folders/create", {"name": ""})
+        self.assertEqual(status, 400)
+        self.assertRegex(payload["error"], r"[一-鿿]")
+
+
+class FolderRenameDeleteReorderTests(FoldersTestCase):
+    def test_rename_keeps_id_order_and_assignments(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": first})
+        status, payload = self.post(f"/api/folders/{first}/rename", {"name": "  合奏 B "})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.names(payload), ["合奏 B", "獨奏"])
+        self.assertEqual([f["id"] for f in payload["folders"]], [first, second])
+        self.assertEqual(payload["assignments"], {SONG_A: first})
+
+    def test_rename_rules(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        status, payload = self.post(f"/api/folders/{first}/rename", {"name": "獨奏"})
+        self.assertEqual(status, 400)
+        self.assertIn("同名", payload["error"])
+        status, _ = self.post(f"/api/folders/{first}/rename", {"name": "ＡＡ"})
+        self.assertEqual(status, 200)
+        # Changing only the case or width of its own name is not a clash.
+        status, payload = self.post(f"/api/folders/{first}/rename", {"name": "aa"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["folders"][0]["name"], "aa")
+        for bad in ("", "字" * 41, None):
+            status, _ = self.post(f"/api/folders/{first}/rename", {"name": bad})
+            self.assertEqual(status, 400)
+        status, payload = self.post("/api/folders/ffffffffffffffff/rename", {"name": "新名字"})
+        self.assertEqual(status, 404)
+        self.assertIn("error", payload)
+        self.assertEqual(self.names(self.stored()), ["aa", "獨奏"])
+
+    def test_delete_removes_the_folder_and_its_assignments_but_never_a_song(self) -> None:
+        keep, remove = self.create("合奏 A"), self.create("獨奏")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": keep})
+        self.post(f"/api/songs/{SONG_B}/folder", {"folderId": remove})
+        self.post(f"/api/songs/{SONG_LEGACY}/folder", {"folderId": remove})
+        before_files = sorted(path.name for path in self.library.iterdir())
+        status, payload = self.post(f"/api/folders/{remove}/delete", {})
+        self.assertEqual(status, 200)
+        self.assertEqual([f["id"] for f in payload["folders"]], [keep])
+        self.assertEqual(payload["assignments"], {SONG_A: keep})
+        self.assertEqual(self.stored()["assignments"], {SONG_A: keep})
+        self.assertEqual(sorted(path.name for path in self.library.iterdir()), before_files)
+        for song_id in (SONG_A, SONG_B, SONG_LEGACY):
+            self.assertTrue((self.library / song_id / "manifest.json").is_file())
+        listed = {song["id"] for song in self.songs_payload()["songs"]}
+        self.assertEqual(listed, {SONG_A, SONG_B, SONG_LEGACY})
+
+    def test_delete_unknown_folder_is_404(self) -> None:
+        self.create("合奏 A")
+        status, payload = self.post("/api/folders/ffffffffffffffff/delete", {})
+        self.assertEqual(status, 404)
+        self.assertIn("error", payload)
+        self.assertEqual(len(self.stored()["folders"]), 1)
+
+    def test_reorder_accepts_only_an_exact_permutation(self) -> None:
+        ids = [self.create(name) for name in ("合奏 A", "獨奏", "室內樂")]
+        status, payload = self.post("/api/folders/reorder", {"ids": [ids[2], ids[0], ids[1]]})
+        self.assertEqual(status, 200)
+        self.assertEqual([f["id"] for f in payload["folders"]], [ids[2], ids[0], ids[1]])
+        self.assertEqual(self.names(payload), ["室內樂", "合奏 A", "獨奏"])
+        order = [f["id"] for f in self.stored()["folders"]]
+        for bad in (
+            [ids[0], ids[1]],                       # missing one
+            [*ids, "ffffffffffffffff"],             # extra unknown id
+            [ids[0], ids[0], ids[1]],               # duplicate, right length
+            [ids[0], ids[1], "ffffffffffffffff"],   # one swapped for an unknown id
+            [],
+            "not a list",
+            None,
+            [ids[0], ids[1], 7],
+        ):
+            with self.subTest(ids=bad):
+                status, payload = self.post("/api/folders/reorder", {"ids": bad})
+                self.assertEqual(status, 400)
+                self.assertIn("error", payload)
+                self.assertEqual([f["id"] for f in self.stored()["folders"]], order)
+        status, _ = self.post("/api/folders/reorder", {})
+        self.assertEqual(status, 400)
+
+    def test_reorder_keeps_assignments(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": second})
+        status, payload = self.post("/api/folders/reorder", {"ids": [second, first]})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["assignments"], {SONG_A: second})
+
+    def test_unknown_folder_action_is_404(self) -> None:
+        folder = self.create("合奏 A")
+        for path in ("/api/folders/nope", f"/api/folders/{folder}/explode", f"/api/folders/{folder}"):
+            with self.subTest(path=path):
+                status, _ = self.post(path, {})
+                self.assertEqual(status, 404)
+
+
+class SongFolderAssignmentTests(FoldersTestCase):
+    def test_assign_move_and_clear(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        status, payload = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": first})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["assignments"], {SONG_A: first})
+        status, payload = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": second})
+        self.assertEqual(payload["assignments"], {SONG_A: second})
+        status, payload = self.post(f"/api/songs/{SONG_LEGACY}/folder", {"folderId": first})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["assignments"], {SONG_A: second, SONG_LEGACY: first})
+        status, payload = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": None})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["assignments"], {SONG_LEGACY: first})
+        self.assertEqual(self.stored()["assignments"], {SONG_LEGACY: first})
+
+    def test_rejects_unknown_folder_unknown_song_and_bad_bodies(self) -> None:
+        folder = self.create("合奏 A")
+        status, payload = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": "ffffffffffffffff"})
+        self.assertEqual(status, 404)
+        self.assertIn("error", payload)
+        status, _ = self.post("/api/songs/cccccccccccccccc/folder", {"folderId": folder})
+        self.assertEqual(status, 404)
+        status, _ = self.post(f"/api/songs/{SONG_A}/folder", {})
+        self.assertEqual(status, 400)
+        status, _ = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": 5})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.stored()["assignments"], {})
+
+    def test_a_song_directory_without_a_manifest_is_not_a_song(self) -> None:
+        folder = self.create("合奏 A")
+        (self.library / "dddddddddddddddd").mkdir()
+        status, _ = self.post("/api/songs/dddddddddddddddd/folder", {"folderId": folder})
+        self.assertEqual(status, 404)
+
+
+class SongsListingContractTests(FoldersTestCase):
+    def test_songs_response_gains_filtered_folders_and_keeps_the_old_keys(self) -> None:
+        payload = self.songs_payload()
+        self.assertEqual(payload["folders"], {"folders": [], "assignments": {}})
+        self.assertNotIn("foldersError", payload)
+        for key in ("songs", "canWrite", "canControlHost", "pairingCode", "port", "ipadUrl", "youtubeLibrary"):
+            self.assertIn(key, payload)
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        payload = self.songs_payload()
+        self.assertEqual(set(payload["folders"]), {"folders", "assignments"})
+        self.assertEqual(payload["folders"]["folders"][0]["name"], "合奏 A")
+        self.assertEqual(payload["folders"]["assignments"], {SONG_A: folder})
+        self.assertNotIn("foldersError", payload)
+
+    def test_a_missing_file_means_no_folders_and_is_not_created_by_reading(self) -> None:
+        self.assertFalse(self.folders_path.exists())
+        self.songs_payload()
+        self.assertFalse(self.folders_path.exists())
+
+    def test_stale_assignments_are_filtered_on_read_and_cleaned_on_the_next_write(self) -> None:
+        folder = self.create("合奏 A")
+        self.write_folders_file({
+            "schemaVersion": 1,
+            "folders": self.stored()["folders"],
+            "assignments": {
+                SONG_A: folder,                       # fine
+                SONG_B: "ffffffffffffffff",           # unknown folder
+                "eeeeeeeeeeeeeeee": folder,           # unknown song
+                "../escape": folder,                  # never a song
+            },
+        })
+        payload = self.songs_payload()
+        self.assertEqual(payload["folders"]["assignments"], {SONG_A: folder})
+        self.assertNotIn("foldersError", payload)
+        # Reading does not rewrite the file...
+        self.assertEqual(len(self.stored()["assignments"]), 4)
+        # ...the next write does.
+        status, payload = self.post("/api/folders/create", {"name": "獨奏"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["assignments"], {SONG_A: folder})
+        self.assertEqual(self.stored()["assignments"], {SONG_A: folder})
+
+    def test_assignments_of_a_deleted_song_directory_do_not_reappear(self) -> None:
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        import shutil
+        shutil.rmtree(self.library / SONG_A)
+        self.assertEqual(self.songs_payload()["folders"]["assignments"], {})
+
+
+class BrokenFileTests(FoldersTestCase):
+    BAD_FILES: tuple[tuple[str, bytes], ...] = (
+        ("not json", b"{ this is not json"),
+        ("empty", b""),
+        ("not utf-8", b"\xff\xfe\x00bad"),
+        ("a list", b"[]"),
+        ("wrong schema version", json.dumps({"schemaVersion": 2, "folders": [], "assignments": {}}).encode()),
+        ("missing schema version", json.dumps({"folders": [], "assignments": {}}).encode()),
+        ("folders not a list", json.dumps({"schemaVersion": 1, "folders": {}, "assignments": {}}).encode()),
+        ("assignments not an object", json.dumps({"schemaVersion": 1, "folders": [], "assignments": []}).encode()),
+        ("folder without a valid id", json.dumps({
+            "schemaVersion": 1, "folders": [{"id": "x", "name": "合奏 A", "createdAt": "t"}], "assignments": {},
+        }).encode()),
+        ("duplicate folder ids", json.dumps({"schemaVersion": 1, "folders": [
+            {"id": "0123456789abcdef", "name": "合奏 A", "createdAt": "t"},
+            {"id": "0123456789abcdef", "name": "獨奏", "createdAt": "t"},
+        ], "assignments": {}}).encode()),
+        ("assignment value not a string", json.dumps({
+            "schemaVersion": 1, "folders": [], "assignments": {SONG_A: 3},
+        }).encode()),
+    )
+
+    def broken_files(self) -> list[Path]:
+        return sorted(self.library.glob("folders.json.broken-*"))
+
+    def test_reads_behave_as_no_folders_and_report_an_error(self) -> None:
+        for label, content in self.BAD_FILES:
+            with self.subTest(file=label):
+                self.folders_path.write_bytes(content)
+                payload = self.songs_payload()
+                self.assertEqual(payload["folders"], {"folders": [], "assignments": {}})
+                self.assertIsInstance(payload["foldersError"], str)
+                self.assertRegex(payload["foldersError"], r"[一-鿿]")
+                self.assertEqual({song["id"] for song in payload["songs"]}, {SONG_A, SONG_B, SONG_LEGACY})
+                # Reading never touches the file.
+                self.assertEqual(self.folders_path.read_bytes(), content)
+                self.assertEqual(self.broken_files(), [])
+
+    def test_the_next_write_renames_the_bad_file_aside_then_starts_fresh(self) -> None:
+        for label, content in self.BAD_FILES:
+            with self.subTest(file=label):
+                for old in self.broken_files():
+                    old.unlink()
+                self.folders_path.write_bytes(content)
+                status, payload = self.post("/api/folders/create", {"name": "合奏 A"})
+                self.assertEqual(status, 200)
+                self.assertEqual(self.names(payload), ["合奏 A"])
+                kept = self.broken_files()
+                self.assertEqual(len(kept), 1)
+                self.assertRegex(kept[0].name, r"^folders\.json\.broken-\d{8}T\d{6}Z")
+                self.assertEqual(kept[0].read_bytes(), content)  # byte-for-byte, never overwritten
+                self.assertEqual(self.names(self.stored()), ["合奏 A"])
+                self.assertNotIn("foldersError", self.songs_payload())
+                self.folders_path.unlink()
+
+    def test_a_rejected_write_leaves_the_bad_file_where_it_is(self) -> None:
+        self.folders_path.write_bytes(b"{ broken")
+        status, _ = self.post("/api/folders/create", {"name": ""})
+        self.assertEqual(status, 400)
+        status, _ = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": "ffffffffffffffff"})
+        self.assertEqual(status, 404)
+        self.assertEqual(self.folders_path.read_bytes(), b"{ broken")
+        self.assertEqual(self.broken_files(), [])
+
+    def test_two_breakages_in_a_row_keep_both_copies(self) -> None:
+        self.folders_path.write_bytes(b"first bad")
+        self.create("合奏 A")
+        self.folders_path.write_bytes(b"second bad")
+        self.create("合奏 B")
+        contents = sorted(path.read_bytes() for path in self.broken_files())
+        self.assertEqual(contents, [b"first bad", b"second bad"])
+
+    def test_deleting_a_song_does_not_move_a_bad_file(self) -> None:
+        self.folders_path.write_bytes(b"{ broken")
+        status, _ = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.folders_path.read_bytes(), b"{ broken")
+        self.assertEqual(self.broken_files(), [])
+
+
+class SongDeletionTests(FoldersTestCase):
+    def test_deleting_a_song_removes_its_assignment_from_the_file(self) -> None:
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        self.post(f"/api/songs/{SONG_B}/folder", {"folderId": folder})
+        status, _ = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual(status, 200)
+        self.assertFalse((self.library / SONG_A).exists())
+        self.assertEqual(self.stored()["assignments"], {SONG_B: folder})
+        self.assertEqual(len(self.stored()["folders"]), 1)  # the folder stays
+
+    def test_a_failed_cleanup_does_not_fail_the_delete(self) -> None:
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        with mock.patch.object(server, "clear_song_folder", side_effect=OSError("disk full")):
+            status, payload = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual(status, 200, payload)
+        self.assertFalse((self.library / SONG_A).exists())
+
+    def test_a_failed_delete_keeps_the_assignment(self) -> None:
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        with mock.patch.object(server.shutil, "rmtree", side_effect=OSError("locked")):
+            status, _ = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.stored()["assignments"], {SONG_A: folder})
+
+    def test_delete_song_never_holds_the_youtube_lock_while_clearing(self) -> None:
+        folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
+        observed: list[bool] = []
+
+        def probe(song_id: str) -> None:
+            result: list[bool] = []
+
+            def other_thread() -> None:
+                acquired = server.YOUTUBE_LOCK.acquire(blocking=False)
+                result.append(acquired)
+                if acquired:
+                    server.YOUTUBE_LOCK.release()
+
+            thread = threading.Thread(target=other_thread)
+            thread.start()
+            thread.join(5)
+            observed.append(result == [True])
+
+        with mock.patch.object(server, "clear_song_folder", side_effect=probe):
+            server.delete_song(self.library / SONG_A)
+        self.assertEqual(observed, [True])
+
+
+class LockDisciplineTests(FoldersTestCase):
+    def run_in_thread(self, function: Any, timeout: float = 10) -> bool:
+        done = threading.Event()
+
+        def target() -> None:
+            function()
+            done.set()
+
+        threading.Thread(target=target, daemon=True).start()
+        return done.wait(timeout)
+
+    def test_folders_lock_is_a_reentrant_lock_separate_from_the_manifest_lock(self) -> None:
+        self.assertIs(type(server.FOLDERS_LOCK), type(threading.RLock()))
+        self.assertIsNot(server.FOLDERS_LOCK, server.MANIFEST_LOCK)
+        self.assertIsNot(server.FOLDERS_LOCK, server.YOUTUBE_LOCK)
+
+    def test_folder_writes_do_not_need_the_manifest_or_youtube_lock(self) -> None:
+        with server.MANIFEST_LOCK, server.YOUTUBE_LOCK:
+            self.assertTrue(self.run_in_thread(lambda: server.create_folder("合奏 A")))
+            folder = server.load_folders()[0]["folders"][0]["id"]
+            self.assertTrue(self.run_in_thread(lambda: server.set_song_folder(SONG_A, {"folderId": folder})))
+            self.assertTrue(self.run_in_thread(lambda: server.clear_song_folder(SONG_A)))
+
+    def test_manifest_writes_do_not_need_the_folders_lock(self) -> None:
+        with server.FOLDERS_LOCK:
+            self.assertTrue(self.run_in_thread(lambda: server.save_manifest(self.library / SONG_A, bpm=90)))
+            self.assertTrue(self.run_in_thread(lambda: server.list_songs()))
+
+
+class ManifestsStayUntouchedTests(FoldersTestCase):
+    def test_every_folder_operation_leaves_every_manifest_byte_identical(self) -> None:
+        baseline = self.manifest_hashes()
+        self.assertEqual(set(baseline), {SONG_A, SONG_B, SONG_LEGACY})
+        first = self.create("合奏 A")
+        self.assertEqual(self.manifest_hashes(), baseline)
+        second = self.create("獨奏")
+        self.assertEqual(self.manifest_hashes(), baseline)
+        steps = [
+            ("POST", f"/api/songs/{SONG_A}/folder", {"folderId": first}),
+            ("POST", f"/api/songs/{SONG_B}/folder", {"folderId": second}),
+            ("POST", f"/api/songs/{SONG_LEGACY}/folder", {"folderId": second}),
+            ("POST", f"/api/songs/{SONG_B}/folder", {"folderId": None}),
+            ("POST", f"/api/folders/{first}/rename", {"name": "合奏 B"}),
+            ("POST", "/api/folders/reorder", {"ids": [second, first]}),
+            ("GET", "/api/songs", None),
+            ("POST", f"/api/folders/{second}/delete", {}),
+            ("POST", f"/api/folders/{first}/delete", {}),
+        ]
+        for method, path, body in steps:
+            with self.subTest(step=f"{method} {path}"):
+                status, _ = self.request(method, path, body)
+                self.assertEqual(status, 200)
+                self.assertEqual(self.manifest_hashes(), baseline)
+        # Also across a broken file recovery.
+        self.folders_path.write_bytes(b"{ broken")
+        self.create("室內樂")
+        self.assertEqual(self.manifest_hashes(), baseline)
+        for path in self.library.glob("*/*"):
+            self.assertNotEqual(path.name, "folders.json")
+
+
+class ConcurrencyTests(FoldersTestCase):
+    def run_all(self, jobs: list[Any]) -> list[BaseException]:
+        errors: list[BaseException] = []
+        gate = threading.Barrier(len(jobs))
+
+        def wrap(job: Any) -> Any:
+            def run() -> None:
+                try:
+                    gate.wait(10)
+                    job()
+                except BaseException as error:  # noqa: BLE001 - report every failure
+                    errors.append(error)
+            return run
+
+        threads = [threading.Thread(target=wrap(job)) for job in jobs]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        return errors
+
+    def test_parallel_creates_all_land_and_the_file_stays_valid(self) -> None:
+        count = 24
+        jobs = [lambda n=n: self.create(f"資料夾 {n}") for n in range(count)]
+        self.assertEqual(self.run_all(jobs), [])
+        stored = self.stored()
+        self.assertEqual(sorted(self.names(stored)), sorted(f"資料夾 {n}" for n in range(count)))
+        self.assertEqual(len({folder["id"] for folder in stored["folders"]}), count)
+
+    def test_parallel_assignments_renames_and_creates_leave_a_consistent_file(self) -> None:
+        folders = [self.create(f"起始 {n}") for n in range(4)]
+        songs = [f"{n:016x}" for n in range(1, 13)]
+        for song_id in songs:
+            self.make_song(song_id)
+        jobs: list[Any] = []
+        for index, song_id in enumerate(songs):
+            jobs.append(lambda s=song_id, f=folders[index % 4]: self.post(f"/api/songs/{s}/folder", {"folderId": f}))
+        for index in range(6):
+            jobs.append(lambda n=index: self.create(f"新增 {n}"))
+        for index, folder in enumerate(folders):
+            jobs.append(lambda f=folder, n=index: self.post(f"/api/folders/{f}/rename", {"name": f"改名 {n}"}))
+        self.assertEqual(self.run_all(jobs), [])
+        stored = self.stored()
+        self.assertEqual(stored["schemaVersion"], 1)
+        self.assertEqual(len(stored["folders"]), 10)
+        self.assertEqual(
+            stored["assignments"],
+            {song_id: folders[index % 4] for index, song_id in enumerate(songs)},
+        )
+        self.assertEqual(self.names(stored)[:4], ["改名 0", "改名 1", "改名 2", "改名 3"])
+        self.assertNotIn("foldersError", self.songs_payload())
+
+    def test_readers_never_see_a_torn_file_while_writers_run(self) -> None:
+        stop = threading.Event()
+        problems: list[str] = []
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    if self.folders_path.exists():
+                        json.loads(self.folders_path.read_text(encoding="utf-8"))
+                    payload = self.songs_payload()
+                    if "foldersError" in payload:
+                        problems.append(payload["foldersError"])
+                except (OSError, ValueError) as error:  # a torn read would raise JSONDecodeError
+                    if not isinstance(error, FileNotFoundError):
+                        problems.append(repr(error))
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        try:
+            errors = self.run_all([lambda n=n: self.create(f"資料夾 {n}") for n in range(15)])
+        finally:
+            stop.set()
+            thread.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(problems, [])
+        self.assertEqual(len(self.stored()["folders"]), 15)
+
+
+class AccessTests(FoldersTestCase):
+    class LanHandler(server.PracticeHandler):
+        """An unpaired device on the home network: may connect, may not write."""
+
+        def setup(self) -> None:
+            super().setup()
+            self.client_address = ("192.168.0.88", self.client_address[1])
+
+    handler_cls = LanHandler
+
+    def test_folder_endpoints_require_write_access(self) -> None:
+        headers = {"Host": f"192.168.0.10:{self.port}"}
+        folder_path = "/api/folders/0123456789abcdef"
+        for path in (
+            "/api/folders/create", "/api/folders/reorder", f"{folder_path}/rename", f"{folder_path}/delete",
+            f"/api/songs/{SONG_A}/folder",
+        ):
+            with self.subTest(path=path):
+                status, payload = self.request("POST", path, {"name": "合奏 A", "ids": [], "folderId": None}, headers=headers)
+                self.assertEqual(status, 403, payload)
+                self.assertIn("error", payload)
+        self.assertFalse(self.folders_path.exists())
+
+
+class ImportFolderTests(FoldersTestCase):
+    PDF = b"%PDF-1.4\nsynthetic score for folder tests\n%%EOF\n"
+    BOUNDARY = "synthetic-folder-boundary"
+
+    def setUp(self) -> None:
+        super().setUp()
+        for target, kwargs in (
+            ("pdf_page_count", {"return_value": 1}),
+            ("start_song_processing", {}),
+        ):
+            patcher = mock.patch.object(server, target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.song_id = hashlib.sha256(self.PDF).hexdigest()[:16]
+
+    def import_pdf(self, folder_id: str | None | bool = False, *, pdf: bytes | None = None) -> tuple[int, Any]:
+        fields = {"title": "合成樂譜", "pageStart": "1", "pageEnd": "1"}
+        if folder_id is not False:
+            fields["folderId"] = folder_id or ""
+        parts = []
+        for name, value in fields.items():
+            parts.append(
+                f'--{self.BOUNDARY}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+            )
+        parts.append(
+            f'--{self.BOUNDARY}\r\nContent-Disposition: form-data; name="part"; filename="synthetic.pdf"\r\n'
+            f"Content-Type: application/pdf\r\n\r\n".encode("utf-8") + (pdf or self.PDF) + b"\r\n"
+        )
+        parts.append(f"--{self.BOUNDARY}--\r\n".encode("utf-8"))
+        return self.request(
+            "POST", "/api/import", raw=b"".join(parts),
+            headers={"Content-Type": f"multipart/form-data; boundary={self.BOUNDARY}"},
+        )
+
+    def delete_imported_song(self) -> None:
+        status, _ = self.post(f"/api/songs/{self.song_id}/delete", {})
+        self.assertEqual(status, 200)
+
+    def test_an_unknown_folder_id_is_a_400_and_nothing_is_imported(self) -> None:
+        before = sorted(path.name for path in self.library.iterdir())
+        status, payload = self.import_pdf("ffffffffffffffff")
+        self.assertEqual(status, 400)
+        self.assertIn("error", payload)
+        self.assertEqual(sorted(path.name for path in self.library.iterdir()), before)
+        self.assertFalse((self.library / self.song_id).exists())
+        server.start_song_processing.assert_not_called()
+
+    def test_a_new_song_lands_in_the_given_folder(self) -> None:
+        folder = self.create("合奏 A")
+        status, payload = self.import_pdf(folder)
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(payload["song"]["id"], self.song_id)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: folder})
+        self.assertEqual(self.songs_payload()["folders"]["assignments"][self.song_id], folder)
+        server.start_song_processing.assert_called_once()
+
+    def test_a_new_song_without_a_folder_is_unfiled_and_no_file_is_created(self) -> None:
+        status, _ = self.import_pdf()
+        self.assertEqual(status, 202)
+        self.assertFalse(self.folders_path.exists())
+        self.assertNotIn(self.song_id, self.songs_payload()["folders"]["assignments"])
+
+    def test_an_empty_folder_id_field_counts_as_not_sent(self) -> None:
+        status, _ = self.import_pdf(None)
+        self.assertEqual(status, 202)
+        self.assertNotIn(self.song_id, self.songs_payload()["folders"]["assignments"])
+
+    def test_a_new_song_always_resets_a_leftover_assignment(self) -> None:
+        folder = self.create("合奏 A")
+        other = self.create("獨奏")
+        # A leftover for this id: the song directory is gone but the file still names it.
+        self.write_folders_file({
+            "schemaVersion": 1, "folders": self.stored()["folders"], "assignments": {self.song_id: folder},
+        })
+        status, _ = self.import_pdf()
+        self.assertEqual(status, 202)
+        self.assertNotIn(self.song_id, self.songs_payload()["folders"]["assignments"])
+        self.assertNotIn(self.song_id, self.stored()["assignments"])
+        # And with a folder given, the given one wins over the leftover.
+        self.delete_imported_song()
+        self.write_folders_file({
+            "schemaVersion": 1, "folders": self.stored()["folders"], "assignments": {self.song_id: folder},
+        })
+        status, _ = self.import_pdf(other)
+        self.assertEqual(status, 202)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: other})
+
+    def test_a_song_whose_cleanup_failed_at_delete_does_not_come_back_into_its_old_folder(self) -> None:
+        folder = self.create("合奏 A")
+        self.assertEqual(self.import_pdf(folder)[0], 202)
+        with mock.patch.object(server, "clear_song_folder", side_effect=OSError("disk full")):
+            self.delete_imported_song()
+        self.assertEqual(self.stored()["assignments"], {self.song_id: folder})  # cleanup really was skipped
+        self.assertEqual(self.songs_payload()["folders"]["assignments"], {})
+        status, _ = self.import_pdf()  # same PDF, same id, no folder
+        self.assertEqual(status, 202)
+        self.assertEqual(self.songs_payload()["folders"]["assignments"], {})
+        self.assertEqual(self.stored()["assignments"], {})
+
+    def test_reimporting_the_same_pdf_keeps_the_folder_unless_one_is_sent(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        self.assertEqual(self.import_pdf(first)[0], 202)
+        # Make the song a finished one so a second import takes the "existing" path.
+        manifest_path = self.library / self.song_id / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.update(status="confirmed", musicXml="clarinet3.musicxml")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        status, payload = self.import_pdf()
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["existing"])
+        self.assertEqual(self.stored()["assignments"], {self.song_id: first})
+
+        status, _ = self.import_pdf(second)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: second})
+
+        status, _ = self.import_pdf("ffffffffffffffff")
+        self.assertEqual(status, 400)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: second})
+
+    def test_reimporting_a_failed_song_into_another_folder_moves_it(self) -> None:
+        first, second = self.create("合奏 A"), self.create("獨奏")
+        self.assertEqual(self.import_pdf(first)[0], 202)
+        manifest_path = self.library / self.song_id / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.update(status="error", musicXml=None)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        status, payload = self.import_pdf(second)
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: second})
+
+    def test_a_broken_folders_file_does_not_block_an_import_without_a_folder(self) -> None:
+        self.folders_path.write_bytes(b"{ broken")
+        status, _ = self.import_pdf()
+        self.assertEqual(status, 202)
+        self.assertEqual(self.folders_path.read_bytes(), b"{ broken")
+        status, payload = self.import_pdf("0123456789abcdef", pdf=self.PDF + b"another")
+        self.assertEqual(status, 400)  # no such folder while the file is unreadable
+
+
+if __name__ == "__main__":
+    unittest.main()
