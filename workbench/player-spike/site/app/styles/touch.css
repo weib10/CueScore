@@ -226,6 +226,11 @@
 .practice-app[data-layout="mobile"] .bar-drawer-toggle { order: 5; margin-inline-start: auto; padding: 0 10px; }
 .practice-app[data-layout="mobile"] .bar-measure { font-size: 13px; }
 .practice-app[data-layout="mobile"] .bar-loop-range { padding: 0 8px; font-size: 12px; }
+/* The narrowest phones keep both bar rows by dropping the words around the numbers (第 … 小節), not the controls. */
+@media (max-width: 380px) {
+  .practice-app[data-layout="mobile"] .bar-word { display: none; }
+  .practice-app[data-layout="mobile"] .bar-step .bar-measure { min-width: 40px; }
+}
 .practice-app[data-layout="mobile"] .tempo-panel {
   top: auto; bottom: calc(100% + 8px); left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
 }

@@ -29,9 +29,9 @@ type PlayerBarControlsProps = {
   onToggleDrawer: () => void;
 };
 
-/** "第 12–16 小節" (or "第 12 小節" for a one-bar loop): the range a complete A–B loop repeats. */
-export function loopRangeText(start: number, end: number): string {
-  return start === end ? `第 ${start} 小節` : `第 ${start}–${end} 小節`;
+/** "12–16" (or "12" for a one-bar loop): the bars a complete A–B loop repeats; the bar shows it as 「第 12–16 小節」. */
+export function loopRangeNumbers(start: number, end: number): string {
+  return start === end ? String(start) : `${start}–${end}`;
 }
 
 /**
@@ -80,7 +80,7 @@ export function PlayerBarControls({
         >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <div className="bar-step" role="group" aria-label="移動小節">
           <button type="button" onClick={onPreviousMeasure} aria-label="上一小節"><span aria-hidden="true">‹</span></button>
-          <span className="bar-measure">第 {measureNumber} 小節</span>
+          <span className="bar-measure"><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></span>
           <button type="button" onClick={onNextMeasure} aria-label="下一小節"><span aria-hidden="true">›</span></button>
         </div>
       </div>
@@ -122,7 +122,11 @@ export function PlayerBarControls({
           disabled={loopStartMeasure === null && loopEndMeasure === null}
           onClick={onClearLoop}
         ><span aria-hidden="true">✕</span></button>
-        {loopSet && <span className="bar-loop-range">{loopRangeText(loopStartMeasure, loopEndMeasure)}</span>}
+        {loopSet && (
+          <span className="bar-loop-range">
+            <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
+          </span>
+        )}
       </div>
       <i className="bar-break" aria-hidden="true" />
       <button

@@ -373,6 +373,33 @@ test("the phone's top line has 「‹ 曲庫」 and a readable title; the bottom
   await backToLibrary(page);
 });
 
+test("on a 360px phone with three-digit bars the bottom bar keeps two rows and every control on screen", async ({ page }, testInfo) => {
+  test.skip(!isPhoneProject(testInfo), "the phone layout");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openSong(page, songWithPages(3));
+  const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
+  await next.click();
+  await loopGroup(page).getByRole("button", { name: /^A / }).click();
+  await next.click();
+  await loopGroup(page).getByRole("button", { name: /^B / }).click();
+  // Long part: put three-digit numbers into the bar's own markup (the synthetic songs are short).
+  await page.evaluate(() => {
+    document.querySelector(".bar-measure")!.innerHTML = '<span class="bar-word">第 </span>123<span class="bar-word"> 小節</span>';
+    document.querySelector(".bar-loop-range")!.innerHTML = '<span class="bar-word">第 </span>112–116<span class="bar-word"> 小節</span>';
+  });
+  const rows = await bar(page).evaluate((header) => new Set(Array.from(header.querySelectorAll("button"))
+    .filter((button) => button.checkVisibility()).map((button) => Math.round(button.getBoundingClientRect().top))).size);
+  expect(rows, "rows of buttons in the bottom bar").toBeLessThanOrEqual(2);
+  expect(await controlProblems(page, [
+    { name: "play", locator: bar(page).locator(".play-button") },
+    { name: "next measure", locator: next },
+    { name: "BPM plus", locator: bar(page).getByRole("button", { name: "BPM 加一", exact: true }) },
+    { name: "clear loop", locator: loopGroup(page).getByRole("button", { name: "清除循環", exact: true }) },
+    { name: "control drawer", locator: bar(page).getByRole("button", { name: "控制", exact: true }) },
+  ])).toEqual([]);
+  expect(await bar(page).locator(".bar-loop-range").evaluate((element) => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+});
+
 test("the desktop keeps its score toolbar and has no 譜面 line", async ({ page }, testInfo) => {
   test.skip(isTouchProject(testInfo), "the desktop layout");
   await openSong(page, songWithPages(3));
