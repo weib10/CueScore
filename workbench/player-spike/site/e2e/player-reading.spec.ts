@@ -206,6 +206,42 @@ test.describe("the iPad and phone player", () => {
     await expect(loop.getByRole("button", { name: "A 設為起點", exact: true })).toHaveAttribute("aria-pressed", "false");
   });
 
+  test("the empty 循環 slot names the next button to press, as a quiet hint that never changes the slot's width", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    const loop = loopGroup(page);
+    const slot = loop.locator(".bar-loop-slot");
+    const hint = slot.locator(".bar-loop-hint");
+    const slotWidth = () => slot.evaluate((element) => element.getBoundingClientRect().width);
+    const width = await slotWidth();
+    const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
+
+    await expect(hint).toHaveText("按 A 設起點");
+    // Not a control: hidden from the accessibility tree (A and B carry their own labels), no pointer cursor, no taps.
+    await expect(hint).toHaveAttribute("aria-hidden", "true");
+    expect(await hint.evaluate((element) => [getComputedStyle(element).cursor, getComputedStyle(element).pointerEvents])).toEqual(["default", "none"]);
+    await expect(slot.getByRole("button")).toHaveCount(0);
+
+    await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
+    await expect(hint).toHaveText("按 B 設終點");
+    await next.click();
+    await next.click();
+    await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
+    await expect(hint).toHaveCount(0);
+    await expect(loop.locator(".bar-loop-range")).toHaveText("第 1–3 小節");
+
+    await loop.getByRole("button", { name: "清除循環", exact: true }).click();
+    await expect(hint).toHaveText("按 A 設起點");
+    expect(await slotWidth(), "the slot is as wide with a hint as with nothing in it").toBeCloseTo(width, 0);
+    // B alone sets A at the same bar (the app never leaves B without A), so the range shows at once.
+    await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
+    await expect(hint).toHaveCount(0);
+    await expect(loop.locator(".bar-loop-range")).toHaveText("第 3 小節");
+    expect(await slotWidth(), "nor does the range change it").toBeCloseTo(width, 0);
+    // The A and B labels stay as they were.
+    await expect(loop.getByRole("button", { name: "A 起點第 3 小節", exact: true })).toBeVisible();
+    await expect(loop.getByRole("button", { name: "B 終點第 3 小節", exact: true })).toBeVisible();
+  });
+
   test("the measure arrows hug the measure and differ from the BPM −/+", async ({ page }) => {
     await openSong(page, songWithPages(3));
     const steps = bar(page).getByRole("group", { name: "移動小節", exact: true });
@@ -398,6 +434,18 @@ test("on a 360px phone with three-digit bars the bottom bar keeps two rows and e
     { name: "control drawer", locator: bar(page).getByRole("button", { name: "控制", exact: true }) },
   ])).toEqual([]);
   expect(await bar(page).locator(".bar-loop-range").evaluate((element) => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+});
+
+test("on a 360px phone the 循環 slot keeps no hint and stays as wide as before", async ({ page }, testInfo) => {
+  test.skip(!isPhoneProject(testInfo), "the phone layout");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openSong(page, songWithPages(3));
+  const slot = loopGroup(page).locator(".bar-loop-slot");
+  // The hint is in the markup but not shown: its words would be wider than the room the bar has left.
+  await expect(slot.locator(".bar-loop-hint")).toHaveCount(1);
+  await expect(slot.locator(".bar-loop-hint")).toBeHidden();
+  // The slot is the three-digit range's room without its words: 888–888 plus padding, nothing for a hint.
+  expect(await slot.evaluate((element) => element.getBoundingClientRect().width)).toBeLessThan(70);
 });
 
 test("the desktop keeps its score toolbar and has no 譜面 line", async ({ page }, testInfo) => {
