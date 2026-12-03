@@ -1194,6 +1194,366 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
             pages_low = [[[bar(1), bar(2)], [bar(3), bar(4), bar(5), bar(6)]]]
             self.assertIsNone(server.align_measure_map_to_barlines(pages_low, staff_box_pages, [page_png]))
 
+    def test_detects_interior_double_barline_with_narrow_two_pixel_gap(self) -> None:
+        # An interior double barline (two 4px vertical strokes separated by a 2px white gap)
+        # becomes a 12px run under a 3px horizontal window; splitting on single-column coverage
+        # must recover it as a high-confidence double barline instead of dropping it for a stem.
+        from PIL import Image, ImageDraw
+
+        def bar(num: int) -> ET.Element:
+            return ET.fromstring(
+                f'<measure number="{num}" width="200"><note><pitch><step>C</step><octave>5</octave></pitch>'
+                f'<duration>4</duration></note></measure>'
+            )
+
+        pages = [[[bar(1), bar(2), bar(3)]]]
+        staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-double-bar-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                y = 150 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            # Single interior barline at 420
+            draw.line([(420, 150), (420, 206)], fill=15, width=2)
+            # Interior double barline at 760..763 + 2px gap + 766..769 (center 764.5)
+            draw.rectangle([760, 150, 763, 206], fill=15)
+            draw.rectangle([766, 150, 769, 206], fill=15)
+            # Distracting stem nearby at 830
+            draw.line([(830, 146), (830, 210)], fill=15, width=2)
+            draw.ellipse([816, 164, 829, 178], fill=15)
+            # Terminal closing barline
+            draw.rectangle([1096, 150, 1100, 206], fill=15)
+            img.save(page_png)
+
+            output_path = Path(directory) / "measure-map.json"
+            # Detector-level check: must classify the 4-2-4 barline as a true double barline
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 80, 1100, 105, 251, 56.0)
+            assert staff is not None
+            cands = server._detect_barline_candidates(gray, staff)
+            doubles = [c for c in cands if c.is_double and abs(c.x - 764.5) < 3.0]
+            self.assertEqual(len(doubles), 1, f"expected double barline at ~764.5, got {[(c.x, c.is_double, c.score) for c in cands]}")
+            self.assertEqual((doubles[0].x_left, doubles[0].x_right), (760, 769))
+
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rects = [item["rect"] for item in payload["measures"]]
+        b1_px = (rects[0]["x"] + rects[0]["width"]) * 1200
+        b2_px = (rects[1]["x"] + rects[1]["width"]) * 1200
+        self.assertLess(abs(b1_px - 420), 4.0, f"b1={b1_px}")
+        self.assertLess(abs(b2_px - 764.5), 4.0, f"b2={b2_px}, expected double barline ~764.5")
+
+    def test_opposing_stems_never_forge_a_double_and_stems_never_chain_onto_a_barline(self) -> None:
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-neg-double-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                y = 150 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            # 1) Genuine barline at x=440 followed by three protruding stems at 455, 470, 485
+            draw.line([(440, 150), (440, 206)], fill=15, width=2)
+            for sx in (455, 470, 485):
+                draw.line([(sx, 134), (sx, 206)], fill=15, width=2)
+                draw.ellipse([sx - 12, 178, sx - 1, 192], fill=15)
+            # 2) Opposing upward + downward protruding stems 2px apart at 740..741 and 744..745
+            draw.rectangle([740, 134, 741, 206], fill=15)
+            draw.rectangle([744, 150, 745, 222], fill=15)
+            # 3) Clean single barline at x=920 for comparison
+            draw.line([(920, 150), (920, 206)], fill=15, width=2)
+            img.save(page_png)
+
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 80, 1100, 105, 251, 56.0)
+            assert staff is not None
+            cands = server._detect_barline_candidates(gray, staff)
+
+        # Real barline at 440 must survive unchained (not dragged to ~466)
+        near_440 = [c for c in cands if abs(c.x - 440) < 4.0]
+        self.assertEqual(len(near_440), 1, f"barline at 440 was absorbed: {[(c.x, c.is_double, c.score) for c in cands]}")
+        self.assertFalse(near_440[0].is_double)
+
+        # Opposing stems at ~742 must NOT become a double barline or outscore the real 920 barline
+        clean_920 = next(c for c in cands if abs(c.x - 920) < 4.0)
+        near_742 = [c for c in cands if 735 <= c.x <= 752]
+        for cand in near_742:
+            self.assertFalse(cand.is_double, f"opposing stems forged a double: {cand.x} score={cand.score}")
+            self.assertLess(cand.score, clean_920.score)
+
+    def test_split_substroke_cannot_borrow_neighbor_ink_and_merge_cap_and_short_protrusions(self) -> None:
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-r2-reg-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                y = 150 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            # 1) Split borrowing regression: full stroke 440..445 + 1px gap at 446 (bridged by
+            #    3-px window into a single wide parent run) + partial upper stroke at 447
+            #    (150..188, raw_cov>=0.65 so it enters build_confined_stroke) + unrelated lower
+            #    segment at 448 (186..206, outside 447). Confined validation must reject 447
+            #    instead of borrowing x=448.
+            draw.rectangle([440, 150, 445, 206], fill=15)
+            draw.rectangle([447, 150, 447, 188], fill=15)
+            draw.rectangle([448, 186, 448, 206], fill=15)
+
+            # 2) Barline at 560..561 + short stem 12px away at 572..573 must NOT merge.
+            draw.rectangle([560, 150, 561, 206], fill=15)
+            draw.rectangle([572, 150, 573, 206], fill=15)
+
+            # 3) Short (6px) opposing stem protrusions 2px apart at 680..681 and 684..685 must NOT merge.
+            draw.rectangle([680, 144, 681, 206], fill=15)
+            draw.rectangle([684, 150, 685, 212], fill=15)
+
+            # 4) Three clean-ended strokes where every adjacent pair qualifies (gap=4px, clean_ends=True)
+            #    at 800..801, 805..806, 810..811: merge cap must stop at 2 strokes and leave the 3rd separate.
+            draw.rectangle([800, 150, 801, 206], fill=15)
+            draw.rectangle([805, 150, 806, 206], fill=15)
+            draw.rectangle([810, 150, 811, 206], fill=15)
+
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 80, 1100, 105, 251, 56.0)
+            assert staff is not None
+            cands = server._detect_barline_candidates(gray, staff)
+
+        near_443 = [c for c in cands if 435 <= c.x <= 455]
+        self.assertTrue(all(not c.is_double for c in near_443), f"borrowed ink forged double: {near_443}")
+
+        near_560 = [c for c in cands if 555 <= c.x <= 580]
+        self.assertTrue(all(not c.is_double for c in near_560), f"stem 12px away absorbed barline: {near_560}")
+        self.assertTrue(any(abs(c.x - 560.5) < 2.0 for c in near_560), f"barline at 560 missing: {near_560}")
+
+        near_682 = [c for c in cands if 675 <= c.x <= 692]
+        self.assertTrue(all(not c.is_double for c in near_682), f"short 6px opposing stems forged double: {near_682}")
+
+        near_805 = [c for c in cands if 795 <= c.x <= 818]
+        self.assertEqual(len(near_805), 2, f"expected 1 pair + 1 isolated 3rd stroke, got {near_805}")
+        self.assertTrue(near_805[0].is_double and not near_805[1].is_double, f"merge cap failed: {near_805}")
+
+        # 5) Single barline whose left 3-px halo column sits directly under a rehearsal mark
+        #    must still measure protrusion at its ink core (not the empty halo column).
+        with tempfile.TemporaryDirectory(prefix="clarinet-r2-halo-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                y = 150 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            # Clean barline at 500..502 with dark rehearsal box overhang at 498 (left halo = 499)
+            draw.rectangle([500, 150, 502, 206], fill=15)
+            draw.rectangle([496, 134, 498, 146], fill=15)
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 80, 1100, 105, 251, 56.0)
+            assert staff is not None
+            halo_cands = [c for c in server._detect_barline_candidates(gray, staff) if abs(c.x - 501.0) < 3.0]
+            self.assertEqual(len(halo_cands), 1)
+            self.assertGreater(halo_cands[0].score, 2.0, f"halo column polluted barline score: {halo_cands}")
+
+    def test_terminal_snapping_respects_continuing_staff_lines_and_virtual_node_fallback(self) -> None:
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-r2-dp-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            # System 1: staff runs 80..1100, penultimate bar at 1093..1094 with continuing staff lines
+            # (closing barline undetected) -> must NOT clip music_right from 1100 down to 1094.
+            for line_idx in range(5):
+                y = 100 + line_idx * 14
+                draw.line([(80, y), (1100, y)], fill=15, width=2)
+            draw.rectangle([1093, 100, 1094, 156], fill=15)
+
+            # System 2: staff actually ends at closing barline 1100..1101, plus tiny trailing specks
+            # at 1109 (no staff lines after 1101) -> MUST snap music_right back from 1109 to 1101.
+            for line_idx in range(5):
+                y = 240 + line_idx * 14
+                draw.line([(80, y), (1101, y)], fill=15, width=2)
+            draw.rectangle([1099, 240, 1101, 296], fill=15)
+            for sx in (1105, 1107, 1109):
+                draw.point((sx, 260), fill=15)
+            img.save(page_png)
+
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff1 = server._StaffGeometry([(80.0, 100.0), (1100.0, 100.0)], 14.0, 80, 1100, 140)
+            cands1 = [server._BarlineCandidate(x=1093.5, x_left=1093, x_right=1094, score=2.1, is_double=False)]
+            slots_1 = [server._PrintedSlot(1, [4.0], False, 0.0)]
+            rects1, _, _ = server._align_system_dp(gray, staff1, cands1, slots_1, [1.0], 0, False)
+            self.assertAlmostEqual(rects1[0][1], 1100.0, delta=0.5)
+
+            staff2 = server._StaffGeometry([(80.0, 240.0), (1109.0, 240.0)], 14.0, 80, 1109, 140)
+            cands2 = [server._BarlineCandidate(x=1100.0, x_left=1099, x_right=1101, score=2.1, is_double=False)]
+            rects2, _, _ = server._align_system_dp(gray, staff2, cands2, slots_1, [1.0], 0, False)
+            self.assertAlmostEqual(rects2[0][1], 1101.0, delta=0.5)
+
+            staff2_dbl = server._StaffGeometry([(80.0, 240.0), (1125.0, 240.0)], 14.0, 80, 1125, 140)
+            cands2_dbl = [server._BarlineCandidate(x=1098.0, x_left=1095, x_right=1101, score=2.7, is_double=True)]
+            rects2_dbl, _, _ = server._align_system_dp(gray, staff2_dbl, cands2_dbl, slots_1, [1.0], 0, False)
+            self.assertAlmostEqual(rects2_dbl[0][1], 1101.0, delta=0.5)
+
+            # Virtual-node preservation: candidate at 493 (score=1.40) near virtual boundary 490
+            # must NOT suppress 490 and prevent DP from matching a genuine barline at 504
+            # when 504 - 493 = 11 < min_slot_w (12.6).
+            staff3 = server._StaffGeometry([(80.0, 100.0), (1100.0, 100.0)], 14.0, 80, 1100, 140)
+            music_left = server._find_music_left(gray, staff3, 0, False, 1100.0, 493.0)
+            span = 1100.0 - music_left
+            w1 = (490.0 - music_left) / span
+            w2 = (504.0 - 490.0) / span
+            w3 = (1100.0 - 504.0) / span
+            slots_3 = [
+                server._PrintedSlot(1, [4.0], False, 0.0),
+                server._PrintedSlot(1, [4.0], False, 0.0),
+                server._PrintedSlot(1, [4.0], False, 0.0),
+            ]
+            cands3 = [
+                server._BarlineCandidate(x=493.0, x_left=492, x_right=494, score=1.40, is_double=False),
+                server._BarlineCandidate(x=504.0, x_left=503, x_right=505, score=2.10, is_double=False),
+            ]
+            rects3, matched3, total3 = server._align_system_dp(gray, staff3, cands3, slots_3, [w1, w2, w3], 0, False)
+            self.assertEqual((matched3, total3), (1, 2))
+            self.assertAlmostEqual(rects3[1][1], 504.0, delta=0.5)
+
+    def test_locate_staff_lines_rejects_single_segment_beam_kink_and_keeps_interior_barlines(self) -> None:
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-anchor-kink-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1600, 320), 255)
+            draw = ImageDraw.Draw(img)
+            # Gently tilted 5-line staff (y_top: 120 at x=100 -> 128 at x=1500, 3px scan lines).
+            sp = 14
+            for line_idx in range(5):
+                y0 = 120 + line_idx * sp
+                y1 = 128 + line_idx * sp
+                draw.line([(100, y0), (1500, y1)], fill=20, width=3)
+            # In segment 2 (x=450..800), draw dense noteheads in space 1 (penalizing the
+            # true top space) plus a heavy horizontal beam 1 staff space below line 5 so
+            # an unguarded 5-line comb filter jumps down by +1 staff space (+14px).
+            for bx in range(460, 790, 22):
+                yt = int(round(120 + 8 * (bx - 100) / 1400))
+                draw.rectangle([bx, yt + 3, bx + 14, yt + sp - 3], fill=15)
+            for beam_dy in (5 * sp,):
+                y0 = int(round(120 + 8 * (450 - 100) / 1400)) + beam_dy
+                y1 = int(round(120 + 8 * (800 - 100) / 1400)) + beam_dy
+                draw.line([(450, y0), (800, y1)], fill=15, width=4)
+            # Interior barlines inside and adjacent to segment 2
+            for bx in (440, 720, 1100):
+                yt = int(round(120 + 8 * (bx - 100) / 1400))
+                draw.rectangle([bx - 1, yt, bx + 1, yt + 4 * sp], fill=15)
+            img.save(page_png)
+
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 100, 1500, 75, 255, 56.0)
+            assert staff is not None
+            # All 4 anchors (including the re-locked x=625 segment) must survive near the true line.
+            self.assertEqual(len(staff.anchors), 4, f"expected 4 anchors, got {staff.anchors}")
+            self.assertTrue(
+                any(abs(ax - 625.0) < 2.0 for ax, _ in staff.anchors),
+                f"re-locked anchor at x=625 was dropped: {staff.anchors}",
+            )
+            for ax, ay in staff.anchors:
+                expected_y = 120.0 + 8.0 * (ax - 100.0) / 1400.0
+                self.assertLess(abs(ay - expected_y), 3.0, f"anchor kink at x={ax}: got {ay}, expected {expected_y}")
+            cands = server._detect_barline_candidates(gray, staff)
+            for bx in (440, 720, 1100):
+                self.assertTrue(
+                    any(abs(c.x - bx) < 3.0 for c in cands),
+                    f"missing barline at x={bx}; got {[(c.x, c.score) for c in cands]}",
+                )
+
+        # Gently bowed clean staff (10px parabolic bow across 1400px) must preserve all 4
+        # original anchors (no dropped right edge) and 12px bow with beams in both middle
+        # segments must never push the clean outer anchor down by +1 staff space.
+        with tempfile.TemporaryDirectory(prefix="clarinet-anchor-bow-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1600, 320), 255)
+            draw = ImageDraw.Draw(img)
+            sp = 14
+            for x in range(100, 1501):
+                u = (x - 800.0) / 700.0
+                yt = int(round(120.0 + 10.0 * (u * u)))
+                for line_idx in range(5):
+                    ly = yt + line_idx * sp
+                    draw.line([(x, ly - 1), (x, ly + 1)], fill=20, width=1)
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            bow_staff = server._locate_staff_lines(gray, 100, 1500, 75, 255, 56.0)
+            assert bow_staff is not None
+            self.assertEqual(len(bow_staff.anchors), 4, f"bowed staff lost an anchor: {bow_staff.anchors}")
+            self.assertGreaterEqual(bow_staff.staff_right, 1480)
+
+            # 12px bow + beams in both middle segments (x=450..1150)
+            page_png2 = Path(directory) / "page-002.png"
+            img2 = Image.new("L", (1600, 320), 255)
+            draw2 = ImageDraw.Draw(img2)
+            for x in range(100, 1501):
+                u = (x - 800.0) / 700.0
+                yt = int(round(120.0 + 12.0 * (u * u)))
+                for line_idx in range(5):
+                    ly = yt + line_idx * sp
+                    draw2.line([(x, ly - 1), (x, ly + 1)], fill=20, width=1)
+            for bx in range(460, 1140, 22):
+                u = (bx - 800.0) / 700.0
+                yt = int(round(120.0 + 12.0 * (u * u)))
+                draw2.rectangle([bx, yt + 3, bx + 14, yt + sp - 3], fill=15)
+                draw2.rectangle([bx, yt + 5 * sp - 2, bx + 20, yt + 5 * sp + 2], fill=15)
+            img2.save(page_png2)
+            gray2 = server._load_grayscale_page(page_png2)
+            assert gray2 is not None
+            bow2_staff = server._locate_staff_lines(gray2, 100, 1500, 75, 255, 56.0)
+            assert bow2_staff is not None
+            right_anchor = bow2_staff.anchors[-1]
+            expected_right_y = 120.0 + 12.0 * ((right_anchor[0] - 800.0) / 700.0) ** 2
+            self.assertLess(
+                abs(right_anchor[1] - expected_right_y),
+                3.0,
+                f"2-beam bow shifted clean right anchor: {bow2_staff.anchors}",
+            )
+
+            # 5px local warp in segment 3 + beam-shifted leftmost segment must NOT pull
+            # the clean interior segment at x=625 off the staff or lose barline at x=720.
+            page_png3 = Path(directory) / "page-003.png"
+            img3 = Image.new("L", (1600, 320), 255)
+            draw3 = ImageDraw.Draw(img3)
+            for x in range(100, 1501):
+                y = 120 + round(5 * max(0.0, min(1.0, (x - 800) / 55.0, (1150 - x) / 55.0)))
+                for li in range(5):
+                    draw3.line([(x, y + 14 * li - 1), (x, y + 14 * li + 1)], fill=20)
+            for x in range(105, 431, 22):
+                draw3.rectangle([x, 123, x + 14, 131], fill=15)
+            draw3.rectangle([100, 188, 450, 191], fill=15)
+            draw3.rectangle([719, 120, 721, 176], fill=15)
+            img3.save(page_png3)
+            gray3 = server._load_grayscale_page(page_png3)
+            assert gray3 is not None
+            warp_staff = server._locate_staff_lines(gray3, 100, 1500, 75, 255, 56.0)
+            assert warp_staff is not None
+            mid_anchor = next(ay for ax, ay in warp_staff.anchors if abs(ax - 625.0) < 2.0)
+            self.assertLess(abs(mid_anchor - 122.0), 3.0, f"clean interior anchor moved: {warp_staff.anchors}")
+            warp_cands = server._detect_barline_candidates(gray3, warp_staff)
+            self.assertTrue(
+                any(abs(c.x - 720.0) < 4.0 for c in warp_cands),
+                f"barline at 720 lost on warped staff: {warp_cands}",
+            )
+
 
 class PngSizeTests(unittest.TestCase):
     def _write_png(self, path: Path, width: int, height: int) -> None:
