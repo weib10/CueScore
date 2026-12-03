@@ -80,7 +80,11 @@ export function PlayerBarControls({
         >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <div className="bar-step" role="group" aria-label="移動小節">
           <button type="button" onClick={onPreviousMeasure} aria-label="上一小節"><span aria-hidden="true">‹</span></button>
-          <span className="bar-measure"><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></span>
+          {/* The slot is as wide as the worst case (a three-digit bar), so 9 → 10 moves nothing in the bar. */}
+          <span className="bar-measure-slot">
+            <span className="bar-measure-sizer" aria-hidden="true"><span className="bar-word">第 </span>888<span className="bar-word"> 小節</span></span>
+            <span className="bar-measure"><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></span>
+          </span>
           <button type="button" onClick={onNextMeasure} aria-label="下一小節"><span aria-hidden="true">›</span></button>
         </div>
       </div>
@@ -122,11 +126,16 @@ export function PlayerBarControls({
           disabled={loopStartMeasure === null && loopEndMeasure === null}
           onClick={onClearLoop}
         ><span aria-hidden="true">✕</span></button>
-        {loopSet && (
-          <span className="bar-loop-range">
-            <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
-          </span>
-        )}
+        {/* The range's room is always there, as wide as the worst case (「第 888–888 小節」), and empty until
+            both ends are set: the label appearing must not push the rest of the bar sideways. */}
+        <span className="bar-loop-slot">
+          <span className="bar-loop-range-sizer" aria-hidden="true"><span className="bar-word">第 </span>888–888<span className="bar-word"> 小節</span></span>
+          {loopSet && (
+            <span className="bar-loop-range">
+              <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
+            </span>
+          )}
+        </span>
       </div>
       <i className="bar-break" aria-hidden="true" />
       <button

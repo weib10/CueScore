@@ -51,11 +51,14 @@
   flex: none; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px;
   background: transparent; color: var(--teal-dark); font-size: 26px; font-weight: 700; line-height: 1;
 }
-.bar-measure {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: center; font-size: 14px; font-weight: 850;
+/* 「第 N 小節」 sits in a slot as wide as the worst case: the real text and a hidden three-digit sizer share one grid cell. */
+.bar-measure-slot { flex: 1 1 auto; min-width: 0; display: grid; overflow: hidden; }
+.bar-measure, .bar-measure-sizer {
+  grid-area: 1 / 1; min-width: 0; text-align: center; font-size: 14px; font-weight: 850;
   white-space: nowrap; font-variant-numeric: tabular-nums;
 }
-.bar-step .bar-measure { min-width: 60px; }
+.bar-measure-sizer, .bar-loop-range-sizer { visibility: hidden; pointer-events: none; }
+.bar-step .bar-measure-slot { min-width: 60px; }
 .bar-bpm { position: relative; gap: 2px; }
 .bar-bpm > button { padding: 0; color: var(--teal-dark); font-size: 20px; }
 .bar-bpm > button:not(.bar-bpm-value) { border-radius: 50%; }
@@ -81,10 +84,13 @@
 .bar-loop > button.marked { background: var(--mint); color: var(--teal-dark); }
 .bar-loop > .bar-loop-clear { color: var(--muted); font-size: 15px; }
 .bar-loop.is-set { border-color: var(--teal); }
-.bar-loop-range {
-  align-self: stretch; display: flex; align-items: center; padding: 0 10px; border-inline-start: 1px solid var(--line);
-  background: var(--mint); color: var(--teal-dark); font-size: 13px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums;
+/* The range's room is reserved even with no loop: a hidden worst-case sizer and the real label share one grid cell. */
+.bar-loop-slot { align-self: stretch; display: grid; }
+.bar-loop-range, .bar-loop-range-sizer {
+  grid-area: 1 / 1; display: flex; align-items: center; justify-content: center; padding: 0 10px; border-inline-start: 1px solid transparent;
+  font-size: 13px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
+.bar-loop-range { border-inline-start-color: var(--line); background: var(--mint); color: var(--teal-dark); }
 .bar-break { display: none; flex-basis: 100%; height: 0; }
 .bar-drawer-toggle { padding: 0 12px; border: 2px solid var(--teal); background: var(--paper); color: var(--teal-dark); }
 .bar-drawer-toggle[aria-expanded="true"] { background: var(--teal); color: var(--on-accent); }
@@ -224,12 +230,16 @@
 .practice-app[data-layout="mobile"] .bar-break { order: 3; }
 .practice-app[data-layout="mobile"] .bar-loop { order: 4; }
 .practice-app[data-layout="mobile"] .bar-drawer-toggle { order: 5; margin-inline-start: auto; padding: 0 10px; }
-.practice-app[data-layout="mobile"] .bar-measure { font-size: 13px; }
-.practice-app[data-layout="mobile"] .bar-loop-range { padding: 0 8px; font-size: 12px; }
+.practice-app[data-layout="mobile"] :is(.bar-measure, .bar-measure-sizer) { font-size: 13px; }
+.practice-app[data-layout="mobile"] :is(.bar-loop-range, .bar-loop-range-sizer) { padding: 0 8px; font-size: 12px; }
 /* The narrowest phones keep both bar rows by dropping the words around the numbers (第 … 小節), not the controls. */
 @media (max-width: 380px) {
   .practice-app[data-layout="mobile"] .bar-word { display: none; }
-  .practice-app[data-layout="mobile"] .bar-step .bar-measure { min-width: 40px; }
+  .practice-app[data-layout="mobile"] .bar-step .bar-measure-slot { min-width: 40px; }
+}
+/* Below any supported phone width (the bar already needs three rows there) the range keeps no room of its own. */
+@media (max-width: 340px) {
+  .practice-app[data-layout="mobile"] .bar-loop-range-sizer { display: none; }
 }
 .practice-app[data-layout="mobile"] .tempo-panel {
   top: auto; bottom: calc(100% + 8px); left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
