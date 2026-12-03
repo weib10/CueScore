@@ -248,6 +248,10 @@ test("the library holds still while the 管理資料夾 dialog opens and closes"
   await openLibrary(page);
   const library = page.locator("main.library-app");
   const open = page.getByRole("button", { name: "管理資料夾", exact: true });
+  // Start scrolled down the way a finger leaves the page (the button just inside the top of the screen), so a
+  // dialog that resets or shifts the scroll position moves every row and is caught, not only a page at the top.
+  await open.evaluate((button) => window.scrollTo(0, button.getBoundingClientRect().top + window.scrollY - 8));
+  expect(await page.evaluate(() => window.scrollY), "the library is scrolled before the dialog opens").toBeGreaterThan(0);
   const dialog = page.getByRole("dialog", { name: "我的資料夾" });
   await tap(library, open, {
     message: "opening 管理資料夾",
