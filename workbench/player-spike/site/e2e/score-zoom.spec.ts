@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
-  drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject, openDrawerTab, openSong, openSongFromLibrary, songWithPages, test,
+  chooseWholePage, drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject, openDrawerTab, openSong, openSongFromLibrary,
+  songWithPages, test,
 } from "./fixtures";
 
 // Score zoom (樂譜大小): 75 / 100 / 125 / 150 % on the iPad and phone, set in the drawer's 練習與譜面 tab.
@@ -24,7 +25,7 @@ async function closeDrawer(page: Page): Promise<void> {
 }
 
 /** Open the drawer, pick a score size (and optionally the display mode) and close the drawer again. */
-async function chooseZoom(page: Page, zoom: Zoom | 100, mode?: "整頁" | "連續"): Promise<void> {
+async function chooseZoom(page: Page, zoom: Zoom | 100, mode?: "整頁" | "符合寬度"): Promise<void> {
   await openDrawerTab(page, "練習與譜面");
   if (mode) {
     await page.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: mode, exact: true }).click();
@@ -78,7 +79,7 @@ test.describe("score zoom on the iPad and phone", () => {
 
   test("at 150% the page is wider than the score area, which scrolls sideways and nothing else does", async ({ page }) => {
     await openSong(page, songWithPages(3));
-    await chooseZoom(page, 150, "連續");
+    await chooseZoom(page, 150, "符合寬度");
     await expect(scoreViewport(page)).toHaveAttribute("data-score-zoom", "150");
 
     const metrics = await page.evaluate(() => {
@@ -109,6 +110,8 @@ test.describe("score zoom on the iPad and phone", () => {
 
   for (const zoom of levels) {
     test(`in whole-page mode ${zoom}% sizes the page against its 100% box`, async ({ page }) => {
+      // An iPad held sideways opens in fit width by itself: choose whole page for this song first.
+      await chooseWholePage(page, songWithPages(3));
       await openSong(page, songWithPages(3));
       const atHundred = await widthOf(pageBox(page));
       await chooseZoom(page, zoom);
@@ -122,7 +125,7 @@ test.describe("score zoom on the iPad and phone", () => {
 
     test(`in continuous mode ${zoom}% sets the page width to ${zoom}% exactly`, async ({ page }) => {
       await openSong(page, songWithPages(3));
-      await chooseZoom(page, 100, "連續");
+      await chooseZoom(page, 100, "符合寬度");
       const atHundred = await widthOf(pageBox(page));
       await chooseZoom(page, zoom);
       expect(await widthOf(pageBox(page)) / atHundred).toBeCloseTo(zoom / 100, 2);
@@ -146,10 +149,11 @@ test.describe("score zoom on the iPad and phone", () => {
       await openSong(page, songWithPages(3));
       await chooseZoom(page, zoom);
       const drift = await page.evaluate(() => {
-        const box = document.querySelector(".pdf-page-slot:not(.is-hidden-page) .pdf-page:not(.is-loading)")!.getBoundingClientRect();
         const worst: string[] = [];
         const spots = Array.from(document.querySelectorAll<HTMLElement>(".pdf-page-slot:not(.is-hidden-page) .measure-hotspot"));
         for (const spot of spots) {
+          // Each hotspot against its own page: fit width (an iPad held sideways) stacks every page.
+          const box = spot.closest(".pdf-page")!.getBoundingClientRect();
           const rect = spot.getBoundingClientRect();
           const wanted = { left: parseFloat(spot.style.left) / 100, top: parseFloat(spot.style.top) / 100, width: parseFloat(spot.style.width) / 100, height: parseFloat(spot.style.height) / 100 };
           const got = { left: (rect.left - box.left) / box.width, top: (rect.top - box.top) / box.height, width: rect.width / box.width, height: rect.height / box.height };
@@ -189,10 +193,11 @@ test.describe("score zoom on the iPad and phone", () => {
     await expect(scoreViewport(page)).toHaveAttribute("data-score-zoom", "150");
   });
 
-  for (const mode of ["整頁", "連續"] as const) {
+  for (const mode of ["整頁", "符合寬度"] as const) {
     test(`changing the size keeps the current measure in view (${mode})`, async ({ page }) => {
+      if (mode === "整頁") await chooseWholePage(page, songWithPages(3));
       await openSong(page, songWithPages(3));
-      if (mode === "連續") await chooseZoom(page, 100, "連續");
+      if (mode === "符合寬度") await chooseZoom(page, 100, "符合寬度");
       const target = 8;
       const hotspot = page.getByRole("button", { name: `跳到第 ${target} 小節`, exact: true });
       await hotspot.click();

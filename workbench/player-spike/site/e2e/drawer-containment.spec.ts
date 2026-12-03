@@ -7,7 +7,7 @@ const scoreViewport = (page: Page) => page.locator(".score-viewport");
 
 async function chooseContinuous150(page: Page): Promise<void> {
   await openDrawerTab(page, "練習與譜面");
-  await page.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "連續", exact: true }).click();
+  await page.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "符合寬度", exact: true }).click();
   const zoom = page.getByRole("group", { name: "樂譜大小", exact: true }).getByRole("button", { name: "150%", exact: true });
   await zoom.click();
   await expect(zoom).toHaveAttribute("aria-pressed", "true");

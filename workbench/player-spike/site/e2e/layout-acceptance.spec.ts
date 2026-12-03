@@ -255,11 +255,12 @@ test("rotating the iPad keeps the player mounted and playing", async ({ page }, 
   test.skip(!testInfo.project.name.endsWith("-ipad-landscape"), "rotation starts from the iPad landscape viewport");
   expectKnownIssue(testInfo, "rotation-keeps-player");
   await openSong(page, songWithPages(3));
+  await expect(page.locator(".score-viewport .pdf-document"), "an iPad held sideways opens in fit width").toHaveClass(/mode-continuous/);
 
   // An expando property survives only as long as the DOM node does; a remount replaces the node.
   const tagged = await page.evaluate(() => {
     const names: string[] = [];
-    for (const selector of ["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section", ".youtube-player-shell"]) {
+    for (const selector of ["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section", ".youtube-player-shell", ".score-header", ".bar-loop"]) {
       const element = document.querySelector(selector) as (Element & { cuescoreMountTag?: string }) | null;
       if (!element) continue;
       element.cuescoreMountTag = selector;
@@ -267,7 +268,9 @@ test("rotating the iPad keeps the player mounted and playing", async ({ page }, 
     }
     return names;
   });
-  expect(tagged, "elements tagged before rotating").toEqual(expect.arrayContaining(["aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section"]));
+  expect(tagged, "elements tagged before rotating").toEqual(expect.arrayContaining([
+    "aside.control-panel", ".score-viewport", ".score-viewport .pdf-document", ".youtube-section", ".score-header", ".bar-loop",
+  ]));
 
   // Playwright's WebKit build for Windows has no Web Audio: check identity only there, as the play test does.
   const hasWebAudio = await page.evaluate(() => typeof window.AudioContext === "function");
@@ -289,6 +292,8 @@ test("rotating the iPad keeps the player mounted and playing", async ({ page }, 
     )), tagged);
     expect(lost, `elements replaced after resizing to ${size.width}×${size.height}`).toEqual([]);
     await expect(page.locator("main.practice-app")).toHaveAttribute("data-layout", "tablet");
+    // No fit has been chosen, so the score follows the device: fit width sideways, whole page upright.
+    await expect(page.locator(".score-viewport .pdf-document")).toHaveClass(size.width > size.height ? /mode-continuous/ : /mode-page/);
     if (hasWebAudio) {
       await expect(playButton, `still playing at ${size.width}×${size.height}`).toHaveAttribute("aria-label", "暫停樂譜");
       await expect.poll(async () => Number(await position.inputValue()), { message: "the score position keeps moving" }).toBeGreaterThan(before);

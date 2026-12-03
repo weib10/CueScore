@@ -1,5 +1,5 @@
 import {
-  expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers,
+  chooseWholePage, expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers,
   openLibrary, openSong, readOnlySongs, songCard, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
@@ -22,6 +22,8 @@ test("library has no horizontal overflow", async ({ page }, testInfo) => {
 
 test("opening the three-page song loads page 1", async ({ page }) => {
   const song = songWithPages(3);
+  // The page turner is whole-page mode's; an iPad held sideways opens in fit width unless whole page is chosen.
+  await chooseWholePage(page, song);
   await openSong(page, song);
   await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText(`第 1 / ${song.pages} 頁`);
 });
@@ -45,6 +47,7 @@ test("play then pause switches the transport state", async ({ page }, testInfo) 
 test("next page shows page 2", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "page-turn");
   const song = songWithPages(3);
+  await chooseWholePage(page, song);
   await openSong(page, song);
   const pager = page.getByRole("navigation", { name: "分頁切換" });
   await expect(pager).toContainText(`第 1 / ${song.pages} 頁`);

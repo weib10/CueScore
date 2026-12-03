@@ -1,0 +1,383 @@
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import {
+  backToLibrary, chooseWholePage, drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject,
+  openDrawerTab, openSong, songWithPages, test, type FixtureSong,
+} from "./fixtures";
+
+// Reading and controls on the iPad and phone (UX package 乙): the 譜面 menu at the top of the score, the
+// whole-page / fit-width default, the 循環 group, the tempo panel and the phone's top line.
+
+const isPhoneProject = (testInfo: TestInfo) => testInfo.project.name.endsWith("-phone");
+
+const scoreViewport = (page: Page) => page.locator(".score-viewport");
+const scoreDocument = (page: Page) => page.locator(".score-viewport .pdf-document");
+const menuButton = (page: Page) => page.getByRole("button", { name: /^譜面/ });
+const scoreMenu = (page: Page) => page.getByRole("dialog", { name: "譜面設定" });
+const bar = (page: Page) => page.locator("header.topbar");
+const tempoButton = (page: Page) => bar(page).getByRole("button", { name: /^速度 \d+ BPM$/ });
+const tempoPanel = (page: Page) => page.getByRole("dialog", { name: "調整速度" });
+const loopGroup = (page: Page) => bar(page).getByRole("group", { name: "樂譜 A–B 循環", exact: true });
+
+/** The BPM the bar shows. */
+async function barBpm(page: Page): Promise<number> {
+  return Number(await bar(page).locator(".bar-bpm-value b").textContent());
+}
+
+/** Wait for the smooth scroll that follows a change to stop. */
+async function scrollSettled(page: Page): Promise<void> {
+  let last = "";
+  await expect.poll(async () => {
+    const now = await scoreViewport(page).evaluate((element) => `${element.scrollLeft},${element.scrollTop}`);
+    const same = now === last;
+    last = now;
+    return same;
+  }, { intervals: [150, 150, 150, 250], message: "the score has stopped scrolling" }).toBe(true);
+}
+
+/** Whether the current-bar box sits wholly inside the score area's visible box. */
+function currentMeasureInView(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const area = document.querySelector(".score-viewport")!.getBoundingClientRect();
+    const spot = Array.from(document.querySelectorAll(".measure-hotspot.is-current")).find((element) => element.getBoundingClientRect().width > 0);
+    if (!spot) return false;
+    const box = spot.getBoundingClientRect();
+    return box.left >= area.left - 1 && box.right <= area.right + 1 && box.top >= area.top - 1 && box.bottom <= area.bottom + 1;
+  });
+}
+
+async function expectCurrentMeasureInView(page: Page, when: string): Promise<void> {
+  await expect.poll(() => currentMeasureInView(page), { message: `the current measure is in the score area ${when}` }).toBe(true);
+  await scrollSettled(page);
+  expect(await currentMeasureInView(page), `still in view once the scroll stopped, ${when}`).toBe(true);
+}
+
+/** In whole-page mode: turn to page 3 and make its measure 20 current. */
+async function goToMeasure20(page: Page): Promise<void> {
+  const pager = page.getByRole("navigation", { name: "分頁切換" });
+  await pager.getByRole("button", { name: "下一頁" }).click();
+  await pager.getByRole("button", { name: "下一頁" }).click();
+  await expectPageImageLoaded(page, 3);
+  await page.getByRole("button", { name: "跳到第 20 小節", exact: true }).click();
+  await expect(page.locator(".bar-measure")).toHaveText("第 20 小節");
+}
+
+async function openScoreMenu(page: Page): Promise<Locator> {
+  await menuButton(page).click();
+  await expect(menuButton(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(scoreMenu(page)).toBeVisible();
+  return scoreMenu(page);
+}
+
+/** Every listed control: at least 44×44, wholly inside the window, and the topmost element at its centre. */
+function controlProblems(page: Page, controls: Array<{ name: string; locator: Locator }>): Promise<string[]> {
+  return Promise.all(controls.map(async ({ name, locator }) => {
+    await expect(locator, name).toBeVisible();
+    return locator.evaluate((element, label) => {
+      const box = element.getBoundingClientRect();
+      const problems: string[] = [];
+      if (box.width < 44 || box.height < 44) problems.push(`${label}: ${Math.round(box.width)}×${Math.round(box.height)}`);
+      if (box.left < -0.5 || box.top < -0.5 || box.right > window.innerWidth + 0.5 || box.bottom > window.innerHeight + 0.5) {
+        problems.push(`${label}: outside the window (${Math.round(box.left)},${Math.round(box.top)})–(${Math.round(box.right)},${Math.round(box.bottom)})`);
+      }
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!top || (top !== element && !element.contains(top))) problems.push(`${label}: covered by ${top?.tagName.toLowerCase()}.${top?.className}`);
+      return problems.join("; ");
+    }, name);
+  })).then((found) => found.filter(Boolean));
+}
+
+/** Every visible button inside `container` smaller than 44×44 CSS px. */
+function smallButtonsIn(container: Locator): Promise<string[]> {
+  return container.evaluate((root) => Array.from(root.querySelectorAll("button"))
+    .filter((button) => button.checkVisibility() && !button.disabled)
+    .map((button) => ({ label: button.getAttribute("aria-label") ?? button.textContent?.trim(), box: button.getBoundingClientRect() }))
+    .filter(({ box }) => box.width < 44 || box.height < 44)
+    .map(({ label, box }) => `${label}: ${Math.round(box.width)}×${Math.round(box.height)}`));
+}
+
+test.describe("the iPad and phone player", () => {
+  // eslint-disable-next-line no-empty-pattern -- Playwright needs the destructured first argument
+  test.beforeEach(({}, testInfo) => {
+    test.skip(!isTouchProject(testInfo), "the 譜面 menu, the bar and its popovers belong to the iPad and phone layouts");
+  });
+
+  test("the 譜面 menu switches whole page and fit width, keeps the current measure in view, and the drawer agrees", async ({ page }) => {
+    const song = songWithPages(3);
+    await chooseWholePage(page, song);
+    await openSong(page, song);
+    await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+    await goToMeasure20(page);
+
+    const menu = await openScoreMenu(page);
+    const fit = menu.getByRole("group", { name: "譜面顯示", exact: true });
+    await expect(fit.getByRole("button", { name: "整頁", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await fit.getByRole("button", { name: "符合寬度", exact: true }).click();
+    await expect(fit.getByRole("button", { name: "符合寬度", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(scoreDocument(page)).toHaveClass(/mode-continuous/);
+    await menu.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(scoreMenu(page)).toHaveCount(0);
+    await expect(menuButton(page)).toBeFocused();
+    await expectCurrentMeasureInView(page, "after switching to fit width");
+    await expect(page.locator(".bar-measure")).toHaveText("第 20 小節");
+
+    // The drawer's 練習與譜面 tab shows the same state, and changing it there changes the menu.
+    await openDrawerTab(page, "練習與譜面");
+    const drawerFit = drawer(page).getByRole("group", { name: "樂譜顯示模式", exact: true });
+    await expect(drawerFit.getByRole("button", { name: "符合寬度", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await drawerFit.getByRole("button", { name: "整頁", exact: true }).click();
+    await page.getByRole("button", { name: "關閉控制抽屜", exact: true }).filter({ visible: true }).click();
+    await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+    await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText("第 3 / 3 頁");
+    await expectCurrentMeasureInView(page, "after switching back to whole page");
+    await expect((await openScoreMenu(page)).getByRole("group", { name: "譜面顯示", exact: true }).getByRole("button", { name: "整頁", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+
+    // The choice is stored for this song.
+    const stored = await page.evaluate((id) => JSON.parse(localStorage.getItem(`practice-settings:${id}`) ?? "null"), song.id);
+    expect(stored).toMatchObject({ version: 6, displayMode: "page" });
+  });
+
+  test("the 譜面 menu switches the score source and its size, with the drawer showing the same", async ({ page }) => {
+    const song = songWithPages(3);
+    await chooseWholePage(page, song);
+    await openSong(page, song);
+    await goToMeasure20(page);
+
+    const menu = await openScoreMenu(page);
+    const source = menu.getByRole("group", { name: "譜面來源", exact: true });
+    await expect(source.getByRole("button", { name: "原始 PDF", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await menu.getByRole("group", { name: "譜面大小", exact: true }).getByRole("button", { name: "125%", exact: true }).click();
+    await expect(scoreViewport(page)).toHaveAttribute("data-score-zoom", "125");
+    await source.getByRole("button", { name: "辨識譜", exact: true }).click();
+    await expect(source.getByRole("button", { name: "辨識譜", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+    // The recognized draft has one way to show: the menu offers no fit or size there.
+    await expect(menu.getByRole("group", { name: "譜面顯示", exact: true })).toHaveCount(0);
+    await expect(menu.getByRole("group", { name: "譜面大小", exact: true })).toHaveCount(0);
+    // A tap beside the menu closes it and reaches nothing underneath.
+    await page.mouse.click(5, (page.viewportSize()?.height ?? 800) / 2);
+    await expect(scoreMenu(page)).toHaveCount(0);
+    await expect(page.locator(".bar-measure")).toHaveText("第 20 小節");
+    await expectCurrentMeasureInView(page, "in the recognized score");
+
+    await openDrawerTab(page, "練習與譜面");
+    const drawerSource = drawer(page).getByRole("group", { name: "樂譜來源切換", exact: true });
+    await expect(drawerSource.getByRole("button", { name: "辨識譜", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await drawerSource.getByRole("button", { name: "原始 PDF", exact: true }).click();
+    await page.getByRole("button", { name: "關閉控制抽屜", exact: true }).filter({ visible: true }).click();
+    await expect(page.getByRole("img", { name: "樂譜第 3 頁", exact: true })).toBeVisible();
+    await expect(scoreViewport(page)).toHaveAttribute("data-score-zoom", "125");
+    await expectCurrentMeasureInView(page, "back in the original score");
+    const reopened = await openScoreMenu(page);
+    await expect(reopened.getByRole("group", { name: "譜面來源", exact: true }).getByRole("button", { name: "原始 PDF", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(reopened.getByRole("group", { name: "譜面大小", exact: true }).getByRole("button", { name: "125%", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await expect(scoreMenu(page)).toHaveCount(0);
+  });
+
+  test("the 循環 group shows A, B and clear together and the range once both ends are set", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    const loop = loopGroup(page);
+    await expect(loop.getByText("循環", { exact: true })).toBeVisible();
+    await expect(loop.getByRole("button", { name: "清除循環", exact: true })).toBeDisabled();
+    await expect(loop.locator(".bar-loop-range")).toHaveCount(0);
+
+    const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
+    await next.click();
+    await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
+    await expect(loop.getByRole("button", { name: "A 起點第 2 小節", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(loop.locator(".bar-loop-range")).toHaveCount(0);
+    await next.click();
+    await next.click();
+    await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
+    await expect(loop.locator(".bar-loop-range")).toHaveText("第 2–4 小節");
+    await expect(loop.getByRole("button", { name: "B 終點第 4 小節", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+    expect(await controlProblems(page, [
+      { name: "loop A", locator: loop.getByRole("button", { name: /^A / }) },
+      { name: "loop B", locator: loop.getByRole("button", { name: /^B / }) },
+      { name: "clear loop", locator: loop.getByRole("button", { name: "清除循環", exact: true }) },
+      { name: "control drawer", locator: bar(page).getByRole("button", { name: "控制", exact: true }) },
+    ])).toEqual([]);
+    expect(await horizontalScrollers(page)).toEqual([]);
+
+    await loop.getByRole("button", { name: "清除循環", exact: true }).click();
+    await expect(loop.locator(".bar-loop-range")).toHaveCount(0);
+    await expect(loop.getByRole("button", { name: "A 設為起點", exact: true })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("the measure arrows hug the measure and differ from the BPM −/+", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    const steps = bar(page).getByRole("group", { name: "移動小節", exact: true });
+    await expect(steps.getByRole("button", { name: "上一小節", exact: true })).toBeVisible();
+    await expect(steps.locator(".bar-measure")).toHaveText("第 1 小節");
+    await steps.getByRole("button", { name: "下一小節", exact: true }).click();
+    await expect(steps.locator(".bar-measure")).toHaveText("第 2 小節");
+    const shapes = await page.evaluate(() => {
+      const radius = (selector: string) => getComputedStyle(document.querySelector(selector)!).borderRadius;
+      return { step: radius(".bar-step"), bpm: radius(".bar-bpm > button[aria-label='BPM 減一']") };
+    });
+    expect(shapes.step, "the arrows share one pill").not.toBe(shapes.bpm);
+  });
+
+  test("the BPM opens a tempo panel with steps of 5 and the original tempo", async ({ page }) => {
+    const song = songWithPages(3);
+    await openSong(page, song);
+    const original = await barBpm(page);
+    const measure = await page.locator(".bar-measure").textContent();
+
+    await tempoButton(page).click();
+    await expect(tempoButton(page)).toHaveAttribute("aria-expanded", "true");
+    const panel = tempoPanel(page);
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole("button", { name: /原速/ })).toBeDisabled();
+    expect(await smallButtonsIn(panel), "tempo panel buttons under 44×44").toEqual([]);
+    expect(await controlProblems(page, [
+      { name: "−5", locator: panel.getByRole("button", { name: "BPM 減五", exact: true }) },
+      { name: "+5", locator: panel.getByRole("button", { name: "BPM 加五", exact: true }) },
+      { name: "done", locator: panel.getByRole("button", { name: "完成", exact: true }) },
+    ])).toEqual([]);
+    expect(await horizontalScrollers(page)).toEqual([]);
+
+    await panel.getByRole("button", { name: "BPM 加五", exact: true }).click();
+    await expect.poll(() => barBpm(page)).toBe(original + 5);
+    await panel.getByRole("button", { name: "BPM 減五", exact: true }).click();
+    await panel.getByRole("button", { name: "BPM 減五", exact: true }).click();
+    await expect.poll(() => barBpm(page)).toBe(original - 5);
+    await expect(panel.locator(".tempo-panel-value b")).toHaveText(String(original - 5));
+    // The bar's −/+ still step by one.
+    await bar(page).getByRole("button", { name: "BPM 加一", exact: true }).click();
+    await expect.poll(() => barBpm(page)).toBe(original - 4);
+    await panel.getByRole("button", { name: `回到原速 ${original} BPM`, exact: true }).click();
+    await expect.poll(() => barBpm(page)).toBe(original);
+    await expect(panel.getByRole("button", { name: /原速/ })).toBeDisabled();
+
+    await panel.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(tempoPanel(page)).toHaveCount(0);
+    await expect(tempoButton(page)).toBeFocused();
+
+    // Escape closes it too, and a tap beside it only closes it (the measure does not change).
+    await tempoButton(page).click();
+    await page.keyboard.press("Escape");
+    await expect(tempoPanel(page)).toHaveCount(0);
+    await tempoButton(page).click();
+    const box = (await scoreViewport(page).boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(tempoPanel(page)).toHaveCount(0);
+    await expect(page.locator(".bar-measure")).toHaveText(measure!);
+  });
+
+  test("opening the drawer closes an open popover", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    await tempoButton(page).click();
+    await expect(tempoPanel(page)).toBeVisible();
+    // The scrim takes the tap beside the panel: closing first is how the drawer button is reached.
+    await page.keyboard.press("Escape");
+    await menuButton(page).click();
+    await expect(scoreMenu(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await bar(page).getByRole("button", { name: "控制", exact: true }).click();
+    await expect(scoreMenu(page)).toHaveCount(0);
+    await expect(tempoPanel(page)).toHaveCount(0);
+  });
+
+  test("the new controls are at least 44×44, on screen and uncovered, with the menu's buttons too", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    const controls = [
+      { name: "譜面", locator: menuButton(page) },
+      { name: "BPM value", locator: tempoButton(page) },
+      { name: "previous measure", locator: bar(page).getByRole("button", { name: "上一小節", exact: true }) },
+      { name: "next measure", locator: bar(page).getByRole("button", { name: "下一小節", exact: true }) },
+      { name: "back to library", locator: page.getByRole("button", { name: "返回曲庫", exact: true }) },
+    ];
+    expect(await controlProblems(page, controls)).toEqual([]);
+    const menu = await openScoreMenu(page);
+    expect(await smallButtonsIn(menu), "譜面 menu buttons under 44×44").toEqual([]);
+    expect(await controlProblems(page, (await menu.getByRole("button").all()).map((locator, index) => ({ name: `menu button ${index + 1}`, locator })))).toEqual([]);
+    expect(await horizontalScrollers(page)).toEqual([]);
+  });
+});
+
+test.describe("whole page or fit width without a choice", () => {
+  /** Open the song with this stored practice-settings record (or none) and return the mode it shows. */
+  async function openWith(page: Page, song: FixtureSong, record: object | null): Promise<void> {
+    if (record) {
+      await page.addInitScript(([id, value]) => localStorage.setItem(`practice-settings:${id}`, value), [song.id, JSON.stringify(record)] as const);
+    }
+    await openSong(page, song);
+  }
+
+  test("an iPad held sideways opens in fit width; upright, the phone and the desktop open the whole page", async ({ page }, testInfo) => {
+    const song = songWithPages(1);
+    await openWith(page, song, null);
+    const sideways = testInfo.project.name.endsWith("-ipad-landscape");
+    await expect(scoreDocument(page)).toHaveClass(sideways ? /mode-continuous/ : /mode-page/);
+    if (sideways) {
+      // Fit width fills the score area instead of the desktop's 870px column.
+      const widths = await page.evaluate(() => ({
+        page: document.querySelector(".pdf-document .pdf-page")!.getBoundingClientRect().width,
+        area: (document.querySelector(".score-viewport") as HTMLElement).clientWidth,
+      }));
+      expect(widths.page, "the page is as wide as the score area allows").toBeGreaterThan(Math.min(870, widths.area - 40));
+      await expect(menuButton(page)).toContainText("符合寬度");
+    }
+    expect(await horizontalScrollers(page)).toEqual([]);
+  });
+
+  test("a stored choice wins over the default", async ({ page }, testInfo) => {
+    test.skip(!isTouchProject(testInfo), "the default differs from whole page only on the iPad");
+    const song = songWithPages(1);
+    const sideways = testInfo.project.name.endsWith("-ipad-landscape");
+    // Choose the mode this screen does not open in by itself.
+    await openWith(page, song, { version: 6, displayMode: sideways ? "page" : "continuous" });
+    await expect(scoreDocument(page)).toHaveClass(sideways ? /mode-page/ : /mode-continuous/);
+  });
+
+  test("an older build's saved settings and a BPM change do not count as a choice", async ({ page }, testInfo) => {
+    test.skip(!testInfo.project.name.endsWith("-ipad-landscape"), "the default is fit width only on the iPad held sideways");
+    const song = songWithPages(1);
+    // Every save of an older build wrote the mode on screen, which was "page" unless 連續 was picked.
+    await openWith(page, song, { version: 5, speed: 1, playbackBpm: 90, displayMode: "page" });
+    await expect(scoreDocument(page)).toHaveClass(/mode-continuous/);
+    await bar(page).getByRole("button", { name: "BPM 加一", exact: true }).click();
+    const stored = await page.evaluate((id) => JSON.parse(localStorage.getItem(`practice-settings:${id}`) ?? "null"), song.id);
+    expect(stored).toMatchObject({ version: 6, displayMode: null });
+    // Upright the same song shows the whole page: nothing was stored as a choice.
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+  });
+});
+
+test("the phone's top line has 「‹ 曲庫」 and a readable title; the bottom bar has only playing controls", async ({ page }, testInfo) => {
+  test.skip(!isPhoneProject(testInfo), "the phone layout");
+  const song = songWithPages(3);
+  await openSong(page, song);
+  const header = page.locator(".score-header");
+  const back = header.getByRole("button", { name: "返回曲庫", exact: true });
+  const title = header.getByRole("heading", { level: 1, name: song.title, exact: true });
+  await expect(back).toBeVisible();
+  await expect(title).toBeVisible();
+  await expect(bar(page).getByRole("button", { name: "返回曲庫" })).toBeHidden();
+  await expect(bar(page).getByRole("heading")).toBeHidden();
+
+  const boxes = await page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    return { header: box(".score-header"), viewport: box(".score-viewport"), bar: box("header.topbar"), title: box(".score-header-title") };
+  });
+  expect(boxes.header.bottom, "the top line is above the score").toBeLessThanOrEqual(boxes.viewport.top + 1);
+  expect(boxes.bar.top, "the bar is below the score").toBeGreaterThanOrEqual(boxes.viewport.bottom - 1);
+  expect(boxes.title.width, "the title has most of the line").toBeGreaterThan(180);
+  // The whole title is there to read (two lines at most before it is cut).
+  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+
+  await backToLibrary(page);
+});
+
+test("the desktop keeps its score toolbar and has no 譜面 line", async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), "the desktop layout");
+  await openSong(page, songWithPages(3));
+  await expect(page.locator(".score-header")).toBeHidden();
+  await expect(menuButton(page)).toBeHidden();
+  await expect(page.getByRole("group", { name: "樂譜顯示模式", exact: true }).filter({ visible: true }).getByRole("button", { name: "連續", exact: true })).toBeVisible();
+  await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+});

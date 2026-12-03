@@ -151,6 +151,17 @@ export async function openSongFromLibrary(page: Page, song: FixtureSong): Promis
   await expectPageImageLoaded(page, 1);
 }
 
+/**
+ * Before the page loads, store a whole-page (整頁) choice for this song unless one is stored already: for tests
+ * about whole-page mode, because without a choice an iPad held sideways opens a score in fit width (符合寬度).
+ */
+export async function chooseWholePage(page: Page, song: FixtureSong): Promise<void> {
+  await page.addInitScript((id) => {
+    const key = `practice-settings:${id}`;
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 6, displayMode: "page" }));
+  }, song.id);
+}
+
 /** The iPad and phone projects emulate a touch screen: (pointer: coarse) holds there, and the player has a bar and a drawer. */
 export const isTouchProject = (testInfo: TestInfo) => !testInfo.project.name.endsWith("-desktop");
 

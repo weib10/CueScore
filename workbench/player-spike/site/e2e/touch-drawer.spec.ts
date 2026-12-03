@@ -108,7 +108,7 @@ test("each drawer tab shows its own controls", async ({ page }, testInfo) => {
   await openDrawerTab(page, "練習與譜面");
   const status = panel("練習與譜面");
   await expect(status.getByRole("group", { name: "練習狀態", exact: true })).toBeVisible();
-  await expect(status.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "連續" })).toBeVisible();
+  await expect(status.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "符合寬度" })).toBeVisible();
   await expect(status.getByRole("switch", { name: /深色/ })).toBeVisible();
   await expect(status).toContainText("原始分部譜");
   await expect(page.locator(".youtube-section-toggle")).toBeHidden();
