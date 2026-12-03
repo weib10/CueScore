@@ -1,9 +1,9 @@
 import { PRACTICE_STATUS_OPTIONS, practiceStatusLabel, type PracticeStatus } from "./practiceStatus";
+import type { DisplayMode } from "./scoreFit";
 import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
 import { ThemeSwitch } from "./ThemeSwitch";
 
 type ScoreView = "real" | "recognized";
-type DisplayMode = "page" | "continuous";
 
 type PracticeScorePanelProps = {
   activePracticeStatus: PracticeStatus;
@@ -15,7 +15,6 @@ type PracticeScorePanelProps = {
   scoreView: ScoreView;
   hasRecognizedScore: boolean;
   totalPdfUrl?: string;
-  knownPageCount: number;
   displayMode: DisplayMode;
   zoom: ScoreZoom;
   /** Given only on the iPad and phone; without it the 樂譜大小 control is not drawn at all. */
@@ -26,8 +25,9 @@ type PracticeScorePanelProps = {
 };
 
 /**
- * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source, page
- * mode, the total score and the theme. On the desktop the same controls sit in the top bar
+ * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source, whole page
+ * or fit width, size, the total score and the theme. The score's 譜面 menu (ScoreViewMenu) sets
+ * the same state with the same words. On the desktop the same controls sit in the top bar
  * and the score toolbar, and this panel is hidden. Holds no state.
  */
 export function PracticeScorePanel({
@@ -39,7 +39,6 @@ export function PracticeScorePanel({
   scoreView,
   hasRecognizedScore,
   totalPdfUrl,
-  knownPageCount,
   displayMode,
   zoom,
   onZoomChange,
@@ -83,23 +82,24 @@ export function PracticeScorePanel({
               className={scoreView === "real" ? "active" : ""}
               aria-pressed={scoreView === "real"}
               onClick={() => onScoreViewChange("real")}
-            >真實樂譜</button>
+            >原始 PDF</button>
             <button
               type="button"
               className={scoreView === "recognized" ? "active" : ""}
               aria-pressed={scoreView === "recognized"}
               onClick={() => onScoreViewChange("recognized")}
-            >辨識樂譜</button>
+            >辨識譜</button>
           </div>
         )}
         {totalPdfUrl && <button type="button" className="quiet-button drawer-wide-button" onClick={onShowTotalScore}>查看總譜 PDF</button>}
       </section>
-      {(scoreView === "real" || !hasRecognizedScore) && knownPageCount !== 1 && (
+      {/* Fit width helps a one-page score too (a whole portrait page is small on a wide screen), so it is always offered. */}
+      {(scoreView === "real" || !hasRecognizedScore) && (
         <section className="control-card">
           <div className="section-heading"><span>樂譜顯示</span></div>
           <div className="segmented drawer-segmented" role="group" aria-label="樂譜顯示模式">
             <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
-            <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>連續</button>
+            <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>符合寬度</button>
           </div>
         </section>
       )}

@@ -137,6 +137,11 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
       : pageUrls.map((_, pageIndex) => pageIndex);
   const mountedPagesKey = pages.join(",");
   const currentPageStatus: PageLoadStatus = effectiveStatuses[currentPageIndex] ?? "loading";
+  // Stacked pages (fit width) start as placeholders and take their real height as they load, which moves
+  // everything below them: the current bar is centred again each time another page settles.
+  const settledPages = props.displayMode === "continuous"
+    ? pages.filter((pageIndex) => (effectiveStatuses[pageIndex] ?? "loading") !== "loading").length
+    : 0;
 
   const markPageStatus = useCallback((pageIndex: number, nextStatus: PageLoadStatus) => {
     setPageStatuses((prev) => (prev[pageIndex] === nextStatus ? prev : { ...prev, [pageIndex]: nextStatus }));
@@ -215,7 +220,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
         ?? window.document?.querySelector?.(visibleSelector);
     }
     if (hotspot) scrollMeasureIntoView(hotspot, props.zoom);
-  }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber, props.zoom]);
+  }, [currentPageIndex, currentPageStatus, pagesKey, props.currentMeasureId, props.displayMode, props.pageNumber, props.zoom, settledPages]);
 
   return (
     <div className={`pdf-document mode-${props.displayMode}`} ref={documentRef}>

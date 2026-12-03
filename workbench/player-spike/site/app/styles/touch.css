@@ -1,4 +1,5 @@
 .bar-controls,
+.score-header,
 .drawer-head,
 .drawer-message,
 .more-menu { display: none; }
@@ -31,7 +32,7 @@
 .practice-app:not([data-layout="desktop"]) .topbar .title-block h1 { font-size: 16px; }
 .practice-app:not([data-layout="desktop"]) .bar-controls { display: contents; }
 .bar-transport, .bar-bpm, .bar-loop { display: flex; align-items: center; gap: 4px; flex: none; }
-.bar-transport button, .bar-bpm button, .bar-loop button, .bar-drawer-toggle {
+.bar-transport > button, .bar-bpm > button, .bar-loop > button, .bar-drawer-toggle {
   min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid var(--line); border-radius: 12px;
   background: var(--dark-control, #f5f6f2); color: var(--ink); font-size: 14px; font-weight: 850; font-variant-numeric: tabular-nums;
 }
@@ -41,14 +42,47 @@
 }
 .bar-transport .play-button.is-loading { background: var(--teal-dark); }
 .bar-transport .play-button.is-waiting { background: var(--warm); }
-.bar-measure { flex: none; min-width: 70px; text-align: center; font-size: 14px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bar-bpm button { padding: 0; color: var(--teal-dark); font-size: 20px; }
-.bar-bpm-value { min-width: 44px; display: grid; justify-items: center; line-height: 1.05; font-variant-numeric: tabular-nums; }
+/* The measure steps: one pill with the arrows hugging 「第 N 小節」, unlike the BPM's round - and +. */
+.bar-step {
+  display: flex; align-items: center; flex: 0 1 auto; min-width: 0;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--paper);
+}
+.bar-step > button {
+  flex: none; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: var(--teal-dark); font-size: 26px; font-weight: 700; line-height: 1;
+}
+.bar-measure {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: center; font-size: 14px; font-weight: 850;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.bar-step .bar-measure { min-width: 60px; }
+.bar-bpm { position: relative; gap: 2px; }
+.bar-bpm > button { padding: 0; color: var(--teal-dark); font-size: 20px; }
+.bar-bpm > button:not(.bar-bpm-value) { border-radius: 50%; }
+.bar-bpm > .bar-bpm-value {
+  min-width: 48px; display: grid; justify-items: center; align-content: center; padding: 0 4px; line-height: 1.05;
+  border-color: transparent; background: transparent; color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.bar-bpm > .bar-bpm-value[aria-expanded="true"] { border-color: var(--teal); background: var(--mint); }
 .bar-bpm-value b { font-size: 17px; }
-.bar-bpm-value small, .bar-loop button small { color: var(--muted); font-size: 10px; font-weight: 800; }
-.bar-loop button { display: grid; place-items: center; align-content: center; padding: 0 6px; line-height: 1.05; font-weight: 900; }
-.bar-loop button.marked { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
-.bar-label-short { display: none; }
+.bar-bpm-value small, .bar-loop button small { color: var(--muted); font-size: 10px; font-weight: 800; white-space: nowrap; }
+/* 循環: A, B and clear read as one control under one label; a complete loop shows its range. */
+.bar-loop {
+  gap: 0; padding-inline-start: 10px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--dark-control, #f5f6f2); overflow: hidden;
+}
+.bar-loop-label { padding-inline-end: 6px; color: var(--muted); font-size: 12px; font-weight: 850; white-space: nowrap; }
+.bar-loop > button {
+  display: grid; place-items: center; align-content: center; padding: 0 6px; line-height: 1.05; font-weight: 900;
+  border: 0; border-inline-start: 1px solid var(--line); border-radius: 0; background: transparent;
+}
+.bar-loop > button.marked { background: var(--mint); color: var(--teal-dark); }
+.bar-loop > .bar-loop-clear { color: var(--muted); font-size: 15px; }
+.bar-loop.is-set { border-color: var(--teal); }
+.bar-loop-range {
+  align-self: stretch; display: flex; align-items: center; padding: 0 10px; border-inline-start: 1px solid var(--line);
+  background: var(--mint); color: var(--teal-dark); font-size: 13px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
 .bar-break { display: none; flex-basis: 100%; height: 0; }
 .bar-drawer-toggle { padding: 0 12px; border: 2px solid var(--teal); background: var(--paper); color: var(--teal-dark); }
 .bar-drawer-toggle[aria-expanded="true"] { background: var(--teal); color: var(--on-accent); }
@@ -56,9 +90,48 @@
 .practice-app:not([data-layout="desktop"]) .bar-bpm { order: 3; }
 .practice-app:not([data-layout="desktop"]) .bar-drawer-toggle { order: 4; }
 .practice-app:not([data-layout="desktop"]) .bar-break { order: 5; display: block; }
-.practice-app:not([data-layout="desktop"]) .bar-transport { order: 6; }
-.practice-app:not([data-layout="desktop"]) .bar-measure { order: 7; flex: 1 1 auto; }
+.practice-app:not([data-layout="desktop"]) .bar-transport { order: 6; flex: 0 1 auto; min-width: 0; }
 .practice-app:not([data-layout="desktop"]) .bar-loop { order: 8; }
+
+/* The line along the top of the score: the 譜面 button (and on the phone 「‹ 曲庫」 and the title). */
+.practice-app:not([data-layout="desktop"]) .score-header {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; position: relative;
+  padding: 6px max(12px, env(safe-area-inset-right)) 2px max(12px, env(safe-area-inset-left));
+}
+.score-header-back, .score-header-title { display: none; }
+.score-menu { position: relative; flex: none; }
+.score-menu-button {
+  min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); font-size: 14px; white-space: nowrap;
+}
+.score-menu-button b { color: var(--teal-dark); font-weight: 900; }
+.score-menu-summary { color: var(--muted); font-size: 13px; font-weight: 750; }
+.score-menu-caret { color: var(--teal-dark); font-size: 11px; }
+.score-menu-button[aria-expanded="true"] { border-color: var(--teal); background: var(--mint); }
+
+/* The 譜面 menu and the tempo panel. A tap beside one lands on the clear scrim and only closes it. */
+.popover-scrim { position: fixed; inset: 0; z-index: 30; background: transparent; }
+.popover-panel {
+  position: absolute; z-index: 31; display: grid; gap: 10px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink);
+  box-shadow: 0 14px 34px rgba(18, 45, 42, .3);
+}
+.popover-row { display: grid; gap: 5px; }
+.popover-label { color: var(--muted); font-size: 12px; font-weight: 850; letter-spacing: .08em; }
+.popover-panel .segmented button { flex: 1 1 0; padding-inline: 6px; white-space: nowrap; }
+.popover-note { margin: 0; color: var(--muted); font-size: 13px; }
+.popover-panel .popover-done { width: 100%; min-height: 44px; }
+.score-menu-panel { top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 24px)); }
+.tempo-panel { top: calc(100% + 8px); left: 50%; width: 248px; transform: translateX(-50%); }
+.tempo-panel-steps { display: grid; grid-template-columns: 64px minmax(0, 1fr) 64px; align-items: center; gap: 8px; }
+.tempo-panel-steps button {
+  min-height: 48px; border: 1px solid var(--line); border-radius: 12px; background: var(--dark-control, #f5f6f2);
+  color: var(--teal-dark); font-size: 17px; font-weight: 900; font-variant-numeric: tabular-nums;
+}
+.tempo-panel-value { display: grid; justify-items: center; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.tempo-panel-value b { font-size: 26px; }
+.tempo-panel-value small { color: var(--muted); font-size: 11px; font-weight: 800; }
+.popover-panel .tempo-panel-reset { width: 100%; min-height: 44px; font-weight: 800; }
 
 .practice-app:not([data-layout="desktop"]) { overflow: clip; }
 .practice-app:not([data-layout="desktop"]) .workspace { display: block; position: relative; flex: 1; min-height: 0; overflow: hidden; overflow: clip; }
@@ -73,7 +146,9 @@
 .score-viewport[data-score-zoom="75"] { --score-zoom: .75; }
 .score-viewport[data-score-zoom="125"] { --score-zoom: 1.25; }
 .score-viewport[data-score-zoom="150"] { --score-zoom: 1.5; }
-.practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-continuous { width: calc(min(100%, 870px) * var(--score-zoom)); }
+/* 符合寬度 fills the score area: the desktop's 870px cap would leave an iPad held sideways with wide margins. */
+.practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-continuous { width: 100%; }
+.practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-continuous { width: calc(100% * var(--score-zoom)); }
 .practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-page .pdf-page {
   width: calc(min(100cqw, 100cqh * var(--page-aspect, .707)) * var(--score-zoom)); max-width: none; max-height: none;
 }
@@ -124,7 +199,7 @@
 
 @media (orientation: landscape) {
   .practice-app[data-layout="tablet"] .topbar { flex-wrap: nowrap; }
-  .practice-app[data-layout="tablet"] :is(.bar-transport, .bar-measure, .bar-bpm, .bar-loop, .bar-drawer-toggle) { order: 3; flex: none; }
+  .practice-app[data-layout="tablet"] :is(.bar-transport, .bar-bpm, .bar-loop, .bar-drawer-toggle) { order: 3; flex: none; }
   .practice-app[data-layout="tablet"] .bar-break { display: none; }
   .practice-app[data-layout="tablet"] .control-panel {
     top: 0; left: auto; width: min(430px, 100%); height: auto; border-radius: 20px 0 0 20px;
@@ -139,14 +214,30 @@
   order: 1; padding: 8px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   border-top: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); border-bottom: 0; box-shadow: 0 -3px 14px rgba(39, 67, 62, .07);
 }
-.practice-app[data-layout="mobile"] .bar-label-long { display: none; }
-.practice-app[data-layout="mobile"] .bar-label-short { display: inline; }
-.practice-app[data-layout="mobile"] .back-button { padding: 0; font-size: 0; }
-.practice-app[data-layout="mobile"] .back-button::before { content: "‹"; font-size: 20px; }
-.practice-app[data-layout="mobile"] .topbar .title-block h1 { font-size: 15px; }
-.practice-app[data-layout="mobile"] .bar-measure { min-width: 0; font-size: 13px; }
-.practice-app[data-layout="mobile"] .bar-drawer-toggle { padding: 0 10px; }
-.practice-app[data-layout="mobile"] .score-viewport { padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 12px; }
+/* The phone: 「‹ 曲庫」 and the title move up to the score's top line; the bottom bar keeps the playing controls. */
+.practice-app[data-layout="mobile"] .topbar .back-button,
+.practice-app[data-layout="mobile"] .topbar .title-block { display: none; }
+.practice-app[data-layout="mobile"] .bar-transport { order: 1; }
+.practice-app[data-layout="mobile"] .bar-bpm { order: 2; position: static; margin-inline-start: auto; }
+.practice-app[data-layout="mobile"] .bar-break { order: 3; }
+.practice-app[data-layout="mobile"] .bar-loop { order: 4; }
+.practice-app[data-layout="mobile"] .bar-drawer-toggle { order: 5; margin-inline-start: auto; padding: 0 10px; }
+.practice-app[data-layout="mobile"] .bar-measure { font-size: 13px; }
+.practice-app[data-layout="mobile"] .bar-loop-range { padding: 0 8px; font-size: 12px; }
+.practice-app[data-layout="mobile"] .tempo-panel {
+  top: auto; bottom: calc(100% + 8px); left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
+}
+.practice-app[data-layout="mobile"] .score-header {
+  justify-content: flex-start; padding-top: max(6px, env(safe-area-inset-top)); padding-bottom: 6px;
+  border-bottom: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); background: var(--dark-panel, rgba(255, 254, 251, .95));
+}
+.practice-app[data-layout="mobile"] .score-header-back { order: 0; display: block; flex: none; padding: 0 12px; font-size: 14px; }
+.practice-app[data-layout="mobile"] .score-header-title {
+  display: -webkit-box; flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  font-size: 16px; line-height: 1.25; overflow-wrap: anywhere;
+}
+.practice-app[data-layout="mobile"] .score-menu-summary { display: none; }
+.practice-app[data-layout="mobile"] .score-viewport { padding-top: 4px; padding-bottom: 12px; }
 .practice-app[data-layout="mobile"] .control-panel { height: 62%; padding-bottom: 12px; }
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }

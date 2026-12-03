@@ -1,0 +1,71 @@
+import type { DisplayMode } from "./scoreFit";
+import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
+
+type ScoreViewMenuProps = {
+  id: string;
+  scoreView: "real" | "recognized";
+  hasRecognizedScore: boolean;
+  displayMode: DisplayMode;
+  zoom: ScoreZoom;
+  onScoreViewChange: (view: "real" | "recognized") => void;
+  onDisplayModeChange: (mode: DisplayMode) => void;
+  onZoomChange: (zoom: ScoreZoom) => void;
+  /** Closes the menu: 完成 and Escape give the focus back to the 譜面 button, a tap beside the menu does not. */
+  onClose: (refocus: boolean) => void;
+};
+
+/**
+ * The 譜面 menu under the score's 譜面 button (iPad and phone): which score, whole page or fit width, and the
+ * size. It sets the same state as the drawer's 練習與譜面 tab. Drawn only while open; a tap anywhere beside it
+ * closes it without reaching what is underneath. Holds no state.
+ */
+export function ScoreViewMenu({
+  id,
+  scoreView,
+  hasRecognizedScore,
+  displayMode,
+  zoom,
+  onScoreViewChange,
+  onDisplayModeChange,
+  onZoomChange,
+  onClose,
+}: ScoreViewMenuProps) {
+  const real = scoreView === "real" || !hasRecognizedScore;
+  return (
+    <>
+      <div className="popover-scrim" role="presentation" onClick={() => onClose(false)} />
+      <div className="popover-panel score-menu-panel" id={id} role="dialog" aria-label="譜面設定">
+        {hasRecognizedScore && (
+          <div className="popover-row">
+            <span className="popover-label">樂譜</span>
+            <div className="segmented" role="group" aria-label="譜面來源">
+              <button type="button" className={real ? "active" : ""} aria-pressed={real} onClick={() => onScoreViewChange("real")}>原始 PDF</button>
+              <button type="button" className={real ? "" : "active"} aria-pressed={!real} onClick={() => onScoreViewChange("recognized")}>辨識譜</button>
+            </div>
+          </div>
+        )}
+        {real && (
+          <>
+            <div className="popover-row">
+              <span className="popover-label">顯示</span>
+              <div className="segmented" role="group" aria-label="譜面顯示">
+                <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
+                <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>符合寬度</button>
+              </div>
+            </div>
+            <div className="popover-row">
+              <span className="popover-label">大小</span>
+              <div className="segmented" role="group" aria-label="譜面大小">
+                {ZOOM_LEVELS.map((level) => (
+                  <button type="button" key={level} className={zoom === level ? "active" : ""} aria-pressed={zoom === level} onClick={() => onZoomChange(level)}>{level}%</button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+        {!real && <p className="popover-note">辨識譜是草稿，只有一種顯示方式。</p>}
+        <button type="button" className="quiet-button popover-done" onClick={() => onClose(true)}>完成</button>
+      </div>
+    </>
+  );
+}

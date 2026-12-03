@@ -16,11 +16,17 @@ import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
+import {
+  effectiveDisplayMode, practiceSettingsVersion, storedDisplayModeChoice, type DisplayMode,
+} from "./scoreFit";
 import { effectiveZoom, readStoredZoom, writeStoredZoom, zoomAttribute, type ScoreZoom } from "./scoreZoom";
+import { ScoreHeader } from "./ScoreHeader";
 import { ScoreToolbar } from "./ScoreToolbar";
+import { ScoreViewMenu } from "./ScoreViewMenu";
 import { ScreenAwakeTip } from "./ScreenAwakeTip";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { TempoCard } from "./TempoCard";
+import { TempoPopover } from "./TempoPopover";
 import { TotalScoreReview } from "./TotalScoreReview";
 import { normalizePracticeStatus, type PracticeStatus } from "./practiceStatus";
 import {
@@ -43,6 +49,7 @@ import {
   type YouTubeLibrary,
 } from "./youtubeTypes";
 import { useColumnCollapse } from "./useColumnCollapse";
+import { useLandscape } from "./useLandscape";
 import type { LayoutMode } from "./useLayoutMode";
 import { usePlayerShortcuts } from "./usePlayerShortcuts";
 import { useScreenAwake } from "./useScreenAwake";
@@ -95,7 +102,6 @@ const defaultSongData: PracticeSongData = {
   metronomeEvents,
 };
 
-const settingsVersion = 5;
 const defaultBackgroundVolume = .7;
 const minimumPlaybackBpm = 30;
 const maximumPlaybackBpm = 240;
@@ -203,6 +209,8 @@ export function PracticePlayer({
   const lastBackgroundVolumeRef = useRef(defaultBackgroundVolume);
   const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
+  const scoreMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const tempoButtonRef = useRef<HTMLButtonElement>(null);
 
   const allVideoIds = useMemo(() => orderedYouTubeVideoIds(youtubeLibrary), [youtubeLibrary]);
   const scoreVideoIds = useMemo(() => allVideoIds.filter((videoId) => (
@@ -231,7 +239,11 @@ export function PracticePlayer({
   const [metronomeError, setMetronomeError] = useState("");
   const [loopStart, setLoopStart] = useState<number | null>(null);
   const [loopEnd, setLoopEnd] = useState<number | null>(null);
-  const [displayMode, setDisplayMode] = useState<"page" | "continuous">("page");
+  // The whole-page / fit-width mode the person chose for this song, or null: then the screen's default applies
+  // (fit width on an iPad held sideways, whole page elsewhere), and it follows the device as it turns.
+  const [displayModeChoice, setDisplayModeChoice] = useState<DisplayMode | null>(null);
+  // Which popover of the iPad and phone layouts is open: the 譜面 menu or the bar's tempo panel; one at a time.
+  const [openPopover, setOpenPopover] = useState<"score" | "tempo" | null>(null);
   const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
   const [showTotalScore, setShowTotalScore] = useState(false);
@@ -269,6 +281,10 @@ export function PracticePlayer({
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("mix");
   const touchLayout = layoutMode !== "desktop";
   const scoreZoom = effectiveZoom(savedZoom, layoutMode);
+  const landscape = useLandscape();
+  const displayMode = effectiveDisplayMode(displayModeChoice, layoutMode, landscape);
+  // The popovers belong to the touch layouts' bar and score line, which the desktop hides.
+  const popover = touchLayout ? openPopover : null;
   // Desktop only: the collapsible right column and the keyboard shortcut help.
   const column = useColumnCollapse(layoutMode);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -338,11 +354,15 @@ export function PracticePlayer({
 
   const saveSettings = useCallback((next?: Partial<{
     speed: number; playbackBpm: number; clarinetVolume: number; backgroundVolume: number;
-    metronomeOn: boolean; displayMode: "page" | "continuous";
+    metronomeOn: boolean; displayMode: DisplayMode | null;
   }>) => {
-    const value = { version: settingsVersion, speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn, displayMode, ...next };
+    // displayMode is the person's choice only (null when they have not made one), never the screen's default.
+    const value = {
+      version: practiceSettingsVersion, speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn,
+      displayMode: displayModeChoice, ...next,
+    };
     localStorage.setItem(`practice-settings:${song.songId}`, JSON.stringify(value));
-  }, [speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn, displayMode, song.songId]);
+  }, [speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn, displayModeChoice, song.songId]);
 
   useEffect(() => {
     try {
@@ -350,9 +370,11 @@ export function PracticePlayer({
       if (!stored) {
         setSpeed(1);
         speedRef.current = 1;
+        setDisplayModeChoice(null);
         return;
       }
       const value = JSON.parse(stored);
+      setDisplayModeChoice(storedDisplayModeChoice(value));
       const savedBpm = typeof value.playbackBpm === "number"
         ? value.playbackBpm
         : typeof value.speed === "number" ? song.bpm * value.speed : song.bpm;
@@ -368,7 +390,6 @@ export function PracticePlayer({
         if (value.backgroundVolume > 0) lastBackgroundVolumeRef.current = value.backgroundVolume;
       }
       if (typeof value.metronomeOn === "boolean") setMetronomeOn(value.metronomeOn);
-      if (value.displayMode === "page" || value.displayMode === "continuous") setDisplayMode(value.displayMode);
     } catch { /* ignore device-local settings from an older build */ }
   }, [song.bpm, song.songId]);
 
@@ -882,6 +903,13 @@ export function PracticePlayer({
     if (localPlayingRef.current) void startEngineAt(beatRef.current);
   };
 
+  /** Close the open popover; `refocus` (完成, Escape) puts the focus back on the button that opened it. */
+  const closePopover = (refocus = false) => {
+    if (refocus) (popover === "tempo" ? tempoButtonRef : scoreMenuButtonRef).current?.focus({ preventScroll: true });
+    setOpenPopover(null);
+  };
+  const togglePopover = (which: "score" | "tempo") => setOpenPopover(popover === which ? null : which);
+
   const closeDrawer = useCallback(() => {
     // The drawer turns inert once closed: hand the focus back to the bar's 控制 button first.
     if (typeof document !== "undefined" && drawerRef.current?.contains(document.activeElement)) {
@@ -917,8 +945,8 @@ export function PracticePlayer({
     });
   };
 
-  const changeDisplayMode = (mode: "page" | "continuous") => {
-    setDisplayMode(mode);
+  const changeDisplayMode = (mode: DisplayMode) => {
+    setDisplayModeChoice(mode);
     saveSettings({ displayMode: mode });
   };
 
@@ -1007,7 +1035,8 @@ export function PracticePlayer({
     helpOpen: helpVisible,
     metronomeVisible: independentVisible,
     onEscape: () => {
-      if (helpVisible) setHelpOpen(false);
+      if (popover) closePopover(true);
+      else if (helpVisible) setHelpOpen(false);
       else if (independentVisible) closeIndependentMetronome();
       else if (touchLayout && drawerOpen) closeDrawer();
     },
@@ -1082,10 +1111,24 @@ export function PracticePlayer({
           onSetA={setA}
           onSetB={setB}
           onClearLoop={clearLoop}
+          tempoOpen={popover === "tempo"}
+          tempoId={`${idPrefix}-tempo`}
+          tempoButtonRef={tempoButtonRef}
+          onToggleTempo={() => togglePopover("tempo")}
+          tempoPopover={popover === "tempo" && (
+            <TempoPopover
+              id={`${idPrefix}-tempo`} playbackBpm={playbackBpm} songBpm={song.bpm}
+              onChangeBpm={changeBpm} onClose={closePopover}
+            />
+          )}
           drawerOpen={drawerOpen}
           drawerId={drawerId}
           drawerButtonRef={drawerButtonRef}
-          onToggleDrawer={() => (drawerOpen ? closeDrawer() : setDrawerOpen(true))}
+          onToggleDrawer={() => {
+            setOpenPopover(null);
+            if (drawerOpen) closeDrawer();
+            else setDrawerOpen(true);
+          }}
         />
       </PlayerTopBar>
 
@@ -1093,6 +1136,32 @@ export function PracticePlayer({
 
       <section className="workspace">
         <div className="score-panel">
+          <ScoreHeader
+            title={song.title}
+            onBack={onBack}
+            scoreView={scoreView}
+            hasRecognizedScore={hasRecognizedScore}
+            displayMode={displayMode}
+            zoom={scoreZoom}
+            menuOpen={popover === "score"}
+            menuId={`${idPrefix}-score-menu`}
+            menuButtonRef={scoreMenuButtonRef}
+            onToggleMenu={() => togglePopover("score")}
+          >
+            {popover === "score" && (
+              <ScoreViewMenu
+                id={`${idPrefix}-score-menu`}
+                scoreView={scoreView}
+                hasRecognizedScore={hasRecognizedScore}
+                displayMode={displayMode}
+                zoom={scoreZoom}
+                onScoreViewChange={setScoreView}
+                onDisplayModeChange={changeDisplayMode}
+                onZoomChange={changeScoreZoom}
+                onClose={closePopover}
+              />
+            )}
+          </ScoreHeader>
           <ScoreToolbar
             subtitle={song.subtitle}
             scoreView={scoreView}
@@ -1281,7 +1350,6 @@ export function PracticePlayer({
               scoreView={scoreView}
               hasRecognizedScore={hasRecognizedScore}
               totalPdfUrl={song.totalPdfUrl}
-              knownPageCount={knownPageCount}
               displayMode={displayMode}
               zoom={scoreZoom}
               onZoomChange={touchLayout ? changeScoreZoom : undefined}
