@@ -126,14 +126,17 @@ export function PlayerBarControls({
           disabled={loopStartMeasure === null && loopEndMeasure === null}
           onClick={onClearLoop}
         ><span aria-hidden="true">✕</span></button>
-        {/* The range's room is always there, as wide as the worst case (「第 888–888 小節」), and empty until
-            both ends are set: the label appearing must not push the rest of the bar sideways. */}
+        {/* The range's room is always there, as wide as the worst case (「第 888–888 小節」), so the label
+            appearing must not push the rest of the bar sideways. Until both ends are set it holds a quiet hint
+            naming the button to press next; the hint never adds width of its own (see .bar-loop-hint). */}
         <span className="bar-loop-slot">
           <span className="bar-loop-range-sizer" aria-hidden="true"><span className="bar-word">第 </span>888–888<span className="bar-word"> 小節</span></span>
-          {loopSet && (
+          {loopSet ? (
             <span className="bar-loop-range">
               <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
             </span>
+          ) : (
+            <span className="bar-loop-hint" aria-hidden="true">{loopStartMeasure === null ? "按 A 設起點" : "按 B 設終點"}</span>
           )}
         </span>
       </div>
