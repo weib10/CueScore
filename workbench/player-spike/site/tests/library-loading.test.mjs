@@ -9,6 +9,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test, { after } from "node:test";
 import { createHookRuntime, findByText, findElement, jsxRuntime } from "./hookRuntime.mjs";
+import { linkLibraryParts } from "./libraryParts.mjs";
 
 const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
 const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
@@ -163,9 +164,10 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   const practicePlayerType = function FakePracticePlayer() {};
   const practiceStatusModule = await compilePracticeStatusModule(context);
   const apiClientModule = await compileApiClientModule(context);
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(context, hooks)],
-    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime(inlineParts))],
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["../site/app/useLayoutMode", syntheticModule(context, { useLayoutMode: () => "desktop" })],
     ["../site/app/PracticePlayer", syntheticModule(context, {
@@ -202,6 +204,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
       },
     })],
   ]);
+  await linkLibraryParts(context, modules, inlineParts);
 
   const libraryModule = new vm.SourceTextModule(javascript, {
     context,

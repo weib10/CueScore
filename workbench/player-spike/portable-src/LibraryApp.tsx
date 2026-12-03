@@ -14,12 +14,10 @@ import {
   postYouTube,
   type ApiResult,
 } from "../site/app/apiClient";
-import { ThemeSwitch } from "../site/app/ThemeSwitch";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import { useLayoutMode } from "../site/app/useLayoutMode";
 import {
   normalizePracticeStatus,
-  PRACTICE_STATUS_OPTIONS,
   practiceStatusLabel,
   practiceStatusRank,
   type PracticeFilter,
@@ -38,6 +36,11 @@ import {
   type OmrMeasureMap,
   type SongManifest,
 } from "./songParser";
+import { LibraryHeader } from "./LibraryHeader";
+import { LibraryFilterBar } from "./LibraryFilterBar";
+import { LibrarySongCard } from "./LibrarySongCard";
+import { LibraryEmptyLibraryCard, LibraryNoMatchCard } from "./LibraryEmptyCard";
+import { LibraryHelpDialog, LibraryImportDialog, LibraryYouTubeDialog } from "./LibraryDialogs";
 
 type ApiSongs = {
   songs: SongManifest[];
@@ -254,13 +257,6 @@ const nextPaint = (): Promise<void> => new Promise((resolve) => {
   window.requestAnimationFrame(() => window.setTimeout(finish, 0));
   window.setTimeout(finish, 250);
 });
-
-function cardStatusBadge(song: SongManifest): { tone: string; label: string } {
-  if (song.status === "error" || song.status === "cancelled") return { tone: "error", label: "需要處理" };
-  if (busyStatuses.has(song.status)) return { tone: "busy", label: "處理中" };
-  const practiceStatus = normalizePracticeStatus(song.practiceStatus);
-  return { tone: practiceStatus, label: practiceStatusLabel(practiceStatus) };
-}
 
 export function LibraryApp() {
   // The one layout decision for the whole app: LibraryApp stays mounted on both screens.
@@ -940,39 +936,24 @@ export function LibraryApp() {
     </ErrorBoundary>
   );
 
+  const showHelpDialog = () => { setMoreMenuOpen(false); setShowHelp(true); };
+  const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
+
   return (
     <ErrorBoundary>
       <main className="library-app" data-layout={layoutMode}>
-      <header className="library-header">
-        <div className="brand-mark" aria-hidden="true">♬</div>
-        <div className="title-block"><p>單簧管練習室</p><h1>我的曲庫</h1></div>
-        <div className="library-actions">
-          {pairingCode && <div className="pairing-code"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
-          <button className="help-button" onClick={() => setShowHelp(true)}>？ 使用說明</button>
-          {canWrite && <button className="quiet-button" disabled={anyTaskRunning} onClick={openYouTubeSourceModal}>YouTube 清單</button>}
-          {canWrite && <button className="primary-button" disabled={anyTaskRunning} onClick={openImportModal}>＋ 新增樂譜</button>}
-          <ThemeSwitch />
-          {/* The phone layout folds help, the YouTube list and the theme into this disclosure; CSS shows one or the other. */}
-          <div className="more-menu" ref={moreMenuRef}>
-            <button
-              type="button"
-              className="quiet-button more-menu-button"
-              ref={moreMenuButtonRef}
-              aria-label="更多"
-              aria-expanded={moreMenuOpen}
-              aria-controls="cuescore-more-menu"
-              onClick={() => setMoreMenuOpen(!moreMenuOpen)}
-            >⋯</button>
-            {moreMenuOpen && (
-              <div className="more-menu-panel" id="cuescore-more-menu" role="group" aria-label="更多選項">
-                <button type="button" onClick={() => { setMoreMenuOpen(false); setShowHelp(true); }}>？ 使用說明</button>
-                {canWrite && <button type="button" disabled={anyTaskRunning} onClick={() => { setMoreMenuOpen(false); openYouTubeSourceModal(); }}>YouTube 清單</button>}
-                <ThemeSwitch />
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
+      <LibraryHeader
+        pairingCode={pairingCode}
+        canWrite={canWrite}
+        busy={anyTaskRunning}
+        moreMenuOpen={moreMenuOpen}
+        moreMenuRef={moreMenuRef}
+        moreMenuButtonRef={moreMenuButtonRef}
+        onToggleMoreMenu={() => setMoreMenuOpen(!moreMenuOpen)}
+        onShowHelp={showHelpDialog}
+        onOpenYouTube={openYouTubeFromHeader}
+        onOpenImport={openImportModal}
+      />
 
       <section className="library-content">
         {!pairingRequired && <div className="library-intro">
@@ -1016,139 +997,33 @@ export function LibraryApp() {
         </form>}
 
         {libraryLoaded && !pairingRequired && songs.length > 0 && (
-          <div className="practice-filter-bar" role="group" aria-label="依練習狀態篩選曲目">
-            {([
-              { value: "all" as const, label: "全部" },
-              ...PRACTICE_STATUS_OPTIONS,
-            ]).map((option) => (
-              <button
-                type="button"
-                key={option.value}
-                className={`practice-filter-pill${practiceFilter === option.value ? " active" : ""}`}
-                aria-pressed={practiceFilter === option.value}
-                onClick={() => setPracticeFilter(option.value)}
-              >
-                <span>{option.label}</span>
-                <b>{practiceCounts[option.value]}</b>
-              </button>
-            ))}
-          </div>
+          <LibraryFilterBar practiceFilter={practiceFilter} practiceCounts={practiceCounts} onPracticeFilter={setPracticeFilter} />
         )}
 
         {libraryLoaded && !pairingRequired && <div className="song-grid">
-          {!songs.length && <article className="song-card empty-card">
-            <div className="song-card-head">
-              <div className="song-cover"><span>開始</span><b>♬</b></div>
-              <div className="song-info"><small>私人曲庫目前是空的</small><h3>加入第一份 Clarinet 3 樂譜</h3><p>PDF 只會保存在執行練習室的 PC。</p></div>
-            </div>
-            {canWrite && <button className="card-play" disabled={anyTaskRunning} onClick={openImportModal}>＋ 新增樂譜</button>}
-          </article>}
+          {!songs.length && <LibraryEmptyLibraryCard canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
-          {songs.length > 0 && !visibleSongs.length && <article className="song-card empty-card">
-            <div className="song-card-head">
-              <div className="song-cover"><span>篩選</span><b>♪</b></div>
-              <div className="song-info"><small>沒有符合的曲目</small><h3>「{practiceStatusLabel(practiceFilter as PracticeStatus)}」目前沒有曲目</h3><p>可以在曲目卡片上切換練習狀態，或切回「全部」查看所有樂譜。</p></div>
-            </div>
-            <button type="button" className="card-play" onClick={() => setPracticeFilter("all")}>顯示全部曲目</button>
-          </article>}
+          {songs.length > 0 && !visibleSongs.length && <LibraryNoMatchCard practiceFilter={practiceFilter} onShowAll={() => setPracticeFilter("all")} />}
 
-          {visibleSongs.map((song) => {
-            const cardBusy = pendingAction?.songId === song.id || importingBackgroundId === song.id;
-            const cardLocked = anyTaskRunning;
-            const practiceStatus = normalizePracticeStatus(song.practiceStatus);
-            const badge = cardStatusBadge(song);
-            const selectedPart = song.clarinetPartId
-              ? song.detectedParts?.find((part) => part.id === song.clarinetPartId)
-              : undefined;
-            const partSelectId = `cuescore-part-${song.id}`;
-            const backgroundInputId = `cuescore-background-${song.id}`;
-            return (
-              <article className={`song-card${practiceStatus === "archived" ? " is-archived" : ""}`} key={song.id}>
-                <div className="song-card-head">
-                  <div className="song-cover"><span>{song.pageUrls?.length || "–"} 頁</span><b>♪</b></div>
-                  <div className="song-info">
-                    <div className="song-info-head">
-                      <small>Clarinet 3</small>
-                      <span className={`song-status ${badge.tone}`}>{badge.label}</span>
-                    </div>
-                    <h3>{song.title}</h3>
-                    <p>{song.statusText}</p>
-                  </div>
-                </div>
-                {busyStatuses.has(song.status) && <div className="processing-line"><span /></div>}
-                {canWrite && !busyStatuses.has(song.status) && (
-                  <div className="segmented practice-status-switch card-practice-switch" role="group" aria-label={`${song.title} 練習狀態`}>
-                    {PRACTICE_STATUS_OPTIONS.map((option) => (
-                      <button
-                        type="button"
-                        key={option.value}
-                        className={practiceStatus === option.value ? `active is-${option.value}` : ""}
-                        aria-pressed={practiceStatus === option.value}
-                        disabled={cardLocked}
-                        onClick={() => {
-                          if (option.value !== practiceStatus) void setPracticeStatus(song, option.value);
-                        }}
-                      >{option.label}</button>
-                    ))}
-                  </div>
-                )}
-                {song.totalMusicXml && <p className="background-status">{song.backgroundStatus || "總譜背景已加入，可與 Clarinet 3 同時播放"}</p>}
-                {canWrite && song.totalMusicXml && Boolean(song.detectedParts?.length) && (
-                  <label className="part-picker" htmlFor={partSelectId}>
-                    <span>
-                      {selectedPart
-                        ? `Clarinet 3 聲部（目前：${selectedPart.name}，可隨時切換）`
-                        : song.clarinetPartId
-                          ? "Clarinet 3 聲部（可隨時切換）"
-                          : "總譜裡哪一軌是 Clarinet 3？"}
-                    </span>
-                    <select
-                      id={partSelectId}
-                      name={`clarinetPart-${song.id}`}
-                      value={song.clarinetPartId ?? ""}
-                      disabled={cardLocked}
-                      onChange={(event) => void selectClarinetPart(song, event.target.value)}
-                    >
-                      <option value="" disabled>請選擇聲部</option>
-                      {song.detectedParts?.map((part) => <option value={part.id} key={part.id}>{part.name}{part.abbreviation ? `（${part.abbreviation}）` : ""}</option>)}
-                    </select>
-                  </label>
-                )}
-                {song.error && <p className="song-error">{song.error}</p>}
-                <div className="card-actions">
-                  {song.totalPdf && <button disabled={cardLocked} onClick={() => setReviewScore(song)}>查看總譜 PDF</button>}
-                  <button
-                    className={`card-play${openingSongId === song.id ? " is-loading" : ""}`}
-                    disabled={!song.musicXml || busyStatuses.has(song.status) || cardLocked}
-                    aria-busy={openingSongId === song.id}
-                    onClick={() => void openImportedSong(song)}
-                  >{openingSongId === song.id ? "正在開啟…" : "開啟練習"}</button>
-                  {canWrite && ["review", "confirmed"].includes(song.status) && (
-                    <label className={`background-upload${cardLocked ? " is-disabled" : ""}`} htmlFor={backgroundInputId}>
-                      {importingBackgroundId === song.id ? "正在匯入總譜…" : song.totalMusicXml ? "更換總譜" : "加入總譜"}
-                      <input
-                        id={backgroundInputId}
-                        name={`background-${song.id}`}
-                        type="file"
-                        accept=".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml,application/vnd.recordare.musicxml"
-                        disabled={cardLocked}
-                        aria-label={`為${song.title}匯入總譜 MusicXML`}
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          event.currentTarget.value = "";
-                          if (file) void importBackground(song, file);
-                        }}
-                      />
-                    </label>
-                  )}
-                  {canWrite && busyStatuses.has(song.status) && <button className="danger-button" disabled={cardLocked} onClick={() => void manageSong(song, "cancel")}>取消辨識</button>}
-                  {canWrite && ["error", "cancelled"].includes(song.status) && <button disabled={cardLocked} onClick={() => void retrySong(song)}>重新辨識</button>}
-                  {canWrite && !busyStatuses.has(song.status) && <button className="danger-button" disabled={cardLocked} onClick={() => void manageSong(song, "delete")}>刪除曲目</button>}
-                </div>
-                {cardBusy && <p className="card-busy" role="status">{busyMessage}</p>}
-              </article>
-            );
-          })}
+          {visibleSongs.map((song) => (
+            <LibrarySongCard
+              key={song.id}
+              song={song}
+              canWrite={canWrite}
+              locked={anyTaskRunning}
+              busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
+              opening={openingSongId === song.id}
+              importingBackground={importingBackgroundId === song.id}
+              onPracticeStatus={(status) => void setPracticeStatus(song, status)}
+              onOpen={() => void openImportedSong(song)}
+              onReviewScore={() => setReviewScore(song)}
+              onSelectPart={(partId) => void selectClarinetPart(song, partId)}
+              onImportBackground={(file) => void importBackground(song, file)}
+              onCancel={() => void manageSong(song, "cancel")}
+              onRetry={() => void retrySong(song)}
+              onDelete={() => void manageSong(song, "delete")}
+            />
+          ))}
         </div>}
       </section>
 
@@ -1167,55 +1042,33 @@ export function LibraryApp() {
       )}
 
       {showImport && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !importing) closeImportModal(); }}>
-          <form className="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" onSubmit={(event) => void submitImport(event)}>
-            <div><span className="eyebrow">新增曲目</span><h2 id="import-title">匯入 Clarinet 3 樂譜</h2><p>Clarinet 3 會留在這台 PC 辨識；YouTube 只保存連結。</p></div>
-            <label htmlFor="cuescore-import-title"><span>曲名（可不填）</span><input id="cuescore-import-title" name="title" type="text" placeholder="會自動使用 PDF 檔名" /></label>
-            <label className="file-field" htmlFor="cuescore-import-part"><span>Clarinet 3 分部譜 PDF <b>必要</b></span><input id="cuescore-import-part" name="part" type="file" accept="application/pdf,.pdf" required onChange={(event) => void inspectPartPdf(event.currentTarget.files?.[0])} /></label>
-            <div className="page-range-fields">
-              <label htmlFor="cuescore-import-page-start"><span>起始頁</span><input id="cuescore-import-page-start" name="pageStart" type="number" inputMode="numeric" min="1" max={sourcePageCount ?? undefined} value={pageStart} disabled={!sourcePageCount} required onChange={(event) => setPageStart(event.target.value)} /></label>
-              <label htmlFor="cuescore-import-page-end"><span>結束頁</span><input id="cuescore-import-page-end" name="pageEnd" type="number" inputMode="numeric" min={pageStart || "1"} max={sourcePageCount ?? undefined} value={pageEnd} disabled={!sourcePageCount} required onChange={(event) => setPageEnd(event.target.value)} /></label>
-            </div>
-            {readingPdf && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在讀取 PDF 頁數…</p>}
-            {importing && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在複製 PDF 並開始辨識，請稍等…</p>}
-            {sourcePageCount && <p className={`import-note ${sourcePageCount > 20 ? "range-warning" : ""}`}>這份 PDF 共 {sourcePageCount} 頁；只會保存並辨識上面選擇的範圍。{sourcePageCount > 20 ? " 頁數很多，請手動輸入 Clarinet 3 的結束頁。" : ""}</p>}
-            <label htmlFor="cuescore-import-youtube-url"><span>YouTube 影片或播放清單 <small>可稍後設定</small></span><input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
-            <p className="import-note">這裡先放 Clarinet 3 PDF；曲目建立後，可在曲目卡片用「加入總譜」匯入 .musicxml、.xml 或 .mxl，和 Clarinet 3 同時播放。</p>
-            {importError && <div className="notice error" role="alert">{importError}</div>}
-            <div className="modal-actions"><button type="button" className="quiet-button" disabled={importing} onClick={closeImportModal}>取消</button><button className="primary-button" disabled={importing || readingPdf || !sourcePageCount || !pageStart || !pageEnd}>{importing ? "正在加入…" : "加入並辨識"}</button></div>
-          </form>
-        </div>
+        <LibraryImportDialog
+          importing={importing}
+          readingPdf={readingPdf}
+          sourcePageCount={sourcePageCount}
+          pageStart={pageStart}
+          pageEnd={pageEnd}
+          importError={importError}
+          onPickPdf={(file) => void inspectPartPdf(file)}
+          onPageStart={setPageStart}
+          onPageEnd={setPageEnd}
+          onSubmit={(event) => void submitImport(event)}
+          onClose={closeImportModal}
+        />
       )}
 
       {showYouTubeSource && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingYouTube) closeYouTubeSourceModal(); }}>
-          <form className="import-modal" role="dialog" aria-modal="true" aria-labelledby="youtube-source-title" onSubmit={(event) => void saveYouTubeSource(event)}>
-            <div><span className="eyebrow">播放來源</span><h2 id="youtube-source-title">YouTube 影片／播放清單</h2><p>這裡只加入來源；開啟樂譜後，再明確選擇哪支影片屬於它。</p></div>
-            <label htmlFor="cuescore-youtube-source-url"><span>YouTube 連結</span><input id="cuescore-youtube-source-url" name="youtubeUrl" type="url" inputMode="url" defaultValue={youtubeLibrary.playlist?.url ?? ""} placeholder="https://www.youtube.com/playlist?list=…" required /></label>
-            {youtubeSourceError && <div className="notice error" role="alert">{youtubeSourceError}</div>}
-            <div className="modal-actions"><button type="button" className="quiet-button" disabled={savingYouTube} onClick={closeYouTubeSourceModal}>取消</button><button className="primary-button" disabled={savingYouTube}>{savingYouTube ? "正在儲存…" : "儲存連結"}</button></div>
-          </form>
-        </div>
+        <LibraryYouTubeDialog
+          playlistUrl={youtubeLibrary.playlist?.url ?? ""}
+          saving={savingYouTube}
+          error={youtubeSourceError}
+          onSubmit={(event) => void saveYouTubeSource(event)}
+          onClose={closeYouTubeSourceModal}
+        />
       )}
 
       {reviewScore?.totalPdf && <TotalScoreReview title={reviewScore.title} pdfUrl={`/library/${encodeURIComponent(reviewScore.id)}/${encodeURIComponent(reviewScore.totalPdf)}`} onClose={() => setReviewScore(null)} />}
-      {showHelp && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowHelp(false); }}>
-          <section className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
-            <div className="help-heading"><div><span className="eyebrow">使用指南</span><h2 id="help-title">怎麼使用</h2></div><button aria-label="關閉使用說明" onClick={() => setShowHelp(false)}>×</button></div>
-            <ol className="help-steps">
-              <li><b>選一首歌</b><span>在曲庫點「開啟練習」看譜；可用上方篩選和卡片按鈕標記「練習中／待練／不練了」。</span></li>
-              <li><b>對照辨識譜</b><span>播放畫面預設顯示「真實樂譜」，可隨時切到「辨識樂譜」查看目前辨識出的五線譜並點小節跳轉。</span></li>
-              <li><b>總譜同播</b><span>在曲目卡片點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。</span></li>
-              <li><b>配對 YouTube</b><span>在樂譜裡搜尋正確影片，點「配對到這份樂譜」；其他曲目不會出現在播放清單。</span></li>
-              <li><b>獨立控制</b><span>YouTube 和樂譜各有自己的播放鍵、時間軸與速度，可同時播放。</span></li>
-              <li><b>看到轉圈圈</b><span>表示還在載入，等一下就好，不用重複點。按鈕會自己暫時停用。</span></li>
-            </ol>
-            <div className="help-notes"><p><b>載入中：</b>剛開啟樂譜時會先載入樂器聲音。這時按 ▶ 也沒關係，準備好就會自動開始播放。</p><p><b>網路：</b>YouTube 伴奏需要網路；PDF 與辨識結果仍留在 PC。</p><p><b>iPad：</b>同 Wi-Fi 使用 PC 顯示的區網網址，第一次需輸入配對碼。兩台裝置連上 Tailscale 後，改用 PC 的 Tailscale IP 或完整 MagicDNS 名稱加上 :{serverPort}；驗證通過即可免配對。{ipadAccessUrl && <> <a href={ipadAccessUrl}>{ipadAccessUrl}</a></>}</p><p><b>開源：</b>CueScore 以 AGPL-3.0-only 提供、不附任何擔保；你可查看授權與下載這一版的完整原始碼。</p></div>
-            <div className="help-actions"><div><a href="/使用說明.txt" target="_blank" rel="noreferrer">完整說明</a> · <a href="/LICENSE.txt" target="_blank" rel="noreferrer">授權</a> · <a href="/cuescore-source.tar.gz" download>原始碼</a></div><button className="primary-button" onClick={() => setShowHelp(false)}>我知道了</button></div>
-          </section>
-        </div>
-      )}
+      {showHelp && <LibraryHelpDialog serverPort={serverPort} ipadAccessUrl={ipadAccessUrl} onClose={() => setShowHelp(false)} />}
     </main>
     </ErrorBoundary>
   );

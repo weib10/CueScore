@@ -5,6 +5,7 @@ import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
 import { compileScoreZoom, linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
+import { linkLibraryParts, readLibrarySources } from "./libraryParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
@@ -557,9 +558,10 @@ test("9. import modal isolates errors inside modal and resets state on close", a
       return { type, key, props: nextProps };
     },
   };
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
-    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime(inlineParts))],
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["../site/app/useLayoutMode", syntheticModule(context, { useLayoutMode: () => "desktop" })],
     ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: function FakePracticePlayer() {} })],
@@ -577,6 +579,7 @@ test("9. import modal isolates errors inside modal and resets state on close", a
       resolveSongAssetUrl: (id, p) => `/library/${id}/${p}`,
     })],
   ]);
+  await linkLibraryParts(context, modules, inlineParts);
   const libMod = await compileTsModule(librarySourceUrl, "LibraryApp.tsx", context, {
     static: (specifier) => modules.get(specifier),
     dynamic: async (specifier) => {
@@ -683,9 +686,10 @@ test("10. URL hash routing syncs open song, back navigation, and initial deep li
       return { type, key, props: nextProps };
     },
   };
+  const inlineParts = new Set();
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
-    ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react/jsx-runtime", syntheticModule(context, jsxRuntime(inlineParts))],
     ["../site/app/ThemeSwitch", syntheticModule(context, { ThemeSwitch: function FakeThemeSwitch() {} })],
     ["../site/app/useLayoutMode", syntheticModule(context, { useLayoutMode: () => "desktop" })],
     ["../site/app/PracticePlayer", syntheticModule(context, { PracticePlayer: practicePlayerType })],
@@ -703,6 +707,7 @@ test("10. URL hash routing syncs open song, back navigation, and initial deep li
       resolveSongAssetUrl: (id, p) => `/library/${id}/${p}`,
     })],
   ]);
+  await linkLibraryParts(context, modules, inlineParts);
   const libMod = await compileTsModule(librarySourceUrl, "LibraryApp.tsx", context, {
     static: (specifier) => modules.get(specifier),
   });
@@ -757,11 +762,11 @@ test("11. dark mode, CSS invariants, and index.html theme-color", async () => {
 
 test("12. unified neutral copy removes legacy third-person and developer jargon", async () => {
   const [library, player] = await Promise.all([
-    readFile(librarySourceUrl, "utf8"),
+    readLibrarySources(),
     readPlayerSources(),
   ]);
   for (const forbidden of ["選擇媽媽的樂譜", "媽媽版", "既有總譜背景"]) {
-    assert.ok(!library.includes(forbidden), `LibraryApp.tsx must not include "${forbidden}"`);
+    assert.ok(!library.includes(forbidden), `LibraryApp.tsx and its pieces must not include "${forbidden}"`);
     assert.ok(!player.includes(forbidden), `PracticePlayer.tsx and its pieces must not include "${forbidden}"`);
   }
 });
@@ -933,7 +938,7 @@ test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot acti
   const [css, pdfSource, librarySource, playerSource] = await Promise.all([
     readAppCss(),
     readFile(pdfScoreSourceUrl, "utf8"),
-    readFile(librarySourceUrl, "utf8"),
+    readLibrarySources(),
     readPlayerSources(),
   ]);
   assert.match(

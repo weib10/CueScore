@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { build } from "esbuild";
 import { readPlayerSources } from "./playerParts.mjs";
+import { readLibrarySources } from "./libraryParts.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -75,7 +76,7 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
     readFile(new URL("../app/testSong.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/audioEngine.ts", import.meta.url), "utf8"),
     readPlayerSources(),
-    readFile(new URL("../../portable-src/LibraryApp.tsx", import.meta.url), "utf8"),
+    readLibrarySources(),
   ]);
   await Promise.all([
     access(new URL("../public/pdf.worker.min.mjs", import.meta.url)),

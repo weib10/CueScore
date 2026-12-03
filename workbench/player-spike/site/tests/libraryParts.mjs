@@ -1,0 +1,67 @@
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+
+/**
+ * The stateless pieces LibraryApp is split into (portable-src), in dependency order.
+ * LibraryApp owns all their state, so the vm harnesses compile the real modules and
+ * expand them in place (see jsxRuntime's `inline` set): the tree a test inspects is the
+ * same one LibraryApp rendered before the split.
+ */
+export const libraryPartFiles = [
+  "LibraryDialogs.tsx",
+  "LibraryHeader.tsx",
+  "LibraryFilterBar.tsx",
+  "LibrarySongCard.tsx",
+  "LibraryEmptyCard.tsx",
+];
+
+const partUrl = (file) => new URL(`../../portable-src/${file}`, import.meta.url);
+const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
+
+async function compile(url, fileName, context, resolve) {
+  const javascript = ts.transpileModule(await readFile(url, "utf8"), {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName,
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
+  await mod.link((specifier) => {
+    const dependency = resolve(specifier);
+    if (!dependency) throw new Error(`Unexpected import in ${fileName}: ${specifier}`);
+    return dependency;
+  });
+  await mod.evaluate();
+  return mod;
+}
+
+/**
+ * Compile site/app/libraryFilter.ts and the split pieces into `context` and add them to
+ * `modules` under the specifiers LibraryApp imports ("../site/app/libraryFilter",
+ * "./LibraryHeader"). `modules` must already hold "../site/app/practiceStatus" and
+ * "../site/app/ThemeSwitch" (real or fake); the pieces' own "../site/app/…" imports resolve
+ * through the same map, and libraryFilter's "./practiceStatus" to the same module.
+ * Every exported component goes into `inline`.
+ */
+export async function linkLibraryParts(context, modules, inline) {
+  const filter = await compile(appUrl("libraryFilter.ts"), "libraryFilter.ts", context, (specifier) => (
+    specifier === "./practiceStatus" ? modules.get("../site/app/practiceStatus") : undefined
+  ));
+  modules.set("../site/app/libraryFilter", filter);
+  for (const file of libraryPartFiles) {
+    const mod = await compile(partUrl(file), file, context, (specifier) => modules.get(specifier));
+    modules.set(`./${file.replace(/\.tsx?$/, "")}`, mod);
+    for (const value of Object.values(mod.namespace)) {
+      if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
+    }
+  }
+}
+
+/** LibraryApp.tsx and its split pieces as one text, for tests that check the source. */
+export async function readLibrarySources() {
+  const files = [new URL("../../portable-src/LibraryApp.tsx", import.meta.url), ...libraryPartFiles.map(partUrl)];
+  return (await Promise.all(files.map((url) => readFile(url, "utf8")))).join("\n");
+}
