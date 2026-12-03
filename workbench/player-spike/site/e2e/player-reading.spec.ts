@@ -68,6 +68,37 @@ async function openScoreMenu(page: Page): Promise<Locator> {
   return scoreMenu(page);
 }
 
+/**
+ * The narrowest rendered gap, in CSS px, between the two visible characters around any space in `element`'s text
+ * (across child elements). About 0 means the layout dropped the space (e.g. at a flex item's edge); a kept space is ~1.8px or more at 12px.
+ */
+function smallestWordGap(element: Locator): Promise<number> {
+  return element.evaluate((root) => {
+    const chars: Array<{ node: Text; offset: number; spaceBefore: boolean }> = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let pendingSpace = false;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (!node.parentElement?.checkVisibility()) continue;
+      for (let offset = 0; offset < node.data.length; offset += 1) {
+        if (/\s/.test(node.data[offset])) { pendingSpace = chars.length > 0; continue; }
+        chars.push({ node, offset, spaceBefore: pendingSpace });
+        pendingSpace = false;
+      }
+    }
+    const rectOf = ({ node, offset }: { node: Text; offset: number }) => {
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      return range.getBoundingClientRect();
+    };
+    let smallest = Infinity;
+    for (let index = 1; index < chars.length; index += 1) {
+      if (chars[index].spaceBefore) smallest = Math.min(smallest, rectOf(chars[index]).left - rectOf(chars[index - 1]).right);
+    }
+    return smallest;
+  });
+}
+
 /** Every visible button inside `container` smaller than 44×44 CSS px. */
 function smallButtonsIn(container: Locator): Promise<string[]> {
   return container.evaluate((root) => Array.from(root.querySelectorAll("button"))
@@ -186,6 +217,23 @@ test.describe("the iPad and phone player", () => {
     await loop.getByRole("button", { name: "清除循環", exact: true }).click();
     await expect(loop.locator(".bar-loop-range")).toHaveCount(0);
     await expect(loop.getByRole("button", { name: "A 設為起點", exact: true })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("the 循環 hint and range show the spaces between their words (按 A 設起點, 第 1–3 小節)", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name.endsWith("-phone") && (page.viewportSize()?.width ?? 0) <= 380, "phones up to 380px drop the words");
+    await openSong(page, songWithPages(3));
+    const loop = loopGroup(page);
+    const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
+    // textContent keeps the spaces even when the layout drops them, so measure the rendered gap between the
+    // characters on either side of each space instead.
+    expect(await smallestWordGap(loop.locator(".bar-loop-hint")), "the gap around the A hint's spaces").toBeGreaterThan(1);
+    await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
+    expect(await smallestWordGap(loop.locator(".bar-loop-hint")), "the gap around the B hint's spaces").toBeGreaterThan(1);
+    await next.click();
+    await next.click();
+    await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
+    expect(await smallestWordGap(loop.locator(".bar-loop-range")), "the gap around the range's spaces").toBeGreaterThan(1);
+    expect(await smallestWordGap(bar(page).locator(".bar-measure")), "and around the measure's (which already keeps them)").toBeGreaterThan(1);
   });
 
   test("the empty 循環 slot names the next button to press, as a quiet hint that never changes the slot's width", async ({ page }) => {
