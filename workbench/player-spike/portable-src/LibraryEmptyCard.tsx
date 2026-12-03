@@ -59,7 +59,7 @@ export function LibraryNoMatchCard({
           <small>沒有符合的曲目</small>
           <h3>{searching ? `${scope}裡找不到「${query.trim()}」` : `${scope}目前沒有符合的曲目`}</h3>
           <p>目前條件：{conditions}</p>
-          {emptyFolder && <p>{canWrite ? "在其他曲目卡片的「資料夾」選單選這個資料夾，就會放進來。" : "請在可以編輯的裝置上把曲目放進這個資料夾。"}</p>}
+          {emptyFolder && <p>{canWrite ? "在其他曲目的「⋯」選單選這個資料夾，就會放進來。" : "請在可以編輯的裝置上把曲目放進這個資料夾。"}</p>}
         </div>
       </div>
       <div className="empty-actions">

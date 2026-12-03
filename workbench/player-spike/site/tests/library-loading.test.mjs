@@ -102,6 +102,24 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 // The score parse waits for a paint first, which costs a few timer turns.
 const settledAfterPaint = async () => { for (let turn = 0; turn < 4; turn += 1) await settled(); };
 
+/** The button that opens a song: the title button of a song row (the first one in the tree, or in the row given). */
+const openSongButton = (tree) => findElement(tree, (node) => node.type === "button" && String(node.props?.className ?? "").includes("song-row-open"));
+/** A row's title text (its title button holds it in one span). */
+const rowTitle = (row) => openSongButton(row)?.props.children.props.children;
+const rowChip = (row) => findElement(row, (node) => node.type === "span" && String(node.props?.className ?? "").startsWith("song-status"));
+const sheetNodeIn = (tree) => findElement(tree, (node) => node.props?.className === "song-sheet");
+/** Press a row's ⋯ button (found by its label, which names the song) and return the sheet that opens. */
+function openSheetByTitle(library, title) {
+  const trigger = findElement(library.rerender(), (node) => node.type === "button" && node.props?.["aria-label"] === `${title} 的操作`);
+  assert.ok(trigger, `the row of 「${title}」 has a ⋯ button`);
+  trigger.props.onClick();
+  const sheet = sheetNodeIn(library.rerender());
+  assert.ok(sheet, "the sheet opens");
+  return sheet;
+}
+const openSheet = (library, song = reviewedSong) => openSheetByTitle(library, song.title);
+const sheetButton = (sheet, label) => findElement(sheet, (node) => node.type === "button" && node.props.children === label);
+
 async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "", storage = undefined }) {
   const source = await readFile(librarySourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
@@ -306,7 +324,7 @@ test("a practice status save the browser cannot send names the PC, whatever the 
       },
     });
     await settled();
-    findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+    openSongButton(library.rerender()).props.onClick();
     await settledAfterPaint();
     const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
     assert.ok(playerNode, "opens PracticePlayer");
@@ -417,10 +435,8 @@ test("opening a score shows a blocking notice and ignores impatient extra taps",
   await settled();
   const loaded = library.rerender();
 
-  const open = findElement(loaded, (node) => (
-    node.type === "button" && node.props.children === "開啟練習" && "aria-busy" in node.props
-  ));
-  assert.ok(open && !open.props.disabled, "a recognised score should be openable");
+  const open = openSongButton(loaded);
+  assert.ok(open && "aria-busy" in open.props && !open.props.disabled, "a recognised score should be openable");
   open.props.onClick();
   await settled();
   const opening = library.rerender();
@@ -430,17 +446,20 @@ test("opening a score shows a blocking notice and ignores impatient extra taps",
     findElement(opening, (node) => node.props?.className === "busy-overlay"),
     "a shield must cover the screen so stray taps cannot reach the buttons",
   );
-  const busyButton = findElement(opening, (node) => (
-    node.type === "button" && node.props.children === "正在開啟…"
-  ));
-  assert.ok(busyButton, "the button itself should report the work");
+  const busyButton = openSongButton(opening);
+  assert.equal(busyButton.props["aria-busy"], true, "the button itself should report the work");
   assert.equal(busyButton.props.disabled, true);
+  assert.ok(findByText(rowChip(opening), "開啟中…"), "and the row's chip says so");
 
-  // Every other action on the screen is locked while the score is read.
-  const deleteButton = findElement(opening, (node) => (
-    node.type === "button" && node.props.children === "刪除曲目"
-  ));
-  assert.equal(deleteButton?.props.disabled, true, "deleting mid-open must not be possible");
+  // Every other action on the screen is locked while the score is read: the ⋯ button, and even a sheet opened anyway.
+  const moreButton = findElement(opening, (node) => node.type === "button" && node.props?.["aria-label"] === `${reviewedSong.title} 的操作`);
+  assert.equal(moreButton?.props.disabled, true, "the ⋯ sheet cannot be opened mid-open");
+  moreButton.props.onClick();
+  const lockedSheet = sheetNodeIn(library.rerender());
+  assert.equal(sheetButton(lockedSheet, "刪除曲目")?.props.disabled, true, "deleting mid-open must not be possible");
+  sheetButton(lockedSheet, "刪除曲目").props.onClick();
+  await settled();
+  assert.deepEqual(library.confirmations, [], "no delete question is even asked");
 
   busyButton.props.onClick();
   await settled();
@@ -479,13 +498,13 @@ test("a failed practice status update explains itself instead of leaving the scr
     "legacy confirmation button must be removed",
   );
 
-  const practiceGroup = findElement(loaded, (node) => (
+  const practiceGroup = findElement(openSheet(library), (node) => (
     node.props?.role === "group" && node.props["aria-label"] === `${reviewedSong.title} 練習狀態`
   ));
   const practicingButton = findElement(practiceGroup, (node) => (
     node.type === "button" && node.props.children === "練習中"
   ));
-  assert.ok(practicingButton, "a score offers practice status buttons");
+  assert.ok(practicingButton, "a score offers practice status buttons in its ⋯ sheet");
   practicingButton.props.onClick();
   await settled();
   const failed = library.rerender();
@@ -523,8 +542,8 @@ test("library orders practicing first, dims archived, and filters by practice st
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) { node.forEach(walk); return; }
       if (node.type === "article" && String(node.props?.className ?? "").includes("song-card")) {
-        const heading = findElement(node, (child) => child.type === "h3");
-        if (heading) titles.push({ title: heading.props.children, className: node.props.className });
+        const title = rowTitle(node);
+        if (title) titles.push({ title, className: node.props.className });
       }
       walk(node.props?.children);
     };
@@ -567,10 +586,7 @@ test("a practice status save started in the player blocks overlapping card saves
     },
   });
   await settled();
-  const openButton = findElement(library.rerender(), (node) => (
-    node.type === "button" && node.props.children === "開啟練習"
-  ));
-  openButton.props.onClick();
+  openSongButton(library.rerender()).props.onClick();
   await settledAfterPaint();
 
   const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
@@ -579,13 +595,16 @@ test("a practice status save started in the player blocks overlapping card saves
   playerNode.props.onBack();
 
   const backInLibrary = library.rerender();
-  const practiceGroup = findElement(backInLibrary, (node) => (
+  const moreButton = findElement(backInLibrary, (node) => node.type === "button" && node.props?.["aria-label"] === `${reviewedSong.title} 的操作`);
+  assert.equal(moreButton.props.disabled, true, "the ⋯ button stays locked until the player save completes");
+  // Even a sheet that were open (a keyboard race) offers nothing that works.
+  const practiceGroup = findElement(openSheet(library), (node) => (
     node.props?.role === "group" && node.props["aria-label"] === `${reviewedSong.title} 練習狀態`
   ));
   const archivedButton = findElement(practiceGroup, (node) => (
     node.type === "button" && node.props.children === "不練了"
   ));
-  assert.equal(archivedButton.props.disabled, true, "card buttons stay locked until the player save completes");
+  assert.equal(archivedButton.props.disabled, true, "the sheet's buttons stay locked until the player save completes");
   archivedButton.props.onClick();
   await settled();
 
@@ -832,7 +851,7 @@ test("loadSongData fetches musicXml, measureMap, and totalMusicXml in parallel u
   });
   await settled();
 
-  const openBtn = findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習");
+  const openBtn = openSongButton(library.rerender());
   openBtn.props.onClick();
   await settled();
 
@@ -892,7 +911,7 @@ test("LRU cache skips text reads and re-parsing on ETag hit, syncs practiceStatu
   });
   await settled();
 
-  const openFirst = () => findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習");
+  const openFirst = () => openSongButton(library.rerender());
 
   // 1. Cold open parses once and reads XML texts.
   openFirst().props.onClick();
@@ -978,7 +997,7 @@ test("LRU cache evicts least-recently-used songs past capacity 4 and clears on d
   const openAndBack = async (index) => {
     const card = findCardByTitle(library.rerender(), `曲目 ${index}`);
     assert.ok(card, `card for 曲目 ${index} must exist`);
-    const openBtn = findElement(card, (node) => node.type === "button" && node.props.children === "開啟練習");
+    const openBtn = openSongButton(card);
     openBtn.props.onClick();
     await settledAfterPaint();
     const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
@@ -1005,25 +1024,23 @@ test("LRU cache evicts least-recently-used songs past capacity 4 and clears on d
   assert.equal(library.parsedSongs.length, 8, "song-4 was evicted when song-1 re-entered");
 
   // Explicit invalidation 1: select-clarinet on song-3 (currently cached)
-  const card3 = findCardByTitle(library.rerender(), "曲目 3");
-  const select3 = findElement(card3, (node) => node.type === "select");
+  const select3 = findElement(openSheetByTitle(library, "曲目 3"), (node) => node.type === "select" && String(node.props.id).startsWith("cuescore-part-"));
   await select3.props.onChange({ target: { value: "P2" } });
   await settled();
   await openAndBack(3);
   assert.equal(library.parsedSongs.length, 9, "select-clarinet must invalidate cache for that songId");
 
   // Explicit invalidation 2: import-background on song-3
-  const card3ForBg = findCardByTitle(library.rerender(), "曲目 3");
-  const bgInput = findElement(card3ForBg, (node) => node.type === "input" && node.props.type === "file");
+  const bgInput = findElement(openSheetByTitle(library, "曲目 3"), (node) => node.type === "input" && node.props.type === "file");
   await bgInput.props.onChange({ currentTarget: { files: [{ name: "new-total.musicxml" }], value: "x" } });
   await settled();
   await openAndBack(3);
   assert.equal(library.parsedSongs.length, 10, "import-background must invalidate cache for that songId");
 
   // Explicit invalidation 3: delete on song-3 (even if song-3 later reappears with same ETag)
-  const card3ForDelete = findCardByTitle(library.rerender(), "曲目 3");
-  const deleteBtn = findElement(card3ForDelete, (node) => node.type === "button" && node.props.children === "刪除曲目");
+  const deleteBtn = sheetButton(openSheetByTitle(library, "曲目 3"), "刪除曲目");
   await deleteBtn.props.onClick();
+  assert.match(library.confirmations.at(-1), /曲目 3.*PDF.*辨識結果/, "the delete question names the song and what goes with it");
   await settled();
   await openAndBack(3);
   assert.equal(library.parsedSongs.length, 11, "delete must invalidate cache for that songId");
@@ -1047,18 +1064,18 @@ test("LRU cache evicts least-recently-used songs past capacity 4 and clears on d
     },
   });
   await settled();
-  findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  openSongButton(retryLib.rerender()).props.onClick();
   await settledAfterPaint();
   assert.equal(retryLib.parsedSongs.length, 1);
   // Flip status to error on next refresh after backing out, click 重新辨識, then reopen -> must re-parse even with same ETag.
   song3Status = "error";
   findElement(retryLib.rerender(), (node) => node.type === retryLib.practicePlayerType).props.onBack();
   await settled();
-  const retryBtn = findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "重新辨識");
+  const retryBtn = sheetButton(openSheet(retryLib), "重新辨識");
   assert.ok(retryBtn);
   await retryBtn.props.onClick();
   await settled();
-  findElement(retryLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  openSongButton(retryLib.rerender()).props.onClick();
   await settledAfterPaint();
   assert.equal(retryLib.parsedSongs.length, 2, "retry-song must invalidate cached entry");
 });
@@ -1087,7 +1104,7 @@ test("race protection prevents a stale song load from overwriting the library or
 
   // Start opening slow song A, then navigate via hash to song B before A resolves.
   const cardA = findElement(library.rerender(), (node) => node.type === "article" && Boolean(findByText(node, "慢曲 A")));
-  findElement(cardA, (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  openSongButton(cardA).props.onClick();
   await settled();
 
   library.dispatchHashChange("#song=song-b");
@@ -1115,7 +1132,7 @@ test("race protection prevents a stale song load from overwriting the library or
     },
   });
   await settled();
-  findElement(leaveLib.rerender(), (node) => node.type === "button" && node.props.children === "開啟練習").props.onClick();
+  openSongButton(leaveLib.rerender()).props.onClick();
   await settled();
   leaveLib.dispatchHashChange("");
   releaseLeave();
@@ -1181,17 +1198,15 @@ const cardTitlesIn = (tree) => {
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) { node.forEach(walk); return; }
-    if (node.type === "article" && /\bsong-card\b/.test(String(node.props?.className ?? "")) && !/empty-card/.test(node.props.className)) {
-      const heading = findElement(node, (child) => child.type === "h3");
-      if (heading) titles.push(heading.props.children);
-    }
+    if (node.type === "article" && /\bsong-row\b/.test(String(node.props?.className ?? ""))) titles.push(rowTitle(node));
     walk(node.props?.children);
   };
   walk(tree);
   return titles;
 };
-const cardStatusButton = (tree, title, label) => {
-  const group = findElement(tree, (node) => node.props?.role === "group" && node.props["aria-label"] === `${title} 練習狀態`);
+/** Open the song's ⋯ sheet and return its practice status button. */
+const cardStatusButton = (library, title, label) => {
+  const group = findElement(openSheetByTitle(library, title), (node) => node.props?.role === "group" && node.props["aria-label"] === `${title} 練習狀態`);
   return findElement(group, (node) => node.type === "button" && node.props.children === label);
 };
 const pill = (tree, label) => {
@@ -1230,12 +1245,15 @@ test("a practice status change on a card moves and hides no card until the list 
   let tree = library.rerender();
   assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"]);
 
-  cardStatusButton(tree, "曲 a", "不練了").props.onClick();
+  cardStatusButton(library, "曲 a", "不練了").props.onClick();
   await settled();
   tree = library.rerender();
   assert.equal(statuses.a, "archived");
+  assert.equal(sheetNodeIn(tree), null, "choosing a status closes the sheet");
   assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"], "the changed card keeps its place");
-  assert.equal(cardStatusButton(tree, "曲 a", "不練了").props["aria-pressed"], true);
+  assert.ok(findByText(rowChip(findElement(tree, (node) => node.type === "article" && rowTitle(node) === "曲 a")), "不練了"), "its chip follows");
+  assert.equal(cardStatusButton(library, "曲 a", "不練了").props["aria-pressed"], true);
+  tree = library.rerender();
   const toast = toastNode(tree);
   assert.match(toast.props.className, /\bshow\b/);
   assert.ok(findByText(toast, "已將「曲 a」標記為「不練了」"), "the confirmation is the toast");
@@ -1246,7 +1264,7 @@ test("a practice status change on a card moves and hides no card until the list 
   pill(tree, "練習中").props.onClick();
   tree = library.rerender();
   assert.deepEqual(cardTitlesIn(tree), ["曲 b"]);
-  cardStatusButton(tree, "曲 b", "待練").props.onClick();
+  cardStatusButton(library, "曲 b", "待練").props.onClick();
   await settled();
   tree = library.rerender();
   assert.deepEqual(cardTitlesIn(tree), ["曲 b"], "still shown although it no longer matches");
@@ -1311,7 +1329,8 @@ test("folders: a remembered folder that is gone falls back to 全部; no folders
   const tree = library.rerender();
   assert.equal(folderChip(tree, "全部").props["aria-pressed"], true);
   assert.equal(folderChip(tree, "未分類"), null, "未分類 appears once a folder exists");
-  assert.equal(findElement(tree, (node) => node.type === "select" && String(node.props.id ?? "").startsWith("cuescore-folder-")), null);
+  assert.equal(findElement(openSheetByTitle(library, "曲一"), (node) => node.type === "select"), null, "no folders: the sheet has no folder field");
+  assert.equal(findElement(tree, (node) => node.props?.className === "song-row-meta" && String(node.props.children).includes("未分類")), null, "and the row names no folder");
   assert.ok(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"));
 });
 
@@ -1339,14 +1358,19 @@ test("folders: a card's folder menu moves the song through the API and the card 
   });
   await settled();
   let tree = library.rerender();
-  const select = findElement(tree, (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾");
+  const row = (title) => findElement(library.rerender(), (node) => node.type === "article" && rowTitle(node) === title);
+  assert.equal(findElement(row("曲一"), (node) => node.props?.className === "song-row-meta").props.children, "合奏 A · 1 頁", "the row names its folder and pages");
+  const select = findElement(openSheetByTitle(library, "曲一"), (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾");
   assert.equal(select.props.value, FOLDER_A);
   select.props.onChange({ target: { value: FOLDER_B } });
   await settled();
   tree = library.rerender();
   assert.deepEqual(posted, [{ folderId: FOLDER_B }]);
+  assert.equal(sheetNodeIn(tree), null, "choosing a folder closes the sheet");
   assert.deepEqual(cardTitlesIn(tree), ["曲一", "曲二"], "the moved card stays in view until the folder changes");
-  assert.equal(findElement(tree, (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾").props.value, FOLDER_B);
+  assert.equal(findElement(row("曲一"), (node) => node.props?.className === "song-row-meta").props.children, "獨奏 · 1 頁");
+  assert.equal(findElement(openSheetByTitle(library, "曲一"), (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾").props.value, FOLDER_B);
+  tree = library.rerender();
   assert.ok(findByText(toastNode(tree), "已把「曲一」放進「獨奏」"));
   assert.ok(findByText(folderChip(tree, "合奏 A"), 1));
 
@@ -1367,8 +1391,9 @@ test("folders: a read-only device can switch folders and search but sees no fold
   assert.ok(findElement(tree, (node) => node.type === "input" && node.props.type === "search"));
   assert.equal(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"), null);
   assert.equal(findElement(tree, (node) => node.type === "select"), null);
-  const row = findElement(tree, (node) => String(node.props?.className ?? "").includes("card-folder-row"));
-  assert.ok(findByText(row, "獨奏"), "the card names its folder as text");
+  const meta = findElement(tree, (node) => node.props?.className === "song-row-meta");
+  assert.ok(meta && String(meta.props.children).includes("獨奏"), "the row names its folder as text");
+  assert.equal(findElement(tree, (node) => node.props?.className === "song-row-more"), null, "a device that may not write has no ⋯ button when nothing is left to offer");
 });
 
 test("folders: a broken folders.json shows the server's line and the songs as unfiled", async () => {

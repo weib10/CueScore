@@ -171,23 +171,28 @@ test("the desktop keeps its side panel and shows no drawer controls", async ({ p
   expect(Math.round(asideBox!.width)).toBe(390);
 });
 
-test("the phone library folds help, the YouTube list and the theme into a ⋯ menu", async ({ page }, testInfo) => {
+test("the phone library folds the pairing code, help, the YouTube list and the theme into a ⋯ menu", async ({ page }, testInfo) => {
   await openLibrary(page);
   const header = page.locator("header.library-header");
   const more = header.getByRole("button", { name: "更多", exact: true });
+  // The host PC (this test's 127.0.0.1) is shown the code; it is read from the server, not from the page.
+  const pairingCode = ((await (await page.request.get("/api/songs")).json()) as { pairingCode?: string | null }).pairingCode ?? null;
   if (!testInfo.project.name.endsWith("-phone")) {
-    // Desktop and iPad show the buttons themselves.
+    // Desktop and iPad show the buttons themselves, the pairing code with them.
     await expect(more).toBeHidden();
+    if (pairingCode) await expect(header.locator(".library-actions > .pairing-code")).toContainText(pairingCode);
     for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
     await expect(header.getByRole("switch", { name: /深色模式/ })).toBeVisible();
     return;
   }
   for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeHidden();
+  await expect(header.locator(".library-actions > .pairing-code"), "the header itself shows no code on the phone").toBeHidden();
   await expect(more).toHaveAttribute("aria-expanded", "false");
 
   await more.click();
   await expect(more).toHaveAttribute("aria-expanded", "true");
   const menu = page.getByRole("group", { name: "更多選項", exact: true });
+  if (pairingCode) await expect(menu.locator(".pairing-code")).toContainText(pairingCode);
   await expect(menu.getByRole("button", { name: "？ 使用說明", exact: true })).toBeVisible();
   await expect(menu.getByRole("button", { name: "YouTube 清單", exact: true })).toBeVisible();
   await expect(menu.getByRole("switch", { name: /深色模式/ })).toBeVisible();
@@ -198,7 +203,7 @@ test("the phone library folds help, the YouTube list and the theme into a ⋯ me
   // A tap outside closes it too.
   await more.click();
   await expect(menu).toBeVisible();
-  await page.locator(".library-intro .eyebrow").click({ position: { x: 4, y: 4 } });
+  await page.getByRole("heading", { level: 1, name: "我的曲庫" }).click({ position: { x: 4, y: 4 } });
   await expect(menu).toHaveCount(0);
 
   // A menu item does its job and closes the menu.

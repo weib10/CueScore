@@ -16,7 +16,12 @@ type BackdropProps = {
 
 export function LibraryModalBackdrop({ onDismiss, sheet = false, children }: BackdropProps) {
   return (
-    <div className={`modal-backdrop${sheet ? " is-sheet" : ""}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss?.(); }}>
+    <div className={`modal-backdrop${sheet ? " is-sheet" : ""}`} role="presentation" onMouseDown={(event) => {
+      if (event.target !== event.currentTarget) return;
+      // No default: the press must not take the focus away from where a closing dialog sends it back.
+      event.preventDefault();
+      onDismiss?.();
+    }}>
       {children}
     </div>
   );
@@ -82,7 +87,7 @@ export function LibraryImportDialog({
         )}
         {folders.length > 0 && <p className="import-note">{folderId ? `新曲目會放進「${folders.find((folder) => folder.id === folderId)?.name ?? "未分類"}」；可以改。` : "新曲目不放進任何資料夾（未分類）；可以改。"}</p>}
         <label htmlFor="cuescore-import-youtube-url"><span>YouTube 影片或播放清單 <small>可稍後設定</small></span><input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
-        <p className="import-note">這裡先放 Clarinet 3 PDF；曲目建立後，可在曲目卡片用「加入總譜」匯入 .musicxml、.xml 或 .mxl，和 Clarinet 3 同時播放。</p>
+        <p className="import-note">這裡先放 Clarinet 3 PDF；曲目建立後，可在曲目的「⋯」選單用「加入總譜」匯入 .musicxml、.xml 或 .mxl，和 Clarinet 3 同時播放。</p>
         {importError && <div className="notice error" role="alert">{importError}</div>}
         <div className="modal-actions"><button type="button" className="quiet-button" disabled={importing} onClick={onClose}>取消</button><button className="primary-button" disabled={importing || readingPdf || !sourcePageCount || !pageStart || !pageEnd}>{importing ? "正在加入…" : "加入並辨識"}</button></div>
       </form>
@@ -124,10 +129,10 @@ export function LibraryHelpDialog({ serverPort, ipadAccessUrl, onClose }: Librar
       <section className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
         <div className="help-heading"><div><span className="eyebrow">使用指南</span><h2 id="help-title">怎麼使用</h2></div><button aria-label="關閉使用說明" onClick={onClose}>×</button></div>
         <ol className="help-steps">
-          <li><b>選一首歌</b><span>在曲庫點「開啟練習」看譜；可用上方篩選和卡片按鈕標記「練習中／待練／不練了」。</span></li>
-          <li><b>資料夾與搜尋</b><span>上方「資料夾」一列只看某一組歌；「管理資料夾」可以建立、改名、排順序或刪除（刪掉資料夾不會刪歌）。用卡片上的「資料夾」選單把歌放進去，搜尋框打曲名就能找。</span></li>
+          <li><b>選一首歌</b><span>在曲庫點曲名看譜；可用上方篩選，和曲目右邊「⋯」選單裡的練習狀態標記「練習中／待練／不練了」。</span></li>
+          <li><b>資料夾與搜尋</b><span>上方「資料夾」一列只看某一組歌；「管理資料夾」可以建立、改名、排順序或刪除（刪掉資料夾不會刪歌）。用曲目「⋯」選單裡的「放進資料夾」把歌放進去，搜尋框打曲名就能找。</span></li>
           <li><b>對照辨識譜</b><span>播放畫面預設顯示「真實樂譜」，可隨時切到「辨識樂譜」查看目前辨識出的五線譜並點小節跳轉。</span></li>
-          <li><b>總譜同播</b><span>在曲目卡片點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。</span></li>
+          <li><b>總譜同播</b><span>在曲目的「⋯」選單點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。曲目要刪除也在這個選單的最後一項。</span></li>
           <li><b>配對 YouTube</b><span>在樂譜裡搜尋正確影片，點「配對到這份樂譜」；其他曲目不會出現在播放清單。</span></li>
           <li><b>獨立控制</b><span>YouTube 和樂譜各有自己的播放鍵、時間軸與速度，可同時播放。</span></li>
           <li><b>看到轉圈圈</b><span>表示還在載入，等一下就好，不用重複點。按鈕會自己暫時停用。</span></li>

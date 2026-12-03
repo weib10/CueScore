@@ -1,25 +1,31 @@
 import type { Page } from "@playwright/test";
 import {
-  backToLibrary, expect, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, scratchSong, serverSong,
-  songCard, test, type FixtureSong,
+  backToLibrary, expect, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, openSongMenu, scratchSong,
+  serverSong, songCard, songMenuButton, statusChip, test, type FixtureSong,
 } from "./fixtures";
 
 // Changing a song's practice status writes to the server. Each test uses the
 // scratch song of its own project (see scratchSong), so projects can run in parallel.
 // Every scratch song starts as "practicing" (練習中).
 
-const cardStatusButton = (page: Page, song: FixtureSong, label: string) => (
-  songCard(page, song).getByRole("group", { name: `${song.title} 練習狀態`, exact: true }).getByRole("button", { name: label, exact: true })
+const sheetStatusButton = (page: Page, song: FixtureSong, label: string) => (
+  page.getByRole("dialog", { name: song.title, exact: true }).getByRole("group", { name: `${song.title} 練習狀態`, exact: true }).getByRole("button", { name: label, exact: true })
 );
 
 const filterButton = (page: Page, label: string) => (
   page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).getByRole("button", { name: new RegExp(`^${label}`) })
 );
 
+/** The row's chip and, in the ⋯ sheet, the pressed button both show the status; the sheet is closed again afterwards. */
 async function expectCardStatus(page: Page, song: FixtureSong, label: string): Promise<void> {
+  await expect(statusChip(page, song), "the row's chip").toHaveText(label);
+  await openSongMenu(page, song);
   for (const other of ["練習中", "待練", "不練了"]) {
-    await expect(cardStatusButton(page, song, other), `${other} on the card`).toHaveAttribute("aria-pressed", other === label ? "true" : "false");
+    await expect(sheetStatusButton(page, song, other), `${other} in the sheet`).toHaveAttribute("aria-pressed", other === label ? "true" : "false");
   }
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: song.title, exact: true })).toBeHidden();
+  await expect(songMenuButton(page, song), "the focus goes back to the ⋯ button").toBeFocused();
 }
 
 /** Reload the page and wait until the library has listed the songs again. */
@@ -29,13 +35,15 @@ async function reloadLibrary(page: Page): Promise<void> {
   await expect(page.locator("article.song-card h3").first()).toBeVisible();
 }
 
-test("practice status changed on a library card is saved and filters follow it", async ({ page }, testInfo) => {
+test("practice status changed in a song's ⋯ sheet is saved and filters follow it", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "card-practice-status");
   const song = scratchSong(testInfo, "status-card");
   await openLibrary(page);
   await expectCardStatus(page, song, "練習中");
 
-  await cardStatusButton(page, song, "不練了").click();
+  await openSongMenu(page, song);
+  await sheetStatusButton(page, song, "不練了").click();
+  await expect(page.getByRole("dialog", { name: song.title, exact: true }), "choosing closes the sheet").toBeHidden();
   await expectCardStatus(page, song, "不練了");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus, { message: "status on the server" }).toBe("archived");
 

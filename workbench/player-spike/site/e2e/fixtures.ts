@@ -120,6 +120,24 @@ export function songCard(page: Page, song: FixtureSong) {
   return page.locator("article.song-card").filter({ has: page.getByRole("heading", { level: 3, name: song.title, exact: true }) });
 }
 
+/** The row's ⋯ button (its label names the song; the header's ⋯ is called 更多). */
+export function songMenuButton(page: Page, song: FixtureSong) {
+  return songCard(page, song).getByRole("button", { name: `${song.title} 的操作`, exact: true });
+}
+
+/** Open the song's ⋯ sheet and return it. */
+export async function openSongMenu(page: Page, song: FixtureSong) {
+  await songMenuButton(page, song).click();
+  const sheet = page.getByRole("dialog", { name: song.title, exact: true });
+  await expect(sheet).toBeVisible();
+  return sheet;
+}
+
+/** The song's practice status as its row's chip shows it ("練習中", "待練", "不練了"). */
+export function statusChip(page: Page, song: FixtureSong) {
+  return songCard(page, song).locator(".song-status");
+}
+
 /** From the library, open a song and wait until its first page image has really loaded. */
 export async function openSong(page: Page, song: FixtureSong): Promise<void> {
   await openLibrary(page);
@@ -128,7 +146,7 @@ export async function openSong(page: Page, song: FixtureSong): Promise<void> {
 
 /** Like openSong, for a page that already shows the library (no reload). */
 export async function openSongFromLibrary(page: Page, song: FixtureSong): Promise<void> {
-  await songCard(page, song).getByRole("button", { name: "開啟練習" }).click();
+  await songCard(page, song).getByRole("button", { name: song.title, exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: song.title, exact: true })).toBeVisible();
   await expectPageImageLoaded(page, 1);
 }

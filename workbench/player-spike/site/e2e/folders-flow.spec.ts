@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import {
-  expect, fixtureFolders, folderButton, openLibrary, scratchSong, serverSong, songCard, test,
+  expect, fixtureFolders, folderButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, test,
 } from "./fixtures";
 
 // The whole folder flow against the real server: create, a refused duplicate, rename, reorder,
@@ -84,12 +84,14 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
     await expect(folderButton(page, renamed).locator("b")).toHaveText("0");
   });
 
-  await test.step("put the scratch song in it from the card's folder menu", async () => {
-    const menu = songCard(page, song).getByRole("combobox", { name: `${song.title} 的資料夾` });
+  await test.step("put the scratch song in it from the folder menu of its ⋯ sheet", async () => {
+    const sheet = await openSongMenu(page, song);
+    const menu = sheet.getByRole("combobox", { name: `${song.title} 的資料夾` });
     await expect(menu).toHaveValue("");
     await menu.selectOption({ label: renamed });
+    await expect(sheet, "choosing closes the sheet").toBeHidden();
     await expect(page.locator(".library-toast")).toContainText(`已把「${song.title}」放進「${renamed}」`);
-    await expect(menu).toHaveValue(folderId);
+    await expect(songCard(page, song).locator(".song-row-meta")).toContainText(renamed);
     await expect(folderButton(page, renamed).locator("b")).toHaveText("1");
     expect((await serverFolders(page)).assignments[song.id]).toBe(folderId);
   });
@@ -97,10 +99,10 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
   await test.step("filter by it and search inside it", async () => {
     await folderButton(page, renamed).click();
     await expect(folderButton(page, renamed)).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("article.song-card:not(.empty-card) h3")).toHaveText([song.title]);
+    await expect(page.locator("article.song-row h3")).toHaveText([song.title]);
     const search = page.getByRole("searchbox", { name: "搜尋曲名" });
     await search.fill("FOLDER-ASSIGN");
-    await expect(page.locator("article.song-card:not(.empty-card) h3")).toHaveText([song.title]);
+    await expect(page.locator("article.song-row h3")).toHaveText([song.title]);
     await search.fill("Synthetic Etude");
     await expect(page.locator("article.empty-card")).toContainText(`「${renamed}」裡找不到「Synthetic Etude」`);
     await expect(page.getByRole("button", { name: "在全部資料夾找" })).toBeVisible();
@@ -142,7 +144,11 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
     // The folder being viewed is gone: back to 全部, with the song still there and unfiled.
     await expect(folderButton(page, "全部")).toHaveAttribute("aria-pressed", "true");
     await expect(folderButton(page, renamed)).toHaveCount(0);
-    await expect(songCard(page, song).getByRole("combobox", { name: `${song.title} 的資料夾` })).toHaveValue("");
+    await expect(songCard(page, song).locator(".song-row-meta")).toContainText("未分類");
+    const unfiled = await openSongMenu(page, song);
+    await expect(unfiled.getByRole("combobox", { name: `${song.title} 的資料夾` })).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(unfiled).toBeHidden();
     expect(await serverSong(page, song), "the song is still on the server").toBeDefined();
     const after = await serverFolders(page);
     expect(after.assignments[song.id]).toBeUndefined();

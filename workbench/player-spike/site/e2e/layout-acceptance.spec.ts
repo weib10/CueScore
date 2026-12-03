@@ -1,6 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
-  expect, expectKnownIssue, horizontalScrollers, isTouchProject, openLibrary, openSong, songWithPages, test, visiblePlayButton,
+  expect, expectKnownIssue, horizontalScrollers, isTouchProject, openLibrary, openSong, openSongMenu, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
 // The Phase 2 acceptance bar for the three layouts. Each check is its own test, so
@@ -69,6 +69,14 @@ test("library touch targets are at least 44×44 px on touch layouts", async ({ p
   expectKnownIssue(testInfo, "library-touch-targets");
   await openLibrary(page);
   expect(await smallTouchTargets(page), "interactive elements smaller than 44×44 CSS px").toEqual([]);
+});
+
+test("the song sheet's touch targets are at least 44×44 px on touch layouts", async ({ page }, testInfo) => {
+  test.skip(!isTouchProject(testInfo), "touch-target sizes apply to the iPad and phone layouts");
+  expectKnownIssue(testInfo, "library-dialog-touch-targets");
+  await openLibrary(page);
+  await openSongMenu(page, songWithPages(3));
+  expect(await smallTouchTargets(page), "interactive elements smaller than 44×44 CSS px with a ⋯ sheet open").toEqual([]);
 });
 
 /** Collect requests that would change the folders or import (these checks only read). */
@@ -178,7 +186,8 @@ test("the library's folder, search and filter controls are not covered by anythi
     { name: "管理資料夾", locator: page.getByRole("button", { name: "管理資料夾", exact: true }) },
     { name: "search", locator: page.getByRole("searchbox", { name: "搜尋曲名" }) },
     ...["全部", "練習中", "待練", "不練了"].map((label, index) => ({ name: `pill ${label}`, locator: pills.getByRole("button").nth(index) })),
-    { name: "a card's folder menu", locator: page.locator(".card-folder-row select").first() },
+    { name: "a row's title button", locator: page.locator(".song-row-open").first() },
+    { name: "a row's ⋯ button", locator: page.locator(".song-row-more").first() },
   ]);
   const dialog = await openManageFolders(page);
   covered.push(...await coveredControls([

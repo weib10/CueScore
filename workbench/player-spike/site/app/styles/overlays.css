@@ -44,8 +44,8 @@ body:has(.total-score-review[open]) { overflow: hidden; }
 .notice.loading, .import-note.loading { display: flex; align-items: center; gap: 8px; justify-content: flex-start; }
 .notice.loading { border-color: var(--dark-border, #b9ccc5); background: var(--dark-control, #f3f7f4); color: var(--teal-dark); font-weight: 750; }
 .card-busy { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--teal-dark); font-size: 12px; font-weight: 750; }
-/* Over the bottom of the card rather than below it, so a card that is saving never grows and pushes the others (BUG-4). */
-.song-card > .card-busy { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 1; padding: 8px 10px; border-radius: 10px; background: var(--paper); box-shadow: 0 2px 10px rgba(38, 59, 54, .14); }
+/* Over the row rather than below it, so a row that is saving never grows and pushes the others (BUG-4). */
+.song-row > .card-busy { position: absolute; inset: 6px 8px; z-index: 2; padding: 0 12px; border-radius: 12px; background: var(--paper); box-shadow: 0 2px 10px rgba(38, 59, 54, .14); }
 .background-upload.is-disabled { opacity: .58; cursor: default; }
 
 /* Covers the YouTube frame until the iframe accepts play/seek commands. */

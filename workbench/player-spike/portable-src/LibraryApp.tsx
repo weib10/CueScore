@@ -60,7 +60,8 @@ import {
 } from "./songParser";
 import { LibraryHeader } from "./LibraryHeader";
 import { LibraryFilterBar } from "./LibraryFilterBar";
-import { LibrarySongCard } from "./LibrarySongCard";
+import { LibrarySongCard, songMenuButtonId } from "./LibrarySongCard";
+import { LibrarySongSheet } from "./LibrarySongSheet";
 import { LibraryEmptyLibraryCard, LibraryNoMatchCard } from "./LibraryEmptyCard";
 import { LibraryHelpDialog, LibraryImportDialog, LibraryYouTubeDialog } from "./LibraryDialogs";
 import { LibraryFolderBar } from "./LibraryFolderBar";
@@ -332,6 +333,10 @@ export function LibraryApp() {
   const [practiceFilter, setPracticeFilter] = useState<PracticeFilter>("all");
   const [savingPracticeStatus, setSavingPracticeStatus] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  // The song whose ⋯ sheet is open.
+  const [menuSongId, setMenuSongId] = useState<string | null>(null);
+  // The row whose ⋯ button gets the focus back once its sheet is closed and no task is running.
+  const [returnFocusSongId, setReturnFocusSongId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string; visible: boolean }>({ id: 0, text: "", visible: false });
   const [error, setError] = useState("");
   const [folders, setFoldersState] = useState<FoldersState>(EMPTY_FOLDERS);
@@ -400,6 +405,17 @@ export function LibraryApp() {
     setFoldersState(next);
     setFolderSelection((current) => validFolderSelection(current, next.folders));
     return next;
+  }, []);
+
+  const openSongMenu = useCallback((songId: string) => {
+    setMoreMenuOpen(false);
+    setMenuSongId(songId);
+  }, []);
+
+  /** Close the song sheet; the focus goes back to the row's ⋯ button (see the effect below). */
+  const closeSongMenu = useCallback((songId: string) => {
+    setMenuSongId(null);
+    setReturnFocusSongId(songId);
   }, []);
 
   const openManageFolders = useCallback(() => {
@@ -744,6 +760,7 @@ export function LibraryApp() {
         setMoreMenuOpen(false);
         moreMenuButtonRef.current?.focus();
       }
+      if (menuSongId) closeSongMenu(menuSongId);
       if (showHelp) setShowHelp(false);
       if (showImport && !importing) closeImportModal();
       if (showYouTubeSource && !savingYouTube) closeYouTubeSourceModal();
@@ -755,7 +772,7 @@ export function LibraryApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener?.("keydown", onKeyDown);
-  }, [cancelFolderEdit, closeImportModal, closeManageFolders, closeYouTubeSourceModal, confirmingFolderId, editingFolderId, importing, moreMenuOpen, savingYouTube, showHelp, showImport, showManageFolders, showYouTubeSource]);
+  }, [cancelFolderEdit, closeImportModal, closeManageFolders, closeSongMenu, closeYouTubeSourceModal, confirmingFolderId, editingFolderId, importing, menuSongId, moreMenuOpen, savingYouTube, showHelp, showImport, showManageFolders, showYouTubeSource]);
 
   useEffect(() => {
     if (!moreMenuOpen || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -1173,6 +1190,14 @@ export function LibraryApp() {
     : pendingAction?.label ?? "";
   const anyTaskRunning = Boolean(busyMessage);
 
+  // A ⋯ button that is disabled (a task is running) cannot take the focus, so this waits for the task to end.
+  // Without scrolling the page: BUG-4 (the rows hold still).
+  useEffect(() => {
+    if (!returnFocusSongId || menuSongId || anyTaskRunning) return;
+    setReturnFocusSongId(null);
+    if (typeof document !== "undefined") document.getElementById(songMenuButtonId(returnFocusSongId))?.focus({ preventScroll: true });
+  }, [anyTaskRunning, menuSongId, returnFocusSongId]);
+
   const exitActiveSong = useCallback(() => {
     cancelPendingOpen();
     setActiveSong(null);
@@ -1210,6 +1235,7 @@ export function LibraryApp() {
     </ErrorBoundary>
   );
 
+  const menuSong = menuSongId ? songs.find((song) => song.id === menuSongId) ?? null : null;
   const showHelpDialog = () => { setMoreMenuOpen(false); setShowHelp(true); };
   const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
 
@@ -1230,10 +1256,6 @@ export function LibraryApp() {
       />
 
       <section className="library-content">
-        {!pairingRequired && <div className="library-intro">
-          <div><span className="eyebrow">CLARINET 3</span><h2>選一首開始練習</h2></div>
-          <p>點選曲目開始練習；可對照原譜與辨識譜，YouTube 伴奏獨立控制。</p>
-        </div>}
         {!libraryLoaded && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
         {libraryLoaded && !apiAvailable && <div className="notice error" role="alert">曲庫服務尚未啟動。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
         {libraryLoaded && !pairingRequired && foldersError && <div className="notice error" role="alert">{foldersError}</div>}
@@ -1314,18 +1336,11 @@ export function LibraryApp() {
               locked={anyTaskRunning}
               busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
               opening={openingSongId === song.id}
-              importingBackground={importingBackgroundId === song.id}
               folders={folderList}
               folderId={songFolderId(song.id, assignments, folderList)}
-              onFolderChange={(folderId) => void moveSongToFolder(song, folderId)}
-              onPracticeStatus={(status) => void setPracticeStatus(song, status)}
+              menuOpen={menuSongId === song.id}
               onOpen={() => void openImportedSong(song)}
-              onReviewScore={() => setReviewScore(song)}
-              onSelectPart={(partId) => void selectClarinetPart(song, partId)}
-              onImportBackground={(file) => void importBackground(song, file)}
-              onCancel={() => void manageSong(song, "cancel")}
-              onRetry={() => void retrySong(song)}
-              onDelete={() => void manageSong(song, "delete")}
+              onOpenMenu={() => openSongMenu(song.id)}
             />
           ))}
         </div>}
@@ -1374,6 +1389,25 @@ export function LibraryApp() {
         />
       )}
 
+      {menuSong && (
+        <LibrarySongSheet
+          song={menuSong}
+          canWrite={canWrite}
+          locked={anyTaskRunning}
+          importingBackground={importingBackgroundId === menuSong.id}
+          folders={folderList}
+          folderId={songFolderId(menuSong.id, assignments, folderList)}
+          onClose={() => closeSongMenu(menuSong.id)}
+          onPracticeStatus={(status) => { closeSongMenu(menuSong.id); void setPracticeStatus(menuSong, status); }}
+          onFolderChange={(folderId) => { closeSongMenu(menuSong.id); void moveSongToFolder(menuSong, folderId); }}
+          onReviewScore={() => { closeSongMenu(menuSong.id); setReviewScore(menuSong); }}
+          onSelectPart={(partId) => { closeSongMenu(menuSong.id); void selectClarinetPart(menuSong, partId); }}
+          onImportBackground={(file) => { closeSongMenu(menuSong.id); void importBackground(menuSong, file); }}
+          onCancel={() => { closeSongMenu(menuSong.id); void manageSong(menuSong, "cancel"); }}
+          onRetry={() => { closeSongMenu(menuSong.id); void retrySong(menuSong); }}
+          onDelete={() => { closeSongMenu(menuSong.id); void manageSong(menuSong, "delete"); }}
+        />
+      )}
       {reviewScore?.totalPdf && <TotalScoreReview title={reviewScore.title} pdfUrl={`/library/${encodeURIComponent(reviewScore.id)}/${encodeURIComponent(reviewScore.totalPdf)}`} onClose={() => setReviewScore(null)} />}
       {showManageFolders && (
         <LibraryManageFolders

@@ -726,7 +726,7 @@ test("10. URL hash routing syncs open song, back navigation, and initial deep li
   assert.equal(findElement(backTree, (node) => node.type === practicePlayerType), null, "clearing hash returns to library");
 
   // Opening from card updates hash to #song=song-1
-  const openBtn = findElement(backTree, (node) => node.type === "button" && node.props.children === "開啟練習");
+  const openBtn = findElement(backTree, (node) => node.type === "button" && String(node.props?.className ?? "").includes("song-row-open"));
   openBtn.props.onClick();
   await settledAfterPaint();
   const openedTree = rerender();
@@ -961,15 +961,16 @@ test("16. review fixes: mode-page canvas sizing, mobile sticky top, hotspot acti
   assert.doesNotMatch(librarySource, /onClick=\{\(\)\s*=>\s*setShowImport\(true\)\}/);
 });
 
-test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky mobile .topbar, CJK text-wrap balance, and scrollable modal shell", async () => {
+test("17. responsive CSS architecture: compact .song-row, <=900px stacking, sticky mobile .topbar, CJK-safe titles, and scrollable modal shell", async () => {
   const css = await readAppCss();
 
-  // 1. .song-card flex column with .song-card-head grid and bottom-pinned actions
-  assert.match(css, /\.song-card\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
-  assert.doesNotMatch(css, /\.song-card\s*\{[^}]*display:\s*grid/);
+  // 1. A song is a compact grid row; the empty and no-match cards keep the flex card with its .song-card-head grid
+  assert.match(css, /\.song-row\s*\{[^}]*display:\s*grid;\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+72px\s+auto/);
+  assert.doesNotMatch(css, /\.song-row\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.empty-card\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
   assert.match(css, /\.song-card-head\s*\{[^}]*display:\s*grid;\s*grid-template-columns:\s*72px minmax\(0,\s*1fr\)/);
-  assert.match(css, /\.card-actions\s*\{[^}]*margin-top:\s*auto/);
   assert.match(css, /\.song-card\s*>\s*\.card-play\s*\{[^}]*margin-top:\s*auto/);
+  assert.match(css, /\.song-grid\s*>\s*\.empty-card\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
 
   // 2. <= 900px stacks .workspace vertically and uses 2-col .control-panel
   const tabletIdx = css.indexOf("@media (max-width: 900px)");
@@ -997,8 +998,9 @@ test("17. responsive CSS architecture: flex .song-card, <=900px stacking, sticky
   assert.match(mobileBlock, /\.practice-app\[data-layout="mobile"\] \.topbar\s*\{\s*order:\s*1;/);
   assert.doesNotMatch(mobileBlock, /\.practice-app\[data-layout="desktop"\]/);
 
-  // 4. Orphan CJK text-wrap balance
-  assert.match(css, /\.library-intro\s+p\s*\{[^}]*text-wrap:\s*balance/);
+  // 4. A long title (a full-width one included) wraps inside its row instead of widening the page
+  assert.match(css, /\.song-row-open\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.song-sheet-head h2\s*\{[^}]*overflow-wrap:\s*anywhere/);
 
   // 5. Scrollable .help-modal & .import-modal flex shell + 2-column .help-steps on >=640px
   assert.match(css, /\.help-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
@@ -1050,4 +1052,40 @@ test("19. scrolling to a measure moves only the score area, never the clipped wo
   const css = await readAppCss();
   assert.match(css, /\.practice-app:not\(\[data-layout="desktop"\]\) \.workspace\s*\{[^}]*overflow:\s*hidden;\s*overflow:\s*clip/);
   assert.match(css, /\.practice-app:not\(\[data-layout="desktop"\]\)\s*\{\s*overflow:\s*clip;\s*\}/);
+});
+
+test("20. song rows: the title is a stretched tap area, the chip keeps one width, the ⋯ button and the sheet's items are 44px, and nothing of the old card is left", async () => {
+  const css = await readAppCss();
+  const rules = (selector) => css.split(selector).slice(1).map((rest) => rest.slice(0, rest.indexOf("}")));
+  // The title button's ::after covers the row; the ⋯ button sits above that layer and is 44px.
+  assert.match(css, /\.song-row-open::after\s*\{[^}]*position:\s*absolute;\s*inset:\s*0/);
+  assert.match(css, /\.song-row-more\s*\{[^}]*position:\s*relative;\s*z-index:\s*1;\s*width:\s*44px;\s*min-height:\s*44px/);
+  // The title button is padded to 44px and the margin gives the room back (a one-line title does not grow the row).
+  assert.match(css, /\.song-row-open\s*\{[^}]*margin:\s*-12px 0;\s*padding:\s*12px 0/);
+  // BUG-4: the chip column has a fixed width, whatever the status says.
+  assert.match(css, /\.song-row \.song-status\s*\{[^}]*width:\s*72px/);
+  assert.ok(rules(".song-sheet-item {").some((rule) => /min-height:\s*48px/.test(rule)), "sheet items are at least 44px");
+  assert.match(css, /\.song-sheet \.practice-status-switch button\s*\{[^}]*min-height:\s*44px/);
+  assert.match(css, /\.song-sheet-block select\s*\{[^}]*min-height:\s*44px/);
+  // The phone sheet rises from the bottom like the folder and import dialogs.
+  assert.match(css, /\.modal-backdrop\.is-sheet > :is\(\.manage-folders-modal, \.import-modal, \.song-sheet\)/);
+  // The old card's pieces are gone from the stylesheet.
+  for (const gone of ["card-practice-switch", "card-folder-row", "card-actions", "library-intro", "background-status"]) {
+    assert.ok(!css.includes(gone), `${gone} is no longer styled`);
+  }
+
+  // The library draws no hero, no CLARINET 3 eyebrow and no per-song recognition sentence; the row's pieces and the
+  // sheet's items are all there, with 刪除曲目 last and the phone keeping the pairing code in its ⋯ menu.
+  const [library, card, sheet, header] = await Promise.all(["LibraryApp.tsx", "LibrarySongCard.tsx", "LibrarySongSheet.tsx", "LibraryHeader.tsx"].map((file) => (
+    readFile(new URL(`../../portable-src/${file}`, import.meta.url), "utf8")
+  )));
+  assert.doesNotMatch(library + card, /選一首開始練習|CLARINET 3|Clarinet 3<\/small>|library-intro|song-cover/);
+  assert.match(card, /className="song-row-more"/);
+  assert.match(card, /aria-label=\{`\$\{song\.title\} 的操作`\}/, "the row's ⋯ label must not contain 更多 (the header's ⋯ is 更多)");
+  for (const text of ["練習狀態", "放進資料夾", "查看總譜 PDF", "加入總譜", "更換總譜", "取消辨識", "重新辨識", "刪除曲目"]) {
+    assert.ok(sheet.includes(text), `the sheet offers ${text}`);
+  }
+  assert.ok(sheet.lastIndexOf("刪除曲目") > sheet.lastIndexOf("重新辨識") && sheet.lastIndexOf("刪除曲目") > sheet.lastIndexOf("查看總譜 PDF"), "刪除曲目 is the last item");
+  assert.match(header, /more-menu-panel[\s\S]*?pairing-code is-in-menu/, "the pairing code is also in the ⋯ menu");
+  assert.match(css, /\.library-app\[data-layout="mobile"\] \.library-actions > \.pairing-code[\s\S]*?\{[^}]*display:\s*none/);
 });

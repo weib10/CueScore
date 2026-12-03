@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
-  expect, expectKnownIssue, fixtureFolder, folderButton, openLibrary, practicePill, scratchSong, serverSong, songCard,
-  songWithPages, test, type FixtureSong,
+  expect, expectKnownIssue, fixtureFolder, folderButton, openLibrary, openSongMenu, practicePill, scratchSong, serverSong, songCard,
+  songMenuButton, songWithPages, statusChip, test, type FixtureSong,
 } from "./fixtures";
 
 // The folder row, the search and BUG-4, in every project. Nothing here changes folders.json:
@@ -10,7 +10,7 @@ import {
 // which sits in the synthetic folder 合奏 A and is never deleted by any test.
 
 const searchBox = (page: Page) => page.getByRole("searchbox", { name: "搜尋曲名" });
-const cardTitles = (page: Page) => page.locator("article.song-card:not(.empty-card) h3").allTextContents();
+const cardTitles = (page: Page) => page.locator("article.song-row h3").allTextContents();
 
 test("the folder row lists the synthetic folders with their song counts and filters the cards", async ({ page }) => {
   await openLibrary(page);
@@ -25,7 +25,12 @@ test("the folder row lists the synthetic folders with their song counts and filt
   await folderButton(page, "獨奏").click();
   await expect(folderButton(page, "獨奏")).toHaveAttribute("aria-pressed", "true");
   expect(await cardTitles(page)).toEqual([songWithPages(1).title]);
-  await expect(songCard(page, songWithPages(1)).getByRole("combobox", { name: `${songWithPages(1).title} 的資料夾` })).toHaveValue(solo.id);
+  // The row names its folder; the sheet's folder menu has it selected.
+  await expect(songCard(page, songWithPages(1)).locator(".song-row-meta")).toContainText("獨奏");
+  const sheet = await openSongMenu(page, songWithPages(1));
+  await expect(sheet.getByRole("combobox", { name: `${songWithPages(1).title} 的資料夾` })).toHaveValue(solo.id);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
 
   // The folder is remembered on this device.
   await page.reload();
@@ -36,7 +41,7 @@ test("the folder row lists the synthetic folders with their song counts and filt
   await folderButton(page, "空資料夾").click();
   const empty = page.locator("article.empty-card");
   await expect(empty).toContainText("「空資料夾」目前沒有符合的曲目");
-  await expect(empty).toContainText("在其他曲目卡片的「資料夾」選單選這個資料夾");
+  await expect(empty).toContainText("在其他曲目的「⋯」選單選這個資料夾");
   await empty.getByRole("button", { name: "顯示全部曲目" }).click();
   await expect(folderButton(page, "全部")).toHaveAttribute("aria-pressed", "true");
 });
@@ -96,10 +101,22 @@ test("a device that may not write can switch folders and search, without any fol
   await openLibrary(page);
   await expect(page.getByRole("button", { name: "管理資料夾" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "＋ 新增樂譜" })).toHaveCount(0);
-  await expect(page.locator("article.song-card select")).toHaveCount(0);
+  await expect(page.locator("article.song-row select")).toHaveCount(0);
   await folderButton(page, "獨奏").click();
   const card = songCard(page, songWithPages(1));
-  await expect(card.locator(".card-folder-row")).toContainText("獨奏");
+  await expect(card.locator(".song-row-meta")).toContainText("獨奏");
+  // Nothing may be changed here: a song with nothing to look at has no ⋯ button, and one with a total score offers only that.
+  await expect(page.getByRole("button", { name: "刪除曲目" })).toHaveCount(0);
+  const menus = page.locator(".song-row-more");
+  for (let index = 0; index < await menus.count(); index += 1) {
+    await menus.nth(index).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet).toBeVisible();
+    await expect(sheet.locator("select, input, [role=group]"), "no management control in a read-only sheet").toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "刪除曲目" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+  }
   await searchBox(page).fill("nothing has this title");
   await expect(page.locator("article.empty-card")).toContainText("「獨奏」裡找不到「nothing has this title」");
 });
@@ -116,11 +133,15 @@ async function layoutSnapshot(page: Page) {
   }));
 }
 
-const statusButton = (page: Page, song: FixtureSong, label: string) => (
-  songCard(page, song).getByRole("group", { name: `${song.title} 練習狀態`, exact: true }).getByRole("button", { name: label, exact: true })
-);
+/** Choose a status in the song's ⋯ sheet. The sheet closes by itself, and the page must not move while it opens and closes. */
+async function chooseStatus(page: Page, song: FixtureSong, label: string): Promise<void> {
+  const sheet = await openSongMenu(page, song);
+  await sheet.getByRole("group", { name: `${song.title} 練習狀態`, exact: true }).getByRole("button", { name: label, exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(songMenuButton(page, song), "the focus goes back to the ⋯ button").toBeFocused();
+}
 
-test("BUG-4: changing a card's practice status moves no card and pushes nothing; a new filter sorts again", async ({ page }, testInfo) => {
+test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row and pushes nothing; a new filter sorts again", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "library-holds-still");
   const song = scratchSong(testInfo, "hold-still");
   const etude = songWithPages(3);
@@ -129,11 +150,11 @@ test("BUG-4: changing a card's practice status moves no card and pushes nothing;
   await expect(songCard(page, song)).toBeVisible();
   // Scroll the card to the middle of the screen, the way a finger reaches it.
   await songCard(page, song).evaluate((card) => window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3));
-  await statusButton(page, song, "不練了").scrollIntoViewIfNeeded();
+  await songMenuButton(page, song).scrollIntoViewIfNeeded();
   const before = await layoutSnapshot(page);
 
-  await statusButton(page, song, "不練了").click();
-  await expect(statusButton(page, song, "不練了")).toHaveAttribute("aria-pressed", "true");
+  await chooseStatus(page, song, "不練了");
+  await expect(statusChip(page, song)).toHaveText("不練了");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   // The toast: floating, letting taps through, and gone by itself.
   const toast = page.locator(".library-toast");
@@ -141,7 +162,7 @@ test("BUG-4: changing a card's practice status moves no card and pushes nothing;
   await expect(toast).toContainText(song.title);
   expect(await toast.evaluate((element) => [getComputedStyle(element).position, getComputedStyle(element).pointerEvents])).toEqual(["fixed", "none"]);
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
-  expect(await layoutSnapshot(page), "card positions, scroll position and page height").toEqual(before);
+  expect(await layoutSnapshot(page), "row positions, scroll position and page height").toEqual(before);
   await expect(toast).not.toHaveClass(/\bshow\b/, { timeout: 6_000 });
   await expect(toast).toBeHidden();
   expect(await layoutSnapshot(page)).toEqual(before);
@@ -149,17 +170,17 @@ test("BUG-4: changing a card's practice status moves no card and pushes nothing;
   // Under a pill, a card that no longer matches stays until the filter changes.
   await practicePill(page, "不練了").click();
   await expect(songCard(page, song)).toBeVisible();
-  await statusButton(page, song, "練習中").scrollIntoViewIfNeeded();
+  await songMenuButton(page, song).scrollIntoViewIfNeeded();
   const underPill = await layoutSnapshot(page);
-  await statusButton(page, song, "練習中").click();
-  await expect(statusButton(page, song, "練習中")).toHaveAttribute("aria-pressed", "true");
+  await chooseStatus(page, song, "練習中");
+  await expect(statusChip(page, song)).toHaveText("練習中");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("practicing");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
-  expect(await layoutSnapshot(page), "the card stays under 不練了 for now").toEqual(underPill);
+  expect(await layoutSnapshot(page), "the row stays under 不練了 for now").toEqual(underPill);
 
   // A new filter sorts again: back under 全部 and archived once more, the card follows the practicing etude.
   await practicePill(page, "全部").click();
-  await statusButton(page, song, "不練了").click();
+  await chooseStatus(page, song, "不練了");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
   await folderButton(page, "全部").click();

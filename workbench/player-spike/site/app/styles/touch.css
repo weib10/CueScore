@@ -159,19 +159,18 @@
 
 .library-app[data-layout="mobile"] .app-footer,
 .library-app[data-layout="mobile"] .library-actions > .help-button,
+.library-app[data-layout="mobile"] .library-actions > .pairing-code,
 .library-app[data-layout="mobile"] .library-actions > .quiet-button,
 .library-app[data-layout="mobile"] .library-actions > .theme-switch { display: none; }
 .library-app[data-layout="mobile"] .library-header { min-height: 66px; padding: max(9px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left)); flex-wrap: wrap; position: relative; z-index: 20; }
 .library-app[data-layout="mobile"] .brand-mark { width: 42px; height: 42px; border-radius: 14px; }
-.library-app[data-layout="mobile"] .pairing-code { min-width: 82px; padding-inline: 7px; }
-.library-app[data-layout="mobile"] .pairing-code strong { font-size: 15px; }
+.more-menu-panel > .pairing-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; margin-bottom: 4px; padding: 8px 12px; border-radius: 10px; }
+.more-menu-panel > .pairing-code strong { font-size: 18px; }
 .library-app[data-layout="mobile"] .library-header .title-block p { font-size: 11px; }
 .library-app[data-layout="mobile"] .library-header .title-block h1 { font-size: 17px; }
 .library-app[data-layout="mobile"] .library-actions .primary-button { padding: 9px 11px; font-size: 13px; }
-.library-app[data-layout="mobile"] .library-content { width: min(100% - 22px, 560px); padding: 22px 0 max(32px, env(safe-area-inset-bottom)); }
-.library-app[data-layout="mobile"] .library-intro { display: block; }
-.library-app[data-layout="mobile"] .library-intro p { margin-top: 10px; text-align: left; }
-.library-app[data-layout="mobile"] .song-grid { grid-template-columns: 1fr; }
+.library-app[data-layout="mobile"] .library-content { width: min(100% - 22px, 560px); padding: 12px 0 max(32px, env(safe-area-inset-bottom)); }
+.library-app[data-layout="mobile"] .song-grid { grid-template-columns: 1fr; gap: 8px; }
 .library-app[data-layout="mobile"] .help-modal { padding: 18px; }
 .library-app[data-layout="mobile"] .help-actions { align-items: stretch; flex-direction: column; }
 .library-app[data-layout="mobile"] .help-actions .primary-button { width: 100%; }

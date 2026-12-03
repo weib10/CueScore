@@ -82,7 +82,7 @@ def build() -> None:
         Spacer(1, 2.2 * mm),
         step("4", "YouTube 與樂譜分開控制", "YouTube 和樂譜各有自己的<b>播放鍵、時間軸與速度</b>。可只播一邊，也可先播 YouTube 再播樂譜（或反過來），兩邊會同時繼續。", styles),
         Spacer(1, 2.2 * mm),
-        step("5", "加入總譜同時播放", "在曲目卡片點「<b>加入總譜</b>」，匯入同版本 MusicXML（<b>.musicxml、.xml 或 .mxl</b>）。若畫面詢問 Clarinet 3 在哪一軌，請從清單選擇；開啟練習後即可和其他聲部同播。", styles),
+        step("5", "加入總譜同時播放", "在曲目右邊的「<b>⋯</b>」選單點「<b>加入總譜</b>」，匯入同版本 MusicXML（<b>.musicxml、.xml 或 .mxl</b>）。若畫面詢問 Clarinet 3 在哪一軌，請從清單選擇；開啟練習後即可和其他聲部同播。", styles),
         Spacer(1, 4 * mm),
     ]
 

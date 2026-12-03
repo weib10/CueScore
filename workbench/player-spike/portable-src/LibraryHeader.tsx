@@ -18,8 +18,8 @@ type LibraryHeaderProps = {
 
 /**
  * The library's top bar: name, pairing code, help, YouTube list, import and theme. The phone
- * layout folds help, the YouTube list and the theme into the ⋯ menu; the CSS shows one or the
- * other. Holds no state.
+ * layout folds the pairing code, help, the YouTube list and the theme into the ⋯ menu; the CSS
+ * shows one or the other. Holds no state.
  */
 export function LibraryHeader({
   pairingCode,
@@ -43,7 +43,7 @@ export function LibraryHeader({
         {canWrite && <button className="quiet-button" disabled={busy} onClick={onOpenYouTube}>YouTube 清單</button>}
         {canWrite && <button className="primary-button" disabled={busy} onClick={onOpenImport}>＋ 新增樂譜</button>}
         <ThemeSwitch />
-        {/* The phone layout folds help, the YouTube list and the theme into this disclosure; CSS shows one or the other. */}
+        {/* The phone layout folds the pairing code, help, the YouTube list and the theme into this disclosure; CSS shows one or the other. */}
         <div className="more-menu" ref={moreMenuRef}>
           <button
             type="button"
@@ -56,6 +56,7 @@ export function LibraryHeader({
           >⋯</button>
           {moreMenuOpen && (
             <div className="more-menu-panel" id="cuescore-more-menu" role="group" aria-label="更多選項">
+              {pairingCode && <div className="pairing-code is-in-menu"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
               <button type="button" onClick={onShowHelp}>？ 使用說明</button>
               {canWrite && <button type="button" disabled={busy} onClick={onOpenYouTube}>YouTube 清單</button>}
               <ThemeSwitch />

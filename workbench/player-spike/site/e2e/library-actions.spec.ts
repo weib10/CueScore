@@ -1,9 +1,9 @@
 import type { Page } from "@playwright/test";
 import {
-  expect, expectKnownIssue, openLibrary, scratchSong, serverSong, songCard, songWithPages, test,
+  expect, expectKnownIssue, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test,
 } from "./fixtures";
 
-// Deleting a song and the import dialog. Deleting uses the scratch song of the
+// Deleting a song (the last item of its ⋯ sheet) and the import dialog. Deleting uses the scratch song of the
 // test's own project (see scratchSong); the read-only songs are never touched.
 
 /** Answer the next window.confirm(); resolves to the question the page asked. */
@@ -29,10 +29,14 @@ test("deleting a song removes it for good", async ({ page }, testInfo) => {
   await openLibrary(page);
   await expect(songCard(page, song)).toBeVisible();
 
+  const sheet = await openSongMenu(page, song);
   const question = answerNextConfirm(page, true);
-  await songCard(page, song).getByRole("button", { name: "刪除曲目" }).click();
-  expect(await question).toContain(song.title);
+  await sheet.getByRole("button", { name: "刪除曲目", exact: true }).click();
+  const asked = await question;
+  expect(asked, "the question names the song").toContain(`「${song.title}」`);
+  expect(asked, "and says what goes with it").toMatch(/PDF.*辨識結果/);
   await expect(songCard(page, song)).toHaveCount(0);
+  await expect(sheet).toBeHidden();
   await expect.poll(() => serverSong(page, song), { message: "song on the server" }).toBeUndefined();
 
   await reloadLibrary(page);
@@ -46,9 +50,10 @@ test("cancelling the delete confirmation keeps the song", async ({ page }, testI
   await openLibrary(page);
   await expect(songCard(page, song)).toBeVisible();
 
+  const sheet = await openSongMenu(page, song);
   const question = answerNextConfirm(page, false);
-  await songCard(page, song).getByRole("button", { name: "刪除曲目" }).click();
-  expect(await question).toContain(song.title);
+  await sheet.getByRole("button", { name: "刪除曲目", exact: true }).click();
+  expect(await question).toContain(`「${song.title}」`);
   await expect(songCard(page, song)).toBeVisible();
   expect(await serverSong(page, song), "song on the server").toBeDefined();
 
