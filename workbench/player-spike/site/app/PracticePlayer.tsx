@@ -19,7 +19,7 @@ import { RecognizedScore } from "./RecognizedScore";
 import {
   effectiveDisplayMode, practiceSettingsVersion, storedDisplayModeChoice, type DisplayMode,
 } from "./scoreFit";
-import { effectiveZoom, readStoredZoom, writeStoredZoom, zoomAttribute, type ScoreZoom } from "./scoreZoom";
+import { effectiveZoom, measureOccurrenceSpan, readStoredZoom, writeStoredZoom, zoomAttribute, type ScoreZoom } from "./scoreZoom";
 import { ScoreHeader } from "./ScoreHeader";
 import { ScoreToolbar } from "./ScoreToolbar";
 import { ScoreViewMenu } from "./ScoreViewMenu";
@@ -92,6 +92,31 @@ type PracticePlayerProps = {
   /** From useLayoutMode(), which LibraryApp calls once for both screens; written as data-layout. */
   layoutMode?: LayoutMode;
 };
+
+/**
+ * Map linear beat progress `[0, 1]` inside a single measure onto its visual horizontal
+ * position `[0, 1]` using the measure's engraving-law beat curve (falling back to linear).
+ */
+export function evalBeatCurve(
+  beatCurve: Array<[number, number]> | undefined,
+  linearProgress: number,
+): number {
+  const clamped = Number.isFinite(linearProgress)
+    ? Math.max(0, Math.min(1, linearProgress))
+    : 0;
+  if (!beatCurve || beatCurve.length < 2) return clamped;
+  if (clamped <= beatCurve[0][0]) return Math.max(0, Math.min(1, beatCurve[0][1]));
+  for (let i = 0; i < beatCurve.length - 1; i += 1) {
+    const [b0, x0] = beatCurve[i];
+    const [b1, x1] = beatCurve[i + 1];
+    if (clamped <= b1) {
+      const span = b1 - b0;
+      const ratio = span > 1e-6 ? (clamped - b0) / span : 0;
+      return Math.max(0, Math.min(1, x0 + ratio * (x1 - x0)));
+    }
+  }
+  return Math.max(0, Math.min(1, beatCurve[beatCurve.length - 1][1]));
+}
 
 const defaultSongData: PracticeSongData = {
   song: { ...testSong, hasBackground: true, practiceStatus: "practicing" },
@@ -333,14 +358,14 @@ export function PracticePlayer({
   const currentRect = measureRects.find((measure) => (
     (measure.printedMeasureIds ?? [measure.printedMeasureId]).includes(currentOccurrence.printedMeasureId)
   ));
-  const printedIdsInRect = new Set(currentRect?.printedMeasureIds ?? [currentOccurrence.printedMeasureId]);
-  let rectStartIndex = currentOccurrenceIndex;
-  let rectEndIndex = currentOccurrenceIndex;
-  while (rectStartIndex > 0 && printedIdsInRect.has(timeline[rectStartIndex - 1].printedMeasureId)) rectStartIndex -= 1;
-  while (rectEndIndex + 1 < timeline.length && printedIdsInRect.has(timeline[rectEndIndex + 1].printedMeasureId)) rectEndIndex += 1;
-  const rectStartBeat = timeline[rectStartIndex]?.startBeat ?? currentOccurrence.startBeat;
-  const rectEndBeat = timeline[rectEndIndex]?.endBeat ?? currentOccurrence.endBeat;
-  const measureProgress = (currentBeat - rectStartBeat) / Math.max(.001, rectEndBeat - rectStartBeat);
+  const orderedIdsInRect = currentRect?.printedMeasureIds ?? [currentOccurrence.printedMeasureId];
+  const { startIndex: rectStartIndex, endIndex: rectEndIndex, startBeat: rectStartBeat, endBeat: rectEndBeat } = (
+    measureOccurrenceSpan(timeline, currentOccurrenceIndex, orderedIdsInRect)
+  );
+  const linearMeasureProgress = (currentBeat - rectStartBeat) / Math.max(.001, rectEndBeat - rectStartBeat);
+  const measureProgress = rectStartIndex === rectEndIndex
+    ? evalBeatCurve(currentRect?.beatCurve, linearMeasureProgress)
+    : linearMeasureProgress;
   const automaticLead = useMemo(() => {
     const emphasized = backgroundEvents.filter((event) => (
       (event.ensembleGain ?? 1) > 1.01

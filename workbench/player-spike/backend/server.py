@@ -2434,6 +2434,7 @@ def _locate_staff_lines(
         sp_hint: float | None = None,
         yt_hint: float | None = None,
         yt_radius: int = 16,
+        min_end_line_cov: float = 0.0,
     ) -> tuple[float, float, float] | None:
         sx0 = max(0, sx0)
         sx1 = min(width - 1, sx1)
@@ -2470,6 +2471,8 @@ def _locate_staff_lines(
                 lo_yt, hi_yt = 0, max_yt
             for yt_i in range(lo_yt, hi_yt + 1):
                 line_sum = 0.0
+                top_peak = 0.0
+                bot_peak = 0.0
                 for line_idx in range(5):
                     cy = int(round(yt_i + line_idx * sp))
                     peak = row_counts[cy]
@@ -2477,7 +2480,13 @@ def _locate_staff_lines(
                         peak = row_counts[cy - 1]
                     if cy < span_y and row_counts[cy + 1] > peak:
                         peak = row_counts[cy + 1]
+                    if line_idx == 0:
+                        top_peak = peak
+                    elif line_idx == 4:
+                        bot_peak = peak
                     line_sum += peak
+                if min_end_line_cov > 0.0 and (top_peak < min_end_line_cov or bot_peak < min_end_line_cov):
+                    continue
                 space_sum = 0.0
                 for space_idx in range(4):
                     cy = int(round(yt_i + (space_idx + 0.5) * sp))
@@ -2520,10 +2529,11 @@ def _locate_staff_lines(
             sp_vals.append(seg_res[1])
     sp = sorted(sp_vals)[len(sp_vals) // 2]
 
-    # Reject interior single-segment 1-staff-line jumps caused by dense ledger
-    # beams below or above a staff: require a 3-of-4 consensus line (ranked by
-    # count then geometric fit) and only override an outlier bracketed by clean
-    # inliers on both sides (interpolation only, never extrapolating outward).
+    # Reject single-segment 1-staff-line jumps caused by dense ledger beams
+    # below or above a staff: require a 3-of-4 consensus line (ranked by count
+    # then geometric fit). Interior outliers re-lock directly; outer/endpoint
+    # outliers only re-lock when the remaining 3 segments form a tight linear
+    # consensus and the re-locked position confirms all five lines at y_pred.
     if len(raw_segs) >= 4:
         inlier_tol = max(3.5, 0.28 * sp)
         kink_thresh = max(6.0, 0.55 * sp)
@@ -2555,12 +2565,80 @@ def _locate_staff_lines(
                     best_inlier_xs = (min(inlier_xs), max(inlier_xs)) if inlier_xs else (0.0, 0.0)
         if best_line is not None and best_key[0] >= 3:
             xa, ya, xb, yb = best_line
+            slope = (yb - ya) / (xb - xa)
             min_ix, max_ix = best_inlier_xs
+            outer_linear = (-best_key[1]) <= 0.25 * sp
             tight_radius = max(3, int(round(inlier_tol)))
+
+            def outer_line_half_covs(y_start: float, line_slope: float, line_idx: int) -> tuple[float, float]:
+                mid_x = (sx0 + sx1) // 2
+                covs: list[float] = []
+                for hx0, hx1 in ((sx0, mid_x), (mid_x, sx1)):
+                    hw = max(1, hx1 - hx0 + 1)
+                    hits = 0
+                    for xx in range(hx0, hx1 + 1):
+                        cy_line = int(round(y_start + line_slope * (xx - sx0) + line_idx * sp))
+                        for dy in (-1, 0, 1):
+                            yy = cy_line + dy
+                            if 0 <= yy < height and pixels[yy * width + xx] < ink_threshold:
+                                hits += 1
+                                break
+                    covs.append(hits / hw)
+                return covs[0], covs[1]
+
+            def accept_outer_relock(
+                idx_seg: int,
+                cx_seg: float,
+                cy_seg: float,
+                relocked_y: float,
+            ) -> bool:
+                y_pred_sx0 = ya + slope * (sx0 - xa)
+                gained_idx = 0 if cy_seg > relocked_y else 4
+                lost_idx = 4 if cy_seg > relocked_y else 0
+                gained_l, gained_r = outer_line_half_covs(y_pred_sx0, slope, gained_idx)
+                if min(gained_l, gained_r) < 0.50:
+                    return False
+
+                orig_anchors = tuple((ax, ay) for ax, ay, *_ in raw_segs)
+                pred_anchors = tuple(
+                    (ax, relocked_y) if k == idx_seg else (ax, ay)
+                    for k, (ax, ay, *_) in enumerate(raw_segs)
+                )
+                orig_cands = [
+                    cand
+                    for cand in _detect_barline_candidates(
+                        page,
+                        _StaffGeometry(orig_anchors, sp, sx0, sx1, ink_threshold),
+                    )
+                    if cand.score >= 1.2
+                ]
+                pred_cands = [
+                    cand
+                    for cand in _detect_barline_candidates(
+                        page,
+                        _StaffGeometry(pred_anchors, sp, sx0, sx1, ink_threshold),
+                    )
+                    if cand.score >= 1.2
+                ]
+                pos_tol = max(4.0, 0.35 * sp)
+                if not all(
+                    any(abs(pc.x - oc.x) <= pos_tol for pc in pred_cands)
+                    for oc in orig_cands
+                ):
+                    return False
+                if any(
+                    all(abs(pc.x - oc.x) > pos_tol for oc in orig_cands)
+                    for pc in pred_cands
+                ):
+                    return True
+                lost_l, lost_r = outer_line_half_covs(cy_seg, 0.0, lost_idx)
+                return min(lost_l, lost_r) < 0.70
+
             refined_segs: list[tuple[float, float, float, float, int, int]] = []
-            for cx, cy, seg_sp, sc, sx0, sx1 in raw_segs:
-                y_pred = ya + (yb - ya) * (cx - xa) / (xb - xa)
-                if not (min_ix < cx < max_ix) or abs(cy - y_pred) < kink_thresh:
+            for idx_seg, (cx, cy, seg_sp, sc, sx0, sx1) in enumerate(raw_segs):
+                y_pred = ya + slope * (cx - xa)
+                is_interior = min_ix < cx < max_ix
+                if abs(cy - y_pred) < kink_thresh or (not is_interior and not outer_linear):
                     refined_segs.append((cx, cy, seg_sp, sc, sx0, sx1))
                 else:
                     relocked = detect_slice(
@@ -2569,11 +2647,14 @@ def _locate_staff_lines(
                         sp_hint=sp,
                         yt_hint=y_pred,
                         yt_radius=tight_radius,
+                        min_end_line_cov=0.0 if is_interior else 0.20,
                     )
+                    min_score_ratio = 0.55 if is_interior else 0.75
                     if (
                         relocked is not None
                         and abs(relocked[0] - y_pred) <= inlier_tol
-                        and relocked[2] >= 0.55 * sc
+                        and relocked[2] >= min_score_ratio * sc
+                        and (is_interior or accept_outer_relock(idx_seg, cx, cy, relocked[0]))
                     ):
                         refined_segs.append((cx, relocked[0], relocked[1], relocked[2], sx0, sx1))
                     else:

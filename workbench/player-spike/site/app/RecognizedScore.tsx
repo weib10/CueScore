@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { scrollMeasureIntoView } from "./scoreZoom";
+import { measureOccurrenceSpan, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
 
 type RecognizedScoreProps = {
@@ -172,13 +172,8 @@ export function RecognizedScore({
 
   const progress = useMemo(() => {
     const currentIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
-    const printedIds = new Set(activeHotspot?.printedMeasureIds ?? [currentOccurrence.printedMeasureId]);
-    let startIndex = currentIndex;
-    let endIndex = currentIndex;
-    while (startIndex > 0 && printedIds.has(timeline[startIndex - 1].printedMeasureId)) startIndex -= 1;
-    while (endIndex + 1 < timeline.length && printedIds.has(timeline[endIndex + 1].printedMeasureId)) endIndex += 1;
-    const startBeat = timeline[startIndex]?.startBeat ?? currentOccurrence.startBeat;
-    const endBeat = timeline[endIndex]?.endBeat ?? currentOccurrence.endBeat;
+    const orderedIds = activeHotspot?.printedMeasureIds ?? [currentOccurrence.printedMeasureId];
+    const { startBeat, endBeat } = measureOccurrenceSpan(timeline, currentIndex, orderedIds);
     return Math.max(0, Math.min(1, (currentBeat - startBeat) / Math.max(0.001, endBeat - startBeat)));
   }, [activeHotspot, currentBeat, currentOccurrence, timeline]);
 

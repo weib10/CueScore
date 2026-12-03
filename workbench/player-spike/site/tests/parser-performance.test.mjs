@@ -614,7 +614,16 @@ test("songDataFromMusicXml output is 100% deepEqual to baseline a67435c on gate2
       globalThis.DOMParser = createStrictMinimalDomParser(afterStats, { forbidUnsupportedDomProps: true });
       const afterData = currentSongParser.songDataFromMusicXml(testCase.xml, testCase.manifest, testCase.options);
 
-      assert.deepEqual(afterData, beforeData, `100% deepEqual equivalence failed for ${testCase.name}`);
+      // Strip additive beatCurve (introduced after baseline a67435c) before checking baseline equivalence.
+      const normalizedAfterData = {
+        ...afterData,
+        measureRects: afterData.measureRects.map((item) => {
+          const rest = { ...item };
+          delete rest.beatCurve;
+          return rest;
+        }),
+      };
+      assert.deepEqual(normalizedAfterData, beforeData, `100% deepEqual equivalence failed for ${testCase.name}`);
       assert.equal(afterStats.wildcardGetElementsByTagName, 0, `${testCase.name}: refactored parser must make 0 wildcard calls`);
       if (testCase.expectHighBaselineWildcard) {
         assert.ok(

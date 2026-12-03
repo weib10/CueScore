@@ -165,3 +165,47 @@ export function scrollMeasureIntoView(target: Element, zoom?: number): void {
     if (move !== 0) window.scrollBy({ top: move, behavior: "smooth" });
   }
 }
+
+/**
+ * Find the contiguous [startIndex, endIndex] and [startBeat, endBeat] span in 	imeline
+ * for the active printed box (orderedPrintedIds).
+ * Expands across consecutive occurrences only while progressing strictly forward in box order
+ * (so shared multi-measure rest boxes sweep smoothly even across A2 -> B1 visit counts, while
+ * a 1-bar repeat A1 -> A2 keeps each pass independent).
+ */
+export function measureOccurrenceSpan(
+  timeline: ReadonlyArray<{ printedMeasureId: string; startBeat: number; endBeat: number }>,
+  currentIndex: number,
+  orderedPrintedIds: ReadonlyArray<string>,
+): { startIndex: number; endIndex: number; startBeat: number; endBeat: number } {
+  const current = timeline[currentIndex];
+  if (!current) return { startIndex: 0, endIndex: 0, startBeat: 0, endBeat: 1 };
+  let startIndex = currentIndex;
+  let endIndex = currentIndex;
+  if (orderedPrintedIds.length > 1) {
+    const posById = new Map<string, number>();
+    for (let i = 0; i < orderedPrintedIds.length; i += 1) {
+      if (!posById.has(orderedPrintedIds[i])) posById.set(orderedPrintedIds[i], i);
+    }
+    let leftPos = posById.get(current.printedMeasureId);
+    let rightPos = leftPos;
+    while (leftPos !== undefined && startIndex > 0) {
+      const prevPos = posById.get(timeline[startIndex - 1].printedMeasureId);
+      if (prevPos === undefined || prevPos >= leftPos) break;
+      startIndex -= 1;
+      leftPos = prevPos;
+    }
+    while (rightPos !== undefined && endIndex + 1 < timeline.length) {
+      const nextPos = posById.get(timeline[endIndex + 1].printedMeasureId);
+      if (nextPos === undefined || nextPos <= rightPos) break;
+      endIndex += 1;
+      rightPos = nextPos;
+    }
+  }
+  return {
+    startIndex,
+    endIndex,
+    startBeat: timeline[startIndex]?.startBeat ?? current.startBeat,
+    endBeat: timeline[endIndex]?.endBeat ?? current.endBeat,
+  };
+}

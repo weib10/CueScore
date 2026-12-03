@@ -1554,6 +1554,99 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
                 f"barline at 720 lost on warped staff: {warp_cands}",
             )
 
+        # Gently slanted straight staff with dense space-1 noteheads + below-staff
+        # beam in the leftmost outer segment (x=100..450, mirroring Toccata Marziale
+        # rehearsal 5) must re-lock segment 0 onto the consensus line and detect the
+        # barline inside segment 0.
+        with tempfile.TemporaryDirectory(prefix="clarinet-outer-kink-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1600, 320), 255)
+            draw = ImageDraw.Draw(img)
+            sp = 14
+            for line_idx in range(5):
+                y0 = 110 + line_idx * sp
+                y1 = 122 + line_idx * sp
+                draw.line([(100, y0), (1500, y1)], fill=20, width=3)
+            for bx in range(110, 420, 22):
+                yt = int(round(110 + 12 * (bx - 100) / 1400))
+                draw.rectangle([bx, yt + 3, bx + 14, yt + sp - 3], fill=15)
+            y0_beam = 110 + 5 * sp
+            y1_beam = int(round(110 + 12 * (430 - 100) / 1400)) + 5 * sp
+            draw.line([(100, y0_beam), (430, y1_beam)], fill=15, width=4)
+            for bx in (430, 800, 1150):
+                yt = int(round(110 + 12 * (bx - 100) / 1400))
+                draw.rectangle([bx - 1, yt, bx + 1, yt + 4 * sp], fill=15)
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            outer_staff = server._locate_staff_lines(gray, 100, 1500, 65, 255, 56.0)
+            assert outer_staff is not None
+            left_anchor = outer_staff.anchors[0]
+            expected_left_y = 110.0 + 12.0 * (left_anchor[0] - 100.0) / 1400.0
+            self.assertLess(
+                abs(left_anchor[1] - expected_left_y),
+                3.0,
+                f"outer left anchor stayed beam-kinked: {outer_staff.anchors}",
+            )
+            outer_cands = server._detect_barline_candidates(gray, outer_staff)
+            self.assertTrue(
+                any(abs(c.x - 430.0) < 3.0 for c in outer_cands),
+                f"missing barline at x=430 after outer re-lock: {[(c.x, c.score) for c in outer_cands]}",
+            )
+
+        # Counterexample: genuine 1-staff-space left-end bend (y=133.5 in seg 0,
+        # y=120 in segs 1-3) with a barline at x=250 plus an overhead beam at
+        # y=119.5 must keep the bent anchor near y=133.5 and keep the barline at x=250.
+        with tempfile.TemporaryDirectory(prefix="clarinet-outer-warp-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1600, 320), 255)
+            draw = ImageDraw.Draw(img)
+            sp = 14
+            for x in range(100, 1501):
+                bend = 13.5 * max(0.0, min(1.0, (550.0 - x) / 140.0))
+                yt = int(round(120.0 + bend))
+                for line_idx in range(5):
+                    ly = yt + line_idx * sp
+                    draw.line([(x, ly - 1), (x, ly + 1)], fill=20)
+            draw.line([(120, 120), (420, 120)], fill=15, width=3)
+            draw.rectangle([249, 134, 251, 134 + 4 * sp], fill=15)
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            bent_staff = server._locate_staff_lines(gray, 100, 1500, 65, 255, 56.0)
+            assert bent_staff is not None
+            self.assertGreater(
+                bent_staff.anchors[0][1],
+                130.0,
+                f"genuine left bend was overwritten by beam: {bent_staff.anchors}",
+            )
+            bent_cands = server._detect_barline_candidates(gray, bent_staff)
+            self.assertTrue(
+                any(abs(c.x - 250.0) < 3.0 for c in bent_cands),
+                f"barline at x=250 lost on bent outer segment: {[(c.x, c.score) for c in bent_cands]}",
+            )
+
+            # Same bent-staff + beam setup with a note stem at x=150 (matching the beam-shifted
+            # height 120..176): count-only checks see 1 vs 1 and drop the real barline at x=250,
+            # so position-preserving validation must keep the bent anchor and x=250 barline.
+            page_png2 = Path(directory) / "page-002.png"
+            draw.rectangle([149, 120, 151, 120 + 4 * sp], fill=15)
+            img.save(page_png2)
+            gray2 = server._load_grayscale_page(page_png2)
+            assert gray2 is not None
+            stem_staff = server._locate_staff_lines(gray2, 100, 1500, 65, 255, 56.0)
+            assert stem_staff is not None
+            self.assertGreater(
+                stem_staff.anchors[0][1],
+                130.0,
+                f"stem fooled outer re-lock onto beam: {stem_staff.anchors}",
+            )
+            stem_cands = server._detect_barline_candidates(gray2, stem_staff)
+            self.assertTrue(
+                any(abs(c.x - 250.0) < 3.0 for c in stem_cands),
+                f"barline at x=250 dropped for stem at x=150: {[(c.x, c.score) for c in stem_cands]}",
+            )
+
 
 class PngSizeTests(unittest.TestCase):
     def _write_png(self, path: Path, width: int, height: int) -> None:

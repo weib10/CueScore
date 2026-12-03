@@ -236,6 +236,8 @@ type ParsedMeasure = {
   layoutWidth: number;
   /** Quarters at each engraved horizontal position: chords deduped, rests included. */
   slotQuarters: number[];
+  /** Engraving-law `[beatFraction, xFraction]` playhead anchors for single-bar measures. */
+  beatCurve?: Array<[number, number]>;
   /** Carries MusicXML's `<measure-style><multiple-rest>` marker. */
   multiRest: boolean;
   systemLeftMargin?: number;
@@ -460,6 +462,145 @@ function hasActiveSlur(activeSlurs: Set<string>, prefix: string): boolean {
   return false;
 }
 
+type MeasureOnset = {
+  beat: number;
+  hasAccidental: boolean;
+  hasGrace?: boolean;
+  graceCount?: number;
+  isRest?: boolean;
+  midBarHeaderPad?: number;
+};
+
+type BeatCurveOptions = {
+  multiRest?: boolean;
+  hasMidTime?: boolean;
+  midKeyAccidentals?: number;
+  hasMidClef?: boolean;
+  hasRepeatForward?: boolean;
+  hasRepeatBackward?: boolean;
+  trailingGraceCount?: number;
+  trailingMidHeaderPad?: number;
+  cautionaryRightTime?: boolean;
+  cautionaryRightKeyAccidentals?: number;
+  cautionaryRightClef?: boolean;
+};
+
+const graceRunPad = (count: number): number => (
+  count > 0 ? 0.15 + 0.30 * Math.min(4, count) : 0
+);
+
+const onsetGraceCount = (onset: MeasureOnset): number => (
+  Math.min(4, Math.max(0, onset.graceCount ?? (onset.hasGrace ? 1 : 0)))
+);
+
+const headerWidthPad = (
+  hasTime: boolean,
+  keyAccidentals: number,
+  hasClef: boolean,
+  scale = 1,
+): number => (
+  (hasTime ? 1.15 * scale : 0)
+  + (keyAccidentals > 0 ? 0.35 * scale * Math.min(6, keyAccidentals) : 0)
+  + (hasClef ? 0.95 * scale : 0)
+);
+
+/**
+ * Build a piecewise-linear `[beatFraction, xFraction]` playhead curve for one printed
+ * measure using the classical Gourlay / LilyPond non-linear optical spacing law
+ * (`width ∝ 0.28 + Δbeat^0.55`) plus barline, repeat, mid-system/mid-bar header,
+ * cautionary right-edge, accidental, and grace-run padding.
+ * Returns `undefined` for plain whole-bar rests and multi-rest measures so they sweep linearly.
+ */
+export function buildMeasureBeatCurve(
+  onsets: MeasureOnset[],
+  measureDuration: number,
+  options: BeatCurveOptions = {},
+): Array<[number, number]> | undefined {
+  if (options.multiRest || !(measureDuration > 0)) return undefined;
+  const ordered = onsets
+    .filter((item) => Number.isFinite(item.beat) && item.beat >= 0 && item.beat < measureDuration - 1e-4)
+    .sort((a, b) => a.beat - b.beat);
+  if (ordered.length === 0) return undefined;
+
+  const first = ordered[0];
+  const hasMidHeader = Boolean(
+    options.hasMidTime
+    || (options.midKeyAccidentals && options.midKeyAccidentals > 0)
+    || options.hasMidClef,
+  );
+  const firstGrace = onsetGraceCount(first);
+  const trailingGrace = Math.min(4, Math.max(0, options.trailingGraceCount ?? 0));
+  if (
+    ordered.length === 1
+    && first.isRest === true
+    && first.beat <= 1e-4
+    && !first.hasAccidental
+    && firstGrace === 0
+    && !(first.midBarHeaderPad && first.midBarHeaderPad > 0)
+    && !hasMidHeader
+    && !options.hasRepeatForward
+    && !options.hasRepeatBackward
+    && trailingGrace === 0
+    && !(options.trailingMidHeaderPad && options.trailingMidHeaderPad > 0)
+  ) {
+    return undefined;
+  }
+
+  let leftPad = 0.38
+    + headerWidthPad(Boolean(options.hasMidTime), options.midKeyAccidentals ?? 0, Boolean(options.hasMidClef))
+    + (options.hasRepeatForward ? 0.32 : 0)
+    + (first.hasAccidental ? 0.30 : 0)
+    + graceRunPad(firstGrace)
+    + (first.midBarHeaderPad ?? 0);
+  if (first.beat > 1e-4) {
+    leftPad += Math.sqrt(first.beat);
+  }
+
+  const segmentWeights: number[] = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const curBeat = ordered[i].beat;
+    const nextBeat = i + 1 < ordered.length ? ordered[i + 1].beat : measureDuration;
+    const dt = Math.max(0.0625, nextBeat - curBeat);
+    let weight = 0.28 + Math.pow(dt, 0.55);
+    if (i + 1 < ordered.length) {
+      const next = ordered[i + 1];
+      if (next.hasAccidental) weight += 0.32;
+      weight += graceRunPad(onsetGraceCount(next));
+      if (next.midBarHeaderPad) weight += next.midBarHeaderPad;
+    } else {
+      weight *= 0.88;
+    }
+    segmentWeights.push(weight);
+  }
+
+  const rightPad = (options.hasRepeatBackward ? 0.26 : 0)
+    + graceRunPad(trailingGrace)
+    + (options.trailingMidHeaderPad ?? 0)
+    + headerWidthPad(
+      Boolean(options.cautionaryRightTime),
+      options.cautionaryRightKeyAccidentals ?? 0,
+      Boolean(options.cautionaryRightClef),
+      0.74,
+    );
+
+  const totalWeight = leftPad + segmentWeights.reduce((sum, value) => sum + value, 0) + rightPad;
+  if (!(totalWeight > 0)) return undefined;
+
+  const curve: Array<[number, number]> = [];
+  let accWeight = leftPad;
+  if (first.beat > 1e-4) {
+    curve.push([0, 0]);
+  }
+  for (let i = 0; i < ordered.length; i += 1) {
+    const beatFrac = Math.max(0, Math.min(1, ordered[i].beat / measureDuration));
+    const xFrac = Math.max(0, Math.min(1, accWeight / totalWeight));
+    curve.push([beatFrac, xFrac]);
+    accWeight += segmentWeights[i];
+  }
+  curve.push([1, 1]);
+  return curve;
+}
+
 function parsePart(
   part: Element,
   info: ScorePartInfo,
@@ -468,8 +609,11 @@ function parsePart(
   let divisions = 1;
   let nominalMeasureDuration = 4;
   let timeSignature: ParsedMeasure["timeSignature"];
+  let activeTimeKey: string | undefined;
   let transpose = forcedTranspose ?? 0;
   let keyFifths = 0;
+  let activeKeyFifths = 0;
+  const clefByStaff = new Map<string, string>();
   let currentVelocity = .7;
   let currentTempo: number | undefined;
   let pageIndex = 0;
@@ -477,6 +621,20 @@ function parsePart(
   let activeEndingNumbers: number[] = [];
   const activeSlurs = new Set<string>();
 
+  type PendingMeasureCurve = {
+    onsets: MeasureOnset[];
+    duration: number;
+    multiRest: boolean;
+    isSystemStart: boolean;
+    hasStartTimeChange: boolean;
+    startKeyChangeAccidentals: number;
+    hasStartClefChange: boolean;
+    repeatForward: boolean;
+    repeatBackward: boolean;
+    trailingGraceCount: number;
+    trailingMidHeaderPad: number;
+  };
+  const pendingCurves: PendingMeasureCurve[] = [];
   const measures: ParsedMeasure[] = [];
   const partChildren = part.children;
   for (let pIndex = 0; pIndex < partChildren.length; pIndex += 1) {
@@ -485,6 +643,8 @@ function parsePart(
     const sequenceIndex = measures.length;
     const startTempo = currentTempo;
     let print: Element | undefined;
+    let hasNewPage = false;
+    let hasNewSystem = false;
     let hasTimeSignature = false;
     let endingStops = false;
     let repeatForward = false;
@@ -515,12 +675,35 @@ function parsePart(
       }
     };
 
+    type BeatAttrEvent =
+      | { beat: number; order: number; kind: "key"; fifths: number; visible: boolean }
+      | { beat: number; order: number; kind: "time"; timeKey: string; visible: boolean }
+      | { beat: number; order: number; kind: "clef"; staff: string; clefKey: string; visible: boolean };
+
     let cursor = 0;
     let furthest = 0;
     let lastNoteStart = 0;
+    let hasStartTimeChange = false;
+    let startKeyChangeAccidentals = 0;
+    let hasStartClefChange = false;
+    let pendingGraceCount = 0;
+    let trailingGraceCount = 0;
+    let trailingMidHeaderPad = 0;
     const notes: ParsedNote[] = [];
     const slotQuarterByOnset = new Map<number, number>();
+    const onsetMetaByKey = new Map<number, MeasureOnset>();
+    const graceCountByKey = new Map<number, number>();
+    const midHeaderPadByKey = new Map<number, number>();
+    const attrEvents: BeatAttrEvent[] = [];
     const tempoEvents: ParsedMeasure["tempoEvents"] = [];
+
+    const flushPendingGrace = (): void => {
+      if (pendingGraceCount > 0) {
+        const graceKey = Math.round(cursor * 1e6);
+        graceCountByKey.set(graceKey, Math.max(graceCountByKey.get(graceKey) ?? 0, pendingGraceCount));
+        pendingGraceCount = 0;
+      }
+    };
 
     const measureChildren = measure.children;
     for (let mIndex = 0; mIndex < measureChildren.length; mIndex += 1) {
@@ -529,6 +712,8 @@ function parsePart(
 
       if (tag === "print") {
         if (!print) print = item;
+        if (item.getAttribute("new-page") === "yes") hasNewPage = true;
+        if (item.getAttribute("new-system") === "yes") hasNewSystem = true;
         continue;
       }
 
@@ -537,6 +722,7 @@ function parsePart(
         let divisionsEl: Element | undefined;
         let timeEl: Element | undefined;
         let transposeEl: Element | undefined;
+        const clefEls: Element[] = [];
         const attrChildren = item.children;
         for (let ai = 0; ai < attrChildren.length; ai += 1) {
           const ac = attrChildren[ai];
@@ -549,6 +735,8 @@ function parsePart(
             timeEl = ac;
           } else if (!transposeEl && aTag === "transpose") {
             transposeEl = ac;
+          } else if (aTag === "clef") {
+            clefEls.push(ac);
           } else if (aTag === "measure-style") {
             const msChildren = ac.children;
             for (let mi = 0; mi < msChildren.length; mi += 1) {
@@ -559,7 +747,16 @@ function parsePart(
             }
           }
         }
-        if (keyEl) keyFifths = finiteNumber(childText(keyEl, "fifths"), 0);
+        if (keyEl) {
+          keyFifths = finiteNumber(childText(keyEl, "fifths"), 0);
+          attrEvents.push({
+            beat: cursor,
+            order: attrEvents.length,
+            kind: "key",
+            fifths: keyFifths,
+            visible: keyEl.getAttribute("print-object") !== "no",
+          });
+        }
         if (divisionsEl) {
           const nextDivisions = finiteNumber(divisionsEl.textContent?.trim(), 0);
           if (nextDivisions > 0) divisions = nextDivisions;
@@ -599,6 +796,27 @@ function parsePart(
             const nominalBeatType = finiteNumber(firstBeatTypeText, 4);
             if (nominalBeats > 0 && nominalBeatType > 0) nominalMeasureDuration = nominalBeats * 4 / nominalBeatType;
           }
+          const nextTimeKey = `${counts.join("+")}/${units.join("+")}${hasSenzaMisura ? ":s" : ""}`;
+          attrEvents.push({
+            beat: cursor,
+            order: attrEvents.length,
+            kind: "time",
+            timeKey: nextTimeKey,
+            visible: timeEl.getAttribute("print-object") !== "no",
+          });
+        }
+        for (let ci = 0; ci < clefEls.length; ci += 1) {
+          const clefEl = clefEls[ci];
+          const clefStaff = clefEl.getAttribute("number")?.trim() || "1";
+          const clefKey = `${childText(clefEl, "sign")}:${childText(clefEl, "line")}:${childText(clefEl, "clef-octave-change") || "0"}`;
+          attrEvents.push({
+            beat: cursor,
+            order: attrEvents.length,
+            kind: "clef",
+            staff: clefStaff,
+            clefKey,
+            visible: clefEl.getAttribute("print-object") !== "no",
+          });
         }
         if (forcedTranspose === undefined && transposeEl) {
           transpose = finiteNumber(childText(transposeEl, "chromatic"), 0)
@@ -688,6 +906,7 @@ function parsePart(
       }
 
       if (tag === "backup" || tag === "forward") {
+        if (tag === "backup") flushPendingGrace();
         const offset = finiteNumber(childText(item, "duration"), 0) / divisions;
         cursor = tag === "backup" ? Math.max(0, cursor - offset) : cursor + offset;
         furthest = Math.max(furthest, cursor);
@@ -696,9 +915,11 @@ function parsePart(
 
       if (tag !== "note") continue;
 
+      const printObjectNo = item.getAttribute("print-object") === "no";
       let grace = false;
       let chord = false;
       let cue = false;
+      let isRest = false;
       let durationEl: Element | undefined;
       let voiceEl: Element | undefined;
       let staffEl: Element | undefined;
@@ -709,6 +930,7 @@ function parsePart(
       let hasAccent = false;
       let hasStrongAccent = false;
       let hasStaccato = false;
+      let hasAccidental = false;
       let slurEntries: Array<{ number: string; type: string }> | null = null;
 
       const noteChildren = item.children;
@@ -729,6 +951,10 @@ function parsePart(
           grace = true;
         } else if (nTag === "cue") {
           cue = true;
+        } else if (nTag === "rest") {
+          isRest = true;
+        } else if (nTag === "accidental") {
+          hasAccidental = true;
         } else if (nTag === "unpitched") {
           if (!unpitchedEl) unpitchedEl = nc;
         } else if (nTag === "tie") {
@@ -771,6 +997,26 @@ function parsePart(
       // claims a slot of its own.
       const slotKey = Math.round(noteStart * 1e6);
       slotQuarterByOnset.set(slotKey, Math.max(slotQuarterByOnset.get(slotKey) ?? 0, duration));
+      if (!printObjectNo) {
+        if (grace) {
+          if (!chord) pendingGraceCount += 1;
+        } else {
+          const existingOnset = onsetMetaByKey.get(slotKey);
+          if (existingOnset) {
+            existingOnset.hasAccidental = existingOnset.hasAccidental || hasAccidental;
+            existingOnset.graceCount = Math.max(existingOnset.graceCount ?? 0, pendingGraceCount);
+            existingOnset.isRest = Boolean(existingOnset.isRest) && isRest;
+          } else {
+            onsetMetaByKey.set(slotKey, {
+              beat: noteStart,
+              hasAccidental,
+              graceCount: pendingGraceCount,
+              isRest,
+            });
+          }
+          pendingGraceCount = 0;
+        }
+      }
       const voice = voiceEl?.textContent?.trim() || "1";
       const staff = staffEl?.textContent?.trim() || "1";
       const slurPrefix = `${voice}:${staff}:`;
@@ -813,11 +1059,73 @@ function parsePart(
       }
       furthest = Math.max(furthest, noteStart + duration);
     }
+    flushPendingGrace();
+    attrEvents.sort((a, b) => (a.beat - b.beat) || (a.order - b.order));
+    for (let ei = 0; ei < attrEvents.length; ei += 1) {
+      const ev = attrEvents[ei];
+      let pad = 0;
+      if (ev.kind === "key") {
+        if (ev.visible && ev.fifths !== activeKeyFifths) {
+          const acc = Math.max(Math.abs(ev.fifths), Math.abs(ev.fifths - activeKeyFifths));
+          if (ev.beat <= 1e-4) {
+            if (acc > startKeyChangeAccidentals) startKeyChangeAccidentals = acc;
+          } else {
+            pad = headerWidthPad(false, acc, false);
+          }
+        }
+        activeKeyFifths = ev.fifths;
+      } else if (ev.kind === "time") {
+        if (ev.visible && ev.timeKey !== activeTimeKey) {
+          if (ev.beat <= 1e-4) {
+            hasStartTimeChange = true;
+          } else {
+            pad = headerWidthPad(true, 0, false);
+          }
+        }
+        activeTimeKey = ev.timeKey;
+      } else {
+        const prevClefKey = clefByStaff.get(ev.staff);
+        const changed = ev.visible
+          && ev.staff === "1"
+          && (prevClefKey !== undefined ? ev.clefKey !== prevClefKey : (sequenceIndex > 0 && ev.clefKey !== "G:2:0"));
+        if (changed) {
+          if (ev.beat <= 1e-4) {
+            hasStartClefChange = true;
+          } else {
+            pad = headerWidthPad(false, 0, true);
+          }
+        }
+        clefByStaff.set(ev.staff, ev.clefKey);
+      }
+      if (pad > 0) {
+        const attrKey = Math.round(ev.beat * 1e6);
+        midHeaderPadByKey.set(attrKey, (midHeaderPadByKey.get(attrKey) ?? 0) + pad);
+      }
+    }
 
-    if (sequenceIndex > 0 && print?.getAttribute("new-page") === "yes") {
+    const orderedOnsets = Array.from(onsetMetaByKey.entries()).sort(([a], [b]) => a - b);
+    for (const [graceKey, count] of graceCountByKey.entries()) {
+      const target = orderedOnsets.find(([onsetKey]) => onsetKey >= graceKey - 100);
+      if (target) {
+        target[1].graceCount = Math.max(target[1].graceCount ?? 0, count);
+      } else {
+        trailingGraceCount = Math.max(trailingGraceCount, count);
+      }
+    }
+    for (const [attrKey, pad] of midHeaderPadByKey.entries()) {
+      const target = orderedOnsets.find(([onsetKey]) => onsetKey >= attrKey - 100);
+      if (target) {
+        target[1].midBarHeaderPad = (target[1].midBarHeaderPad ?? 0) + pad;
+      } else {
+        trailingMidHeaderPad += pad;
+      }
+    }
+
+    const isSystemStart = sequenceIndex === 0 || hasNewPage || hasNewSystem;
+    if (sequenceIndex > 0 && hasNewPage) {
       pageIndex += 1;
       systemIndex = 0;
-    } else if (sequenceIndex > 0 && print?.getAttribute("new-system") === "yes") {
+    } else if (sequenceIndex > 0 && hasNewSystem) {
       systemIndex += 1;
     }
 
@@ -835,6 +1143,19 @@ function parsePart(
     const systemLayout = print ? firstChild(print, "system-layout") : undefined;
     const systemMargins = systemLayout ? firstChild(systemLayout, "system-margins") : undefined;
 
+    pendingCurves.push({
+      onsets: orderedOnsets.map(([, onset]) => onset),
+      duration,
+      multiRest,
+      isSystemStart,
+      hasStartTimeChange,
+      startKeyChangeAccidentals,
+      hasStartClefChange,
+      repeatForward,
+      repeatBackward,
+      trailingGraceCount,
+      trailingMidHeaderPad,
+    });
     measures.push({
       sequenceIndex,
       printedNumber,
@@ -866,6 +1187,25 @@ function parsePart(
       topSystemDistance: finiteNumber(childText(systemLayout, "top-system-distance"), NaN),
       systemDistance: finiteNumber(childText(systemLayout, "system-distance"), NaN),
       systemHeader: { sequenceIndex, keyFifths, hasTimeSignature },
+    });
+  }
+
+  for (let i = 0; i < measures.length; i += 1) {
+    const cur = pendingCurves[i];
+    const next = i + 1 < pendingCurves.length ? pendingCurves[i + 1] : undefined;
+    const nextCautionary = Boolean(next && next.isSystemStart);
+    measures[i].beatCurve = buildMeasureBeatCurve(cur.onsets, cur.duration, {
+      multiRest: cur.multiRest,
+      hasMidTime: !cur.isSystemStart && cur.hasStartTimeChange,
+      midKeyAccidentals: !cur.isSystemStart ? cur.startKeyChangeAccidentals : 0,
+      hasMidClef: !cur.isSystemStart && cur.hasStartClefChange,
+      hasRepeatForward: cur.repeatForward,
+      hasRepeatBackward: cur.repeatBackward,
+      trailingGraceCount: cur.trailingGraceCount,
+      trailingMidHeaderPad: cur.trailingMidHeaderPad,
+      cautionaryRightTime: nextCautionary && next!.hasStartTimeChange,
+      cautionaryRightKeyAccidentals: nextCautionary ? next!.startKeyChangeAccidentals : 0,
+      cautionaryRightClef: nextCautionary && next!.hasStartClefChange,
     });
   }
 
@@ -1011,6 +1351,7 @@ export function attachMeasureIdentities(
       }
       if (oneRectPerMeasure && current && isSameMappedRect(current, source)) {
         current.printedMeasureIds.push(measure.printedMeasureId);
+        current.beatCurve = undefined;
         continue;
       }
       current = {
@@ -1019,10 +1360,12 @@ export function attachMeasureIdentities(
         printedNumber: measure.printedNumber,
         pageIndex: source.pageIndex,
         rect: source.rect,
+        ...(measure.beatCurve ? { beatCurve: measure.beatCurve } : {}),
       };
       groups.push(current);
     } else {
       current.printedMeasureIds.push(measure.printedMeasureId);
+      current.beatCurve = undefined;
     }
   }
   return groups;

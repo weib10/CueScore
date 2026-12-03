@@ -48,6 +48,8 @@ export type MeasureRect = {
   printedNumber: number;
   pageIndex: number;
   rect: { x: number; y: number; width: number; height: number };
+  /** Piecewise-linear `[beatFraction, xFraction]` engraving-law playhead curve inside a single printed measure. */
+  beatCurve?: Array<[number, number]>;
 };
 
 const writtenMelody: Array<Array<[number, number]>> = [
