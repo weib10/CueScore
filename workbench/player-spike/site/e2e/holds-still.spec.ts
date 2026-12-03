@@ -1,0 +1,260 @@
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import {
+  expect, expectHoldsStill, expectKnownIssue, isTouchProject, openLibrary, openSong, songWithPages, test, type HoldsStillOptions,
+} from "./fixtures";
+
+// "Hold still": a state change must not move or resize a control the user is about to tap. One snapshot of
+// every visible button in a container, one change, settle, compare (see holdStill.ts). The iPad found the
+// case this is named after: setting loop end B added 「第 9–11 小節」 to the bar, the title shrank to make
+// room and every control in the bar slid left, under the finger.
+//
+// The container is the control the user taps: the bar (header.topbar) on the iPad and phone, the side panel
+// on the desktop (the bar is hidden there, the panel hidden on touch). The library follows at the end.
+
+const hasAudio = (page: Page) => page.evaluate(() => typeof window.AudioContext === "function");
+
+/** The controls both layouts have, found where each layout puts them. */
+type Controls = {
+  container: Locator;
+  setA: Locator;
+  setB: Locator;
+  clear: Locator;
+  previous: Locator;
+  next: Locator;
+  bpmMinus: Locator;
+  bpmPlus: Locator;
+  play: Locator;
+  measureText: Locator;
+  bpmText: Locator;
+};
+
+function controlsOf(page: Page, testInfo: TestInfo): Controls {
+  if (isTouchProject(testInfo)) {
+    const bar = page.locator("header.topbar");
+    const loop = bar.getByRole("group", { name: "樂譜 A–B 循環", exact: true });
+    return {
+      container: bar,
+      setA: loop.getByRole("button", { name: /^A / }),
+      setB: loop.getByRole("button", { name: /^B / }),
+      clear: loop.getByRole("button", { name: "清除循環", exact: true }),
+      previous: bar.getByRole("button", { name: "上一小節", exact: true }),
+      next: bar.getByRole("button", { name: "下一小節", exact: true }),
+      bpmMinus: bar.getByRole("button", { name: "BPM 減一", exact: true }),
+      bpmPlus: bar.getByRole("button", { name: "BPM 加一", exact: true }),
+      play: bar.locator(".play-button"),
+      measureText: bar.locator(".bar-measure"),
+      bpmText: bar.locator(".bar-bpm-value b"),
+    };
+  }
+  const panel = page.locator("aside.control-panel");
+  return {
+    container: panel,
+    setA: panel.locator(".loop-actions button").first(),
+    setB: panel.locator(".loop-actions button").last(),
+    clear: panel.locator(".clear-loop"),
+    previous: panel.getByRole("button", { name: "上一小節", exact: true }),
+    next: panel.getByRole("button", { name: "下一小節", exact: true }),
+    bpmMinus: panel.getByRole("button", { name: "BPM 減一", exact: true }),
+    bpmPlus: panel.getByRole("button", { name: "BPM 加一", exact: true }),
+    play: panel.locator(".play-button"),
+    measureText: panel.locator(".local-transport-card .now-copy strong"),
+    bpmText: panel.locator(".control-card .section-heading output"),
+  };
+}
+
+async function openPlayer(page: Page, testInfo: TestInfo): Promise<Controls> {
+  await openSong(page, songWithPages(3));
+  const controls = controlsOf(page, testInfo);
+  await expect(controls.container).toBeVisible();
+  return controls;
+}
+
+/** Step forward to printed measure `target` from `from` (the synthetic song starts at 1). */
+async function stepToMeasure(controls: Controls, target: number, from = 1): Promise<void> {
+  for (let measure = from; measure < target; measure += 1) {
+    await controls.next.click();
+    await expect(controls.measureText).toContainText(`第 ${measure + 1} 小節`);
+  }
+}
+
+/** The BPM the bar or the side panel shows. */
+async function bpmNow(controls: Controls): Promise<number> {
+  return Number(/\d+/.exec(await controls.bpmText.textContent() ?? "")?.[0]);
+}
+
+const tempoButton = (page: Page) => page.locator("header.topbar").getByRole("button", { name: /^速度 \d+ BPM$/ });
+const tempoPanel = (page: Page) => page.getByRole("dialog", { name: "調整速度" });
+
+/** Bring the BPM to 100, the number where it gains a digit (the synthetic three-page song starts at 60). */
+async function setBpmTo100(page: Page, testInfo: TestInfo, controls: Controls): Promise<void> {
+  if (isTouchProject(testInfo)) {
+    await tempoButton(page).click();
+    const panel = tempoPanel(page);
+    for (let step = 0; step < 8; step += 1) await panel.getByRole("button", { name: "BPM 加五", exact: true }).click();
+    await expect.poll(() => bpmNow(controls)).toBe(100);
+    await panel.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(tempoPanel(page)).toHaveCount(0);
+  } else {
+    await page.getByRole("slider", { name: "樂譜 BPM", exact: true }).fill("100");
+    await expect.poll(() => bpmNow(controls)).toBe(100);
+  }
+}
+
+/** One tap on `control`, scrolled into view first: nothing in `container` may move or resize. */
+function tap(container: Locator, control: Locator, options: HoldsStillOptions): Promise<void> {
+  return expectHoldsStill(container, () => control.click(), { ...options, target: control });
+}
+
+test.describe("the player holds still", () => {
+  // eslint-disable-next-line no-empty-pattern -- Playwright needs the destructured first argument
+  test.beforeEach(({}, testInfo) => {
+    expectKnownIssue(testInfo, "player-bar-holds-still");
+  });
+
+  test("setting loop start A", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 2);
+    await tap(controls.container, controls.setA, {
+      message: "setting A at measure 2",
+      until: () => expect(controls.setA).toHaveAttribute("aria-pressed", "true"),
+    });
+  });
+
+  test("setting loop end B: the range appears (A 9, B 11)", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 9);
+    await controls.setA.click();
+    await expect(controls.setA).toHaveAttribute("aria-pressed", "true");
+    await stepToMeasure(controls, 11, 9);
+    await tap(controls.container, controls.setB, {
+      message: "setting B at measure 11 after A at 9",
+      until: () => expect(controls.setB).toHaveAttribute("aria-pressed", "true"),
+    });
+  });
+
+  test("setting loop end B for a short range (A 2, B 4)", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 2);
+    await controls.setA.click();
+    await stepToMeasure(controls, 4, 2);
+    await tap(controls.container, controls.setB, {
+      message: "setting B at measure 4 after A at 2",
+      until: () => expect(controls.setB).toHaveAttribute("aria-pressed", "true"),
+    });
+  });
+
+  test("moving B so the range goes from one digit to two (A 2, B 4 to 12)", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 2);
+    await controls.setA.click();
+    await stepToMeasure(controls, 4, 2);
+    await controls.setB.click();
+    await expect(controls.setB).toHaveAttribute("aria-pressed", "true");
+    await stepToMeasure(controls, 12, 4);
+    await tap(controls.container, controls.setB, {
+      message: "moving B from measure 4 to 12",
+      // The bar's range label reads 2–12 afterwards; the side panel's B button says 第 12 小節.
+      until: () => expect(controls.container).toContainText(/2–12|第 12 小節/),
+    });
+  });
+
+  test("clearing the loop", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 9);
+    await controls.setA.click();
+    await stepToMeasure(controls, 11, 9);
+    await controls.setB.click();
+    await expect(controls.setB).toHaveAttribute("aria-pressed", "true");
+    await tap(controls.container, controls.clear, {
+      message: "clearing the loop (A 9, B 11)",
+      until: () => expect(controls.setA).toHaveAttribute("aria-pressed", "false"),
+    });
+  });
+
+  test("the measure going from 9 to 10", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await stepToMeasure(controls, 9);
+    await tap(controls.container, controls.next, {
+      message: "measure 9 to 10",
+      until: () => expect(controls.measureText).toContainText("第 10 小節"),
+    });
+    await tap(controls.container, controls.previous, {
+      message: "measure 10 back to 9",
+      until: () => expect(controls.measureText).toContainText("第 9 小節"),
+    });
+  });
+
+  test("the BPM crossing 100 and 99", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    await setBpmTo100(page, testInfo, controls);
+    await tap(controls.container, controls.bpmMinus, {
+      message: "BPM 100 to 99",
+      until: () => expect.poll(() => bpmNow(controls)).toBe(99),
+    });
+    await tap(controls.container, controls.bpmPlus, {
+      message: "BPM 99 to 100",
+      until: () => expect.poll(() => bpmNow(controls)).toBe(100),
+    });
+  });
+
+  test("play and pause", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo);
+    // Playwright's WebKit build for Windows ships without Web Audio; real iPad Safari has it.
+    test.skip(!await hasAudio(page), "this browser build has no Web Audio (AudioContext is undefined), so nothing can play");
+    await tap(controls.container, controls.play, {
+      message: "play",
+      until: () => expect(controls.play).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 }),
+    });
+    await tap(controls.container, controls.play, {
+      message: "pause",
+      until: () => expect(controls.play).toHaveAttribute("aria-label", "播放樂譜"),
+    });
+  });
+
+  test("opening and closing the tempo panel moves no bar button", async ({ page }, testInfo) => {
+    test.skip(!isTouchProject(testInfo), "the tempo panel is the iPad and phone bar's; the desktop side panel has the sliders in place");
+    const controls = await openPlayer(page, testInfo);
+    await tap(controls.container, tempoButton(page), {
+      message: "opening the tempo panel",
+      until: () => expect(tempoPanel(page)).toBeVisible(),
+    });
+    await tap(controls.container, tempoPanel(page).getByRole("button", { name: "完成", exact: true }), {
+      message: "closing the tempo panel",
+      until: () => expect(tempoPanel(page)).toHaveCount(0),
+    });
+  });
+
+  test("opening and closing the control drawer moves no bar button", async ({ page }, testInfo) => {
+    test.skip(!isTouchProject(testInfo), "the drawer toggle is the iPad and phone bar's");
+    const controls = await openPlayer(page, testInfo);
+    const toggle = controls.container.getByRole("button", { name: "控制", exact: true });
+    await tap(controls.container, toggle, {
+      message: "opening the drawer",
+      until: () => expect(toggle).toHaveAttribute("aria-expanded", "true"),
+    });
+    await tap(controls.container, toggle, {
+      message: "closing the drawer",
+      until: () => expect(toggle).toHaveAttribute("aria-expanded", "false"),
+    });
+  });
+});
+
+// The library: rows and their buttons stay where they are while the 管理資料夾 dialog opens and closes (on an
+// iPad a tap just after it closed once opened the row below the one aimed at). Creating and deleting a folder
+// inside it writes folders.json, which only the "folders-*" projects may do (folders-flow.spec.ts); here the
+// dialog is only opened and closed.
+test("the library holds still while the 管理資料夾 dialog opens and closes", async ({ page }, testInfo) => {
+  expectKnownIssue(testInfo, "library-dialog-holds-still");
+  await openLibrary(page);
+  const library = page.locator("main.library-app");
+  const open = page.getByRole("button", { name: "管理資料夾", exact: true });
+  const dialog = page.getByRole("dialog", { name: "我的資料夾" });
+  await tap(library, open, {
+    message: "opening 管理資料夾",
+    until: () => expect(dialog).toBeVisible(),
+  });
+  await tap(library, dialog.getByRole("button", { name: "完成", exact: true }), {
+    message: "closing 管理資料夾",
+    until: () => expect(dialog).toBeHidden(),
+  });
+});

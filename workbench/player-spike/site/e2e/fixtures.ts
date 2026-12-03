@@ -3,6 +3,7 @@ import { expect, test as base, type Page, type TestInfo } from "@playwright/test
 import { knownIssues, type KnownIssueCheck } from "./knownIssues";
 
 export { expect };
+export { expectHoldsStill, type HoldsStillOptions } from "./holdStill";
 
 /** `flow` and `project` are set only on scratch songs (see scratchSong). */
 export type FixtureSong = { id: string; title: string; pages: number; flow?: string; project?: string };

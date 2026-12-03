@@ -20,6 +20,8 @@ export type KnownIssueCheck =
   | "library-dialog-touch-targets"
   | "library-controls-unobstructed"
   | "library-holds-still"
+  | "library-dialog-holds-still"
+  | "player-bar-holds-still"
   | "player-touch-targets"
   | "player-key-controls-unobstructed"
   | "rotation-keeps-player";
