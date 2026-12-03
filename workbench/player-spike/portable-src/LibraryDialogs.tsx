@@ -1,4 +1,5 @@
 import type { FormEvent, ReactNode } from "react";
+import type { LibraryFolder } from "../site/app/apiClient";
 
 /**
  * The library's simple dialogs: import a score, the YouTube source and help. The library
@@ -8,12 +9,14 @@ import type { FormEvent, ReactNode } from "react";
 type BackdropProps = {
   /** Called for a press on the backdrop itself (not inside the dialog); omit to ignore those. */
   onDismiss?: () => void;
+  /** On the phone the dialog rises from the bottom edge instead of sitting in the middle. */
+  sheet?: boolean;
   children: ReactNode;
 };
 
-export function LibraryModalBackdrop({ onDismiss, children }: BackdropProps) {
+export function LibraryModalBackdrop({ onDismiss, sheet = false, children }: BackdropProps) {
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss?.(); }}>
+    <div className={`modal-backdrop${sheet ? " is-sheet" : ""}`} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss?.(); }}>
       {children}
     </div>
   );
@@ -26,6 +29,11 @@ type LibraryImportDialogProps = {
   pageStart: string;
   pageEnd: string;
   importError: string;
+  /** Every folder, in order; with none the dialog shows no folder field. */
+  folders: readonly LibraryFolder[];
+  /** The folder the new song goes into, or null for 未分類. */
+  folderId: string | null;
+  onFolderChange: (folderId: string | null) => void;
   onPickPdf: (file: File | undefined) => void;
   onPageStart: (value: string) => void;
   onPageEnd: (value: string) => void;
@@ -40,6 +48,9 @@ export function LibraryImportDialog({
   pageStart,
   pageEnd,
   importError,
+  folders,
+  folderId,
+  onFolderChange,
   onPickPdf,
   onPageStart,
   onPageEnd,
@@ -47,7 +58,7 @@ export function LibraryImportDialog({
   onClose,
 }: LibraryImportDialogProps) {
   return (
-    <LibraryModalBackdrop onDismiss={importing ? undefined : onClose}>
+    <LibraryModalBackdrop sheet onDismiss={importing ? undefined : onClose}>
       <form className="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" onSubmit={onSubmit}>
         <div><span className="eyebrow">新增曲目</span><h2 id="import-title">匯入 Clarinet 3 樂譜</h2><p>Clarinet 3 會留在這台 PC 辨識；YouTube 只保存連結。</p></div>
         <label htmlFor="cuescore-import-title"><span>曲名（可不填）</span><input id="cuescore-import-title" name="title" type="text" placeholder="會自動使用 PDF 檔名" /></label>
@@ -59,6 +70,17 @@ export function LibraryImportDialog({
         {readingPdf && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在讀取 PDF 頁數…</p>}
         {importing && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在複製 PDF 並開始辨識，請稍等…</p>}
         {sourcePageCount && <p className={`import-note ${sourcePageCount > 20 ? "range-warning" : ""}`}>這份 PDF 共 {sourcePageCount} 頁；只會保存並辨識上面選擇的範圍。{sourcePageCount > 20 ? " 頁數很多，請手動輸入 Clarinet 3 的結束頁。" : ""}</p>}
+        {folders.length > 0 && (
+          <label htmlFor="cuescore-import-folder">
+            <span>放進資料夾</span>
+            {/* No name: the folder goes to the server through postImport, never as an empty form field. */}
+            <select id="cuescore-import-folder" value={folderId ?? ""} disabled={importing} onChange={(event) => onFolderChange(event.target.value || null)}>
+              <option value="">未分類</option>
+              {folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}
+            </select>
+          </label>
+        )}
+        {folders.length > 0 && <p className="import-note">{folderId ? `新曲目會放進「${folders.find((folder) => folder.id === folderId)?.name ?? "未分類"}」；可以改。` : "新曲目不放進任何資料夾（未分類）；可以改。"}</p>}
         <label htmlFor="cuescore-import-youtube-url"><span>YouTube 影片或播放清單 <small>可稍後設定</small></span><input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
         <p className="import-note">這裡先放 Clarinet 3 PDF；曲目建立後，可在曲目卡片用「加入總譜」匯入 .musicxml、.xml 或 .mxl，和 Clarinet 3 同時播放。</p>
         {importError && <div className="notice error" role="alert">{importError}</div>}
@@ -103,6 +125,7 @@ export function LibraryHelpDialog({ serverPort, ipadAccessUrl, onClose }: Librar
         <div className="help-heading"><div><span className="eyebrow">使用指南</span><h2 id="help-title">怎麼使用</h2></div><button aria-label="關閉使用說明" onClick={onClose}>×</button></div>
         <ol className="help-steps">
           <li><b>選一首歌</b><span>在曲庫點「開啟練習」看譜；可用上方篩選和卡片按鈕標記「練習中／待練／不練了」。</span></li>
+          <li><b>資料夾與搜尋</b><span>上方「資料夾」一列只看某一組歌；「管理資料夾」可以建立、改名、排順序或刪除（刪掉資料夾不會刪歌）。用卡片上的「資料夾」選單把歌放進去，搜尋框打曲名就能找。</span></li>
           <li><b>對照辨識譜</b><span>播放畫面預設顯示「真實樂譜」，可隨時切到「辨識樂譜」查看目前辨識出的五線譜並點小節跳轉。</span></li>
           <li><b>總譜同播</b><span>在曲目卡片點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。</span></li>
           <li><b>配對 YouTube</b><span>在樂譜裡搜尋正確影片，點「配對到這份樂譜」；其他曲目不會出現在播放清單。</span></li>

@@ -1,0 +1,168 @@
+/*
+ * Phase 3: the folder row, the search box and practice-status row, the folder menu on a card, the
+ * 管理資料夾 dialog and the toast. The layouts are told apart by data-layout only (no width queries);
+ * the 44px minimum of touch.css applies to every control here on the iPad and phone.
+ */
+.filter-label { flex: none; min-width: 64px; color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
+
+.folder-bar { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.folder-bar .filter-label { line-height: 40px; }
+.folder-scroll { position: relative; flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.folder-chip {
+  min-height: 40px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--dark-panel, #fff);
+  color: var(--ink); font-size: 13px; font-weight: 750; white-space: nowrap;
+}
+.folder-chip svg { width: 15px; height: 15px; flex: none; opacity: .7; }
+.folder-chip b {
+  min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--dark-control, #e6ece8);
+  color: var(--muted); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center;
+}
+.folder-chip.active { border-color: var(--teal); background: var(--teal); color: var(--on-accent); }
+.folder-chip.active b { background: rgba(255, 255, 255, .24); color: var(--on-accent); }
+.folder-chip.unfiled { border-style: dashed; }
+.manage-folders-button {
+  flex: none; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px;
+  border: 1px solid var(--dark-border, #a9c9c2); border-radius: 12px; background: var(--dark-info-surface, #edf7f3);
+  color: var(--teal-dark); font-size: 13px; font-weight: 800; white-space: nowrap;
+}
+
+.filter-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 18px; }
+.search-box { position: relative; flex: 0 1 340px; min-width: 200px; display: flex; align-items: center; }
+.search-box svg { position: absolute; left: 12px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
+.search-box input {
+  width: 100%; min-height: 40px; padding: 8px 44px 8px 36px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--dark-control, #f9faf7); color: var(--ink); font-size: 14px; font-weight: 600; appearance: none;
+}
+.search-box input::-webkit-search-cancel-button { appearance: none; display: none; }
+.search-clear {
+  position: absolute; right: 2px; width: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 10px;
+  background: transparent; color: var(--muted); font-size: 18px;
+}
+.practice-filter-wrap { display: flex; align-items: center; gap: 10px; }
+.filter-row .practice-filter-bar { margin-bottom: 0; }
+
+.card-folder-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; margin: 0;
+  color: var(--muted); font-size: 13px; font-weight: 750;
+}
+.card-folder-row select {
+  width: 100%; min-width: 0; min-height: 40px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--dark-panel, #fff); padding: 8px 9px; color: var(--ink); font-size: 13px; font-weight: 700;
+}
+.card-folder-row b { min-width: 0; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.empty-actions button {
+  min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--dark-control, #f4f6f2);
+  padding: 8px 12px; color: var(--ink); font-size: 13px; font-weight: 750;
+}
+.empty-actions .card-play { border-color: var(--teal); background: var(--teal); color: var(--on-accent); }
+.song-info p + p { margin-top: 4px; }
+
+/* The dialog for the folders, and the folder field of the import dialog. */
+.manage-folders-modal {
+  width: min(560px, 100%); max-height: min(860px, calc(100vh - 32px)); max-height: min(860px, calc(100dvh - 32px));
+  min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 24px;
+  border: 1px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 24px 80px rgba(15, 34, 39, .25);
+}
+.manage-folders-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.manage-folders-head h2 { margin: 4px 0 7px; font-size: 26px; }
+.manage-folders-head p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.dialog-close {
+  flex: none; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 12px;
+  background: var(--dark-control, #edf1ed); color: var(--muted); font-size: 22px;
+}
+.manage-folder-list {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: grid; align-content: start; gap: 8px; margin: 0; padding: 2px; list-style: none;
+}
+.manage-folders-empty { color: var(--muted); font-size: 13px; }
+.manage-folder-row {
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; grid-template-areas: "up down name a1 a2";
+  align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--dark-panel, #fff);
+}
+.manage-folder-row > form { display: contents; }
+.manage-folder-row button {
+  min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--dark-control, #eef1ec); color: var(--ink); font-size: 13px; font-weight: 700; white-space: nowrap;
+}
+.manage-folder-row .manage-move { width: 40px; padding: 0; }
+.manage-up { grid-area: up; }
+.manage-down { grid-area: down; }
+.manage-action-1 { grid-area: a1; }
+.manage-action-2 { grid-area: a2; }
+.manage-folder-row .manage-danger { border-color: var(--dark-error-border, #e3b8ae); background: var(--dark-error-surface, #fff1ee); color: var(--dark-error-text, #9a3d32); }
+.manage-folder-row .manage-save { border-color: var(--teal); background: var(--teal); color: var(--on-accent); }
+.manage-folder-name { grid-area: name; min-width: 0; display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 800; overflow-wrap: anywhere; }
+.manage-folder-name small { color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.manage-folder-name input {
+  width: 100%; min-height: 40px; border: 1px solid var(--teal); border-radius: 10px; background: var(--dark-panel, #fff);
+  padding: 8px 10px; color: var(--ink); font-size: 15px; font-weight: 700;
+}
+.manage-folder-warning { grid-area: name; margin: 0; color: var(--dark-error-text, #9a3d32); font-size: 13px; font-weight: 650; line-height: 1.45; }
+.manage-folders-foot { flex: none; display: grid; gap: 10px; }
+.manage-folder-new { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.manage-folder-new label { display: grid; gap: 6px; font-size: 13px; font-weight: 750; }
+.manage-folder-new input, .import-modal select {
+  width: 100%; min-height: 40px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--dark-control, #f9faf7); padding: 9px 12px; color: var(--ink); font-size: 14px;
+}
+.manage-folders-status { margin: 0; min-height: 18px; color: var(--dark-success-text, #28653d); font-size: 12px; font-weight: 700; }
+.manage-folders-status.is-error { color: var(--dark-error-text, #9a3d32); }
+.manage-folders-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+/* BUG-4: the confirmation floats over the page, takes no room, lets taps through and fades away. */
+.library-toast {
+  position: fixed; left: 50%; bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px)); z-index: 70;
+  width: max-content; max-width: min(520px, calc(100vw - 32px)); display: flex; align-items: center; gap: 9px;
+  padding: 12px 18px; border-radius: 14px; background: rgba(24, 52, 61, .95); color: #fff;
+  font-size: 14px; font-weight: 700; line-height: 1.4; box-shadow: 0 10px 30px rgba(18, 45, 42, .35);
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translate(-50%, 12px);
+  transition: opacity .2s, transform .2s, visibility 0s .2s;
+}
+.library-toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity .2s, transform .2s; }
+.library-toast i { font-style: normal; color: #9fe3c8; font-weight: 900; }
+:root[data-theme="dark"] .library-toast { background: rgba(237, 246, 243, .96); color: #102c2a; }
+:root[data-theme="dark"] .library-toast i { color: #157f80; }
+
+/* iPad and phone: 16px text in fields, so iOS does not zoom the page when one is focused. */
+.library-app:not([data-layout="desktop"]) :is(.search-box input, .card-folder-row select, .manage-folders-modal input, .import-modal select) { font-size: 16px; }
+.library-app:not([data-layout="desktop"]) .search-clear { right: 0; width: 44px; }
+
+/* Phone: one row of folders that scrolls sideways (管理資料夾 stays put beside it), search on its own line. */
+.library-app[data-layout="mobile"] .library-intro p,
+.library-app[data-layout="mobile"] .filter-label { display: none; }
+.library-app[data-layout="mobile"] .folder-bar { gap: 8px; margin-bottom: 10px; }
+.library-app[data-layout="mobile"] .folder-scroll {
+  flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+  scroll-snap-type: x proximity; padding: 2px; -webkit-overflow-scrolling: touch;
+}
+.library-app[data-layout="mobile"] .folder-scroll::-webkit-scrollbar { display: none; }
+.library-app[data-layout="mobile"] .folder-chip { flex: none; scroll-snap-align: start; }
+.library-app[data-layout="mobile"] .manage-folders-button { margin-top: 2px; }
+.library-app[data-layout="mobile"] .folder-scroll[data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent);
+}
+.library-app[data-layout="mobile"] .folder-scroll[data-fade-start="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
+  mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+.library-app[data-layout="mobile"] .folder-scroll[data-fade-start="true"][data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
+}
+.library-app[data-layout="mobile"] .filter-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 16px; }
+.library-app[data-layout="mobile"] .search-box { flex: none; width: 100%; min-width: 0; }
+.library-app[data-layout="mobile"] .practice-filter-bar { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 6px; }
+.library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px 9px; gap: 5px; justify-content: center; }
+.library-app[data-layout="mobile"] .practice-filter-pill b { min-width: 18px; padding: 1px 5px; }
+
+/* Phone: the folder and import dialogs rise from the bottom edge, like the player's drawer. */
+.library-app[data-layout="mobile"] .modal-backdrop.is-sheet { place-items: end stretch; padding: 0; }
+.library-app[data-layout="mobile"] .modal-backdrop.is-sheet > :is(.manage-folders-modal, .import-modal) {
+  width: 100%; max-height: 90vh; max-height: 90dvh; border-radius: 22px 22px 0 0;
+  padding: 18px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.library-app[data-layout="mobile"] .manage-folders-head h2 { font-size: 22px; }
+.library-app[data-layout="mobile"] .manage-folder-row { grid-template-areas: "name name name name name" "up down . a1 a2"; }

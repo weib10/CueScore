@@ -11,9 +11,12 @@ import ts from "typescript";
 export const libraryPartFiles = [
   "LibraryDialogs.tsx",
   "LibraryHeader.tsx",
+  "LibraryFolderBar.tsx",
   "LibraryFilterBar.tsx",
   "LibrarySongCard.tsx",
   "LibraryEmptyCard.tsx",
+  "LibraryManageFolders.tsx",
+  "LibraryToast.tsx",
 ];
 
 const partUrl = (file) => new URL(`../../portable-src/${file}`, import.meta.url);

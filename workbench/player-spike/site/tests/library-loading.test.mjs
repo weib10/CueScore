@@ -102,7 +102,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 // The score parse waits for a paint first, which costs a few timer turns.
 const settledAfterPaint = async () => { for (let turn = 0; turn < 4; turn += 1) await settled(); };
 
-async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "" }) {
+async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "", storage = undefined }) {
   const source = await readFile(librarySourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
     compilerOptions: {
@@ -125,6 +125,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     clearInterval: () => undefined,
     confirm: (question) => { confirmations.push(question); return true; },
     location: { origin, pathname: "/", search: "", hash },
+    localStorage: storage,
     history: {
       pushState: (_state, _title, url) => {
         fakeWindow.location.hash = typeof url === "string" && url.includes("#") ? url.slice(url.indexOf("#")) : "";
@@ -147,6 +148,8 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     FormData: class FakeFormData {
       constructor() { this.fields = []; }
       append(name, value) { this.fields.push([name, value]); }
+      set(name, value) { this.fields = this.fields.filter(([field]) => field !== name); this.fields.push([name, value]); }
+      get(name) { return this.fields.find(([field]) => field === name)?.[1] ?? null; }
     },
     setTimeout,
     clearTimeout,
@@ -1159,4 +1162,249 @@ test("SongDataLruCache, manifestParseSignature, and contentFingerprint uphold ca
   const sample = "A".repeat(10000) + "B" + "C".repeat(10000);
   const sampleMutated = "A".repeat(10000) + "X" + "C".repeat(10000);
   assert.notEqual(contentFingerprint(sample), contentFingerprint(sampleMutated));
+});
+
+// ---- Phase 3: folders, search and the held card order (BUG-4) ----
+
+const FOLDER_A = "aaaaaaaaaaaaaaaa";
+const FOLDER_B = "bbbbbbbbbbbbbbbb";
+const syntheticFolders = (assignments) => ({
+  folders: [
+    { id: FOLDER_A, name: "合奏 A", createdAt: "2026-12-03T00:00:00+00:00" },
+    { id: FOLDER_B, name: "獨奏", createdAt: "2026-12-03T00:00:01+00:00" },
+  ],
+  assignments,
+});
+
+const cardTitlesIn = (tree) => {
+  const titles = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.type === "article" && /\bsong-card\b/.test(String(node.props?.className ?? "")) && !/empty-card/.test(node.props.className)) {
+      const heading = findElement(node, (child) => child.type === "h3");
+      if (heading) titles.push(heading.props.children);
+    }
+    walk(node.props?.children);
+  };
+  walk(tree);
+  return titles;
+};
+const cardStatusButton = (tree, title, label) => {
+  const group = findElement(tree, (node) => node.props?.role === "group" && node.props["aria-label"] === `${title} 練習狀態`);
+  return findElement(group, (node) => node.type === "button" && node.props.children === label);
+};
+const pill = (tree, label) => {
+  const bar = findElement(tree, (node) => node.props?.className === "practice-filter-bar");
+  return findElement(bar, (node) => node.type === "button" && Boolean(findByText(node, label)));
+};
+const folderChip = (tree, label) => findElement(tree, (node) => (
+  node.type === "button" && String(node.props?.className ?? "").startsWith("folder-chip") && Boolean(findByText(node, label))
+));
+const toastNode = (tree) => findElement(tree, (node) => String(node.props?.className ?? "").startsWith("library-toast"));
+const memoryStorage = (initial = {}) => {
+  const values = { ...initial };
+  return { values, getItem: (key) => (key in values ? values[key] : null), setItem: (key, value) => { values[key] = String(value); } };
+};
+
+test("a practice status change on a card moves and hides no card until the list is filtered again (BUG-4)", async () => {
+  const statuses = { a: "practicing", b: "practicing", c: "todo" };
+  const library = await renderLibrary({
+    handleRequest: async (url, options) => {
+      const target = String(url);
+      if (target === "/api/songs") {
+        return jsonResponse({
+          songs: Object.entries(statuses).map(([id, practiceStatus]) => ({ ...reviewedSong, id, title: `曲 ${id}`, practiceStatus })),
+          canWrite: true,
+        });
+      }
+      const match = target.match(/^\/api\/songs\/(\w+)\/practice$/);
+      if (match) {
+        statuses[match[1]] = JSON.parse(options.body).practiceStatus;
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  let tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"]);
+
+  cardStatusButton(tree, "曲 a", "不練了").props.onClick();
+  await settled();
+  tree = library.rerender();
+  assert.equal(statuses.a, "archived");
+  assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"], "the changed card keeps its place");
+  assert.equal(cardStatusButton(tree, "曲 a", "不練了").props["aria-pressed"], true);
+  const toast = toastNode(tree);
+  assert.match(toast.props.className, /\bshow\b/);
+  assert.ok(findByText(toast, "已將「曲 a」標記為「不練了」"), "the confirmation is the toast");
+  assert.equal(findElement(tree, (node) => node.props?.className === "notice" && node.props.role === "status"), null, "no notice above the cards");
+  assert.equal(findByText(pill(tree, "不練了"), 1).type, "b", "the pill counts follow at once");
+
+  // Under the 練習中 pill a card changed to 待練 stays until the pill changes.
+  pill(tree, "練習中").props.onClick();
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["曲 b"]);
+  cardStatusButton(tree, "曲 b", "待練").props.onClick();
+  await settled();
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["曲 b"], "still shown although it no longer matches");
+
+  pill(tree, "全部").props.onClick();
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["曲 b", "曲 c", "曲 a"], "a new filter sorts again");
+});
+
+test("folders: the remembered folder is restored, the folder buttons count every song and the search waits for the IME", async () => {
+  const storage = memoryStorage({ "library-folder": FOLDER_A });
+  const songs = [
+    { ...reviewedSong, id: "s1", title: "Ｓｏｎａｔａ in A", practiceStatus: "practicing" },
+    { ...reviewedSong, id: "s2", title: "Waltz", practiceStatus: "todo" },
+    { ...reviewedSong, id: "s3", title: "序曲", practiceStatus: "todo" },
+  ];
+  const library = await renderLibrary({
+    storage,
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs, canWrite: true, folders: syntheticFolders({ s1: FOLDER_A, s2: FOLDER_A, s3: FOLDER_B }) })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  let tree = library.rerender();
+  assert.equal(folderChip(tree, "合奏 A").props["aria-pressed"], true, "this device's folder is selected again");
+  assert.deepEqual(cardTitlesIn(tree), ["Ｓｏｎａｔａ in A", "Waltz"]);
+  assert.ok(findByText(folderChip(tree, "全部"), 3));
+  assert.ok(findByText(folderChip(tree, "獨奏"), 1));
+  assert.ok(findByText(folderChip(tree, "未分類"), 0));
+
+  const search = () => findElement(library.rerender(), (node) => node.type === "input" && node.props.type === "search");
+  search().props.onCompositionStart();
+  search().props.onChange({ currentTarget: { value: "ㄙ" }, nativeEvent: { isComposing: true } });
+  tree = library.rerender();
+  assert.equal(search().props.value, "ㄙ", "the box shows what is being composed");
+  assert.deepEqual(cardTitlesIn(tree), ["Ｓｏｎａｔａ in A", "Waltz"], "the list waits while composing");
+  search().props.onCompositionEnd({ currentTarget: { value: "sonata" } });
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["Ｓｏｎａｔａ in A"], "full-width and case are ignored");
+  assert.ok(findByText(folderChip(tree, "合奏 A"), 2), "the folder counts do not follow the search");
+  assert.ok(findByText(pill(tree, "全部"), 1), "the pill counts do");
+
+  // Nothing here: the empty card offers the other folders, keeping the search.
+  search().props.onChange({ currentTarget: { value: "序曲" }, nativeEvent: { isComposing: false } });
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), []);
+  findElement(tree, (node) => node.type === "button" && node.props.children === "在全部資料夾找").props.onClick();
+  tree = library.rerender();
+  assert.equal(folderChip(tree, "全部").props["aria-pressed"], true);
+  assert.deepEqual(cardTitlesIn(tree), ["序曲"]);
+  assert.equal(storage.values["library-folder"], "all", "choosing a folder is remembered");
+});
+
+test("folders: a remembered folder that is gone falls back to 全部; no folders means no folder menus", async () => {
+  const library = await renderLibrary({
+    storage: memoryStorage({ "library-folder": "cccccccccccccccc" }),
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: true })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  assert.equal(folderChip(tree, "全部").props["aria-pressed"], true);
+  assert.equal(folderChip(tree, "未分類"), null, "未分類 appears once a folder exists");
+  assert.equal(findElement(tree, (node) => node.type === "select" && String(node.props.id ?? "").startsWith("cuescore-folder-")), null);
+  assert.ok(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"));
+});
+
+test("folders: a card's folder menu moves the song through the API and the card stays put", async () => {
+  let assignments = { s1: FOLDER_A, s2: FOLDER_A };
+  const posted = [];
+  const library = await renderLibrary({
+    storage: memoryStorage({ "library-folder": FOLDER_A }),
+    handleRequest: async (url, options) => {
+      const target = String(url);
+      if (target === "/api/songs") {
+        return jsonResponse({
+          songs: [{ ...reviewedSong, id: "s1", title: "曲一" }, { ...reviewedSong, id: "s2", title: "曲二" }],
+          canWrite: true,
+          folders: syntheticFolders(assignments),
+        });
+      }
+      if (target === "/api/songs/s1/folder") {
+        posted.push(JSON.parse(options.body));
+        assignments = { s2: FOLDER_A, s1: FOLDER_B };
+        return jsonResponse(syntheticFolders(assignments));
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  let tree = library.rerender();
+  const select = findElement(tree, (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾");
+  assert.equal(select.props.value, FOLDER_A);
+  select.props.onChange({ target: { value: FOLDER_B } });
+  await settled();
+  tree = library.rerender();
+  assert.deepEqual(posted, [{ folderId: FOLDER_B }]);
+  assert.deepEqual(cardTitlesIn(tree), ["曲一", "曲二"], "the moved card stays in view until the folder changes");
+  assert.equal(findElement(tree, (node) => node.type === "select" && node.props["aria-label"] === "曲一 的資料夾").props.value, FOLDER_B);
+  assert.ok(findByText(toastNode(tree), "已把「曲一」放進「獨奏」"));
+  assert.ok(findByText(folderChip(tree, "合奏 A"), 1));
+
+  folderChip(tree, "全部").props.onClick();
+  folderChip(library.rerender(), "合奏 A").props.onClick();
+  assert.deepEqual(cardTitlesIn(library.rerender()), ["曲二"]);
+});
+
+test("folders: a read-only device can switch folders and search but sees no folder controls", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: false, folders: syntheticFolders({ s1: FOLDER_B }) })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  assert.ok(folderChip(tree, "獨奏"));
+  assert.ok(findElement(tree, (node) => node.type === "input" && node.props.type === "search"));
+  assert.equal(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"), null);
+  assert.equal(findElement(tree, (node) => node.type === "select"), null);
+  const row = findElement(tree, (node) => String(node.props?.className ?? "").includes("card-folder-row"));
+  assert.ok(findByText(row, "獨奏"), "the card names its folder as text");
+});
+
+test("folders: a broken folders.json shows the server's line and the songs as unfiled", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: true, folders: { folders: [], assignments: {} }, foldersError: "資料夾設定檔損壞" })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  const alert = findElement(tree, (node) => node.props?.className === "notice error" && node.props.role === "alert");
+  assert.ok(alert && findByText(alert, "資料夾設定檔損壞"));
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+});
+
+test("import: the folder being viewed is the default and goes to the server as folderId", async () => {
+  const imported = [];
+  const library = await renderLibrary({
+    storage: memoryStorage({ "library-folder": FOLDER_B }),
+    handleRequest: async (url, options) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: true, folders: syntheticFolders({}) });
+      if (target === "/api/import") { imported.push(options.body.get("folderId")); return jsonResponse({ ok: true }); }
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+  let tree = library.rerender();
+  const folderSelect = findElement(tree, (node) => node.type === "select" && node.props.id === "cuescore-import-folder");
+  assert.equal(folderSelect.props.value, FOLDER_B);
+  assert.equal(folderSelect.props.name, undefined, "no form field of its own");
+  const form = findElement(tree, (node) => node.type === "form" && node.props.className === "import-modal");
+  await form.props.onSubmit({ preventDefault() {}, currentTarget: form });
+  await settled();
+  assert.deepEqual(imported, [FOLDER_B]);
+  tree = library.rerender();
+  assert.ok(findByText(toastNode(tree), "已加入「獨奏」，PC 正在辨識 Clarinet 3"));
 });

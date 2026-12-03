@@ -187,32 +187,6 @@ test("sortSongs: busy songs first, then practicing, to-practice, archived, then 
   assert.deepEqual(ids(songs), ["a", "b", "c", "d", "e", "f", "g", "h"], "the input is not reordered");
 });
 
-test("sortSongs matches the order LibraryApp.tsx used before the sort moved here", () => {
-  // The previous inline implementation, copied from LibraryApp.tsx's visibleSongs memo.
-  const busy = new Set(["queued", "rendering", "recognizing"]);
-  const rank = (s) => (s === "practicing" ? 0 : s === "archived" ? 2 : 1);
-  const status = (v) => (v === "practicing" || v === "todo" || v === "archived" ? v : "todo");
-  const legacy = (songs) => songs
-    .map((entry, index) => ({ entry, index }))
-    .sort((l, r) => {
-      const lb = busy.has(l.entry.status) ? 0 : 1;
-      const rb = busy.has(r.entry.status) ? 0 : 1;
-      if (lb !== rb) return lb - rb;
-      const lr = rank(status(l.entry.practiceStatus));
-      const rr = rank(status(r.entry.practiceStatus));
-      if (lr !== rr) return lr - rr;
-      return l.index - r.index;
-    })
-    .map((x) => x.entry);
-  const statuses = ["practicing", "todo", "archived", undefined, "bogus"];
-  const states = ["confirmed", "review", "queued", "recognizing", "error", "cancelled", "rendering"];
-  const songs = [];
-  for (let i = 0; i < 60; i += 1) {
-    songs.push(song(`id${i}`, `T${i}`, statuses[(i * 7) % statuses.length], states[(i * 3) % states.length]));
-  }
-  assert.deepEqual(ids(lib.sortSongs(songs)), ids(legacy(songs)));
-});
-
 test("sortSongs with a frozen order: a status change moves no card", () => {
   const before = [
     song("a", "A", "practicing"),
@@ -260,6 +234,41 @@ test("visibleSongs: filter then sort, and a frozen order holds across a filter c
     ids(lib.visibleSongs(changed, filter({ folder: "unfiled" }), ASSIGNMENTS, { frozenOrder: frozen })),
     ["s5", "s4"],
   );
+});
+
+test("heldVisibleSongs: a held list keeps a card whose status or folder no longer matches, in place", () => {
+  const live = lib.visibleSongs(SONGS, filter({ practice: "practicing" }), ASSIGNMENTS);
+  assert.deepEqual(ids(live), ["s1", "s5"]);
+  const shownIds = lib.songOrderIds(live);
+  // s1 is changed to archived: it no longer matches the 練習中 pill, but stays where it was.
+  const changed = SONGS.map((s) => (s.id === "s1" ? { ...s, practiceStatus: "archived" } : s));
+  assert.deepEqual(ids(lib.heldVisibleSongs(changed, filter({ practice: "practicing" }), ASSIGNMENTS, { shownIds })), ["s1", "s5"]);
+  assert.deepEqual(ids(lib.heldVisibleSongs(changed, filter({ practice: "practicing" }), ASSIGNMENTS)), ["s5"], "null re-filters");
+  // Moved out of the viewed folder: still shown until the list is sorted again.
+  const inA = lib.songOrderIds(lib.visibleSongs(SONGS, filter({ folder: FOLDER_A }), ASSIGNMENTS));
+  const moved = { ...ASSIGNMENTS, s1: FOLDER_B };
+  assert.deepEqual(ids(lib.heldVisibleSongs(SONGS, filter({ folder: FOLDER_A }), moved, { shownIds: inA })), ["s1", "s2"]);
+});
+
+test("heldVisibleSongs: deleted songs drop out, new matching songs come after the held ones", () => {
+  const shownIds = ["s5", "s1", "s4"];
+  const songs = [...SONGS.filter((s) => s.id !== "s1"), song("n1", "New", "practicing"), song("n2", "Other", "todo")];
+  // n1 and n2 are unfiled and new; s1 was deleted; s2 and s3 never were in the held list and are filed.
+  assert.deepEqual(ids(lib.heldVisibleSongs(songs, filter({ folder: "unfiled" }), ASSIGNMENTS, { shownIds })), ["s5", "s4", "n1", "n2"]);
+});
+
+test("validFolderSelection: a folder that is gone falls back to all", () => {
+  assert.equal(lib.validFolderSelection("all", []), "all");
+  assert.equal(lib.validFolderSelection("unfiled", []), "unfiled");
+  assert.equal(lib.validFolderSelection(FOLDER_A, FOLDERS), FOLDER_A);
+  assert.equal(lib.validFolderSelection(FOLDER_A, [FOLDERS[1]]), "all");
+});
+
+test("songFolderId: the song's folder, or null when unfiled or the folder is gone", () => {
+  assert.equal(lib.songFolderId("s1", ASSIGNMENTS, FOLDERS), FOLDER_A);
+  assert.equal(lib.songFolderId("s4", ASSIGNMENTS, FOLDERS), null);
+  assert.equal(lib.songFolderId("s3", ASSIGNMENTS, [FOLDERS[0]]), null);
+  assert.equal(lib.songFolderId("toString", ASSIGNMENTS, FOLDERS), null);
 });
 
 const fakeStorage = (initial = {}) => {

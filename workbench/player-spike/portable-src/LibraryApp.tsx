@@ -2,6 +2,8 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { ErrorBoundary } from "./ErrorBoundary";
 import {
   apiErrorMessage,
+  createFolder,
+  deleteFolder,
   fetchSongAsset,
   fetchSongs,
   postImport,
@@ -12,14 +14,34 @@ import {
   postSelectClarinet,
   postSongAction,
   postYouTube,
+  renameFolder,
+  reorderFolders,
+  setSongFolder,
   type ApiResult,
+  type FoldersState,
+  type SongsFolderFields,
 } from "../site/app/apiClient";
+import {
+  ALL_FOLDERS,
+  BUSY_SONG_STATUSES,
+  defaultImportFolderId,
+  folderCounts as countFolders,
+  heldVisibleSongs,
+  normalizeFoldersState,
+  practiceCounts as countPractice,
+  readRememberedFolder,
+  songFolderId,
+  songOrderIds,
+  UNFILED_FOLDER,
+  validFolderSelection,
+  writeRememberedFolder,
+  type FolderSelection,
+} from "../site/app/libraryFilter";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import { useLayoutMode } from "../site/app/useLayoutMode";
 import {
   normalizePracticeStatus,
   practiceStatusLabel,
-  practiceStatusRank,
   type PracticeFilter,
   type PracticeStatus,
 } from "../site/app/practiceStatus";
@@ -41,8 +63,11 @@ import { LibraryFilterBar } from "./LibraryFilterBar";
 import { LibrarySongCard } from "./LibrarySongCard";
 import { LibraryEmptyLibraryCard, LibraryNoMatchCard } from "./LibraryEmptyCard";
 import { LibraryHelpDialog, LibraryImportDialog, LibraryYouTubeDialog } from "./LibraryDialogs";
+import { LibraryFolderBar } from "./LibraryFolderBar";
+import { LibraryManageFolders } from "./LibraryManageFolders";
+import { LibraryToast } from "./LibraryToast";
 
-type ApiSongs = {
+type ApiSongs = SongsFolderFields & {
   songs: SongManifest[];
   canWrite: boolean;
   canControlHost?: boolean;
@@ -201,7 +226,23 @@ function syncPracticeStatus(
   };
 }
 
-const busyStatuses = new Set(["queued", "rendering", "recognizing"]);
+/** How long the confirmation toast stays on screen. */
+export const TOAST_MS = 3200;
+/** The server's own limit (backend MAX_FOLDERS); the manage dialog stops offering 建立 there. */
+const MAX_FOLDERS = 50;
+const EMPTY_FOLDERS: FoldersState = { folders: [], assignments: {} };
+
+/** localStorage, or null where it is missing or reading it throws (Safari private mode, blocked storage). */
+function libraryStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The order the list is held in, and the filter it was sorted for (see heldVisibleSongs). */
+type HeldOrder = { key: string; ids: string[] };
 
 const hostnameFromOrigin = (origin: string): string => {
   const match = origin.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(\[[^\]]+\]|[^:/?#]+)/);
@@ -291,8 +332,22 @@ export function LibraryApp() {
   const [practiceFilter, setPracticeFilter] = useState<PracticeFilter>("all");
   const [savingPracticeStatus, setSavingPracticeStatus] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState<{ id: number; text: string; visible: boolean }>({ id: 0, text: "", visible: false });
   const [error, setError] = useState("");
+  const [folders, setFoldersState] = useState<FoldersState>(EMPTY_FOLDERS);
+  const [foldersError, setFoldersError] = useState("");
+  const [folderSelection, setFolderSelection] = useState<FolderSelection>(ALL_FOLDERS);
+  // The search box text, and the query the list uses: the two differ only while an IME is composing.
+  const [searchText, setSearchText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [heldOrder, setHeldOrder] = useState<HeldOrder | null>(null);
+  const [importFolderId, setImportFolderId] = useState<string | null>(null);
+  const [showManageFolders, setShowManageFolders] = useState(false);
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [confirmingFolderId, setConfirmingFolderId] = useState<string | null>(null);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [folderDialogError, setFolderDialogError] = useState("");
+  const [folderDialogMessage, setFolderDialogMessage] = useState("");
   const [importError, setImportError] = useState("");
   const [youtubeSourceError, setYouTubeSourceError] = useState("");
   // State updates are async, so a second tap can arrive before the button has
@@ -301,6 +356,13 @@ export function LibraryApp() {
   const pendingRef = useRef(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const folderScrollRef = useRef<HTMLDivElement>(null);
+  const manageListRef = useRef<HTMLOListElement>(null);
+  const composingRef = useRef(false);
+  const folderBusyRef = useRef(false);
+  // The first listing restores this device's folder; that listing and the one after an import re-sort the cards.
+  const folderRestoredRef = useRef(false);
+  const resortOnLoadRef = useRef(true);
   const initialHashAppliedRef = useRef(false);
   const songsRef = useRef<SongManifest[]>([]);
   const activeSongIdRef = useRef<string | null>(null);
@@ -327,10 +389,49 @@ export function LibraryApp() {
     setOpeningSongId(null);
   }, []);
 
+  /** A confirmation at the bottom of the screen that hides itself (BUG-4: it never moves the cards). */
+  const showToast = useCallback((text: string) => {
+    setToast((current) => ({ id: current.id + 1, text, visible: true }));
+  }, []);
+
+  /** Take a folders object from the server; a selected folder that is gone falls back to 全部. */
+  const applyFolders = useCallback((value: unknown) => {
+    const next = normalizeFoldersState(value);
+    setFoldersState(next);
+    setFolderSelection((current) => validFolderSelection(current, next.folders));
+    return next;
+  }, []);
+
+  const openManageFolders = useCallback(() => {
+    setEditingFolderId(null);
+    setConfirmingFolderId(null);
+    setFolderDialogError("");
+    setFolderDialogMessage("");
+    setShowManageFolders(true);
+  }, []);
+
+  /** Leave renaming or the delete question without closing the dialog. */
+  const cancelFolderEdit = useCallback(() => {
+    setEditingFolderId(null);
+    setConfirmingFolderId(null);
+    setFolderDialogError("");
+  }, []);
+
+  const closeManageFolders = useCallback(() => {
+    setShowManageFolders(false);
+    setEditingFolderId(null);
+    setConfirmingFolderId(null);
+    setFolderDialogError("");
+    setFolderDialogMessage("");
+    // Like the wireframe: the cards are sorted again once the folders are settled.
+    setHeldOrder(null);
+  }, []);
+
   const openImportModal = useCallback(() => {
     setImportError("");
+    setImportFolderId(defaultImportFolderId(folderSelection, folders.folders));
     setShowImport(true);
-  }, []);
+  }, [folderSelection, folders.folders]);
 
   const closeImportModal = useCallback(() => {
     setShowImport(false);
@@ -358,6 +459,8 @@ export function LibraryApp() {
       if (response.status === 401 && data?.pairingRequired) {
         songCacheRef.current?.clear();
         setSongs([]);
+        setFoldersState(EMPTY_FOLDERS);
+        setFoldersError("");
         setCanWrite(false);
         setPairingRequired(true);
         setPairingCode(null);
@@ -381,6 +484,16 @@ export function LibraryApp() {
         }
       }
       setSongs(normalizedSongs);
+      const nextFolders = applyFolders(data.folders);
+      setFoldersError(typeof data.foldersError === "string" ? data.foldersError : "");
+      if (!folderRestoredRef.current) {
+        folderRestoredRef.current = true;
+        setFolderSelection(readRememberedFolder(libraryStorage(), nextFolders.folders));
+      }
+      if (resortOnLoadRef.current) {
+        resortOnLoadRef.current = false;
+        setHeldOrder(null);
+      }
       setCanWrite(Boolean(data.canWrite));
       setPairingRequired(false);
       setPairingCode(data.pairingCode ?? null);
@@ -395,19 +508,19 @@ export function LibraryApp() {
     } finally {
       setLibraryLoaded(true);
     }
-  }, []);
+  }, [applyFolders]);
 
   const pairDevice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pairing || pairingInput.length !== 6) return;
-    setPairing(true); setError(""); setNotice("");
+    setPairing(true); setError("");
     try {
       const response = await postPair<ApiError>(pairingInput);
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法配對"));
       setPairingInput("");
       setPairingRequired(false);
       await refreshSongs();
-      setNotice("iPad 已配對；之後會自動連接這個私人曲庫");
+      showToast("iPad 已配對；之後會自動連接這個私人曲庫");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "無法配對");
     } finally {
@@ -416,7 +529,7 @@ export function LibraryApp() {
   };
 
   useEffect(() => { void refreshSongs(); }, [refreshSongs]);
-  const hasBusySong = useMemo(() => songs.some((song) => busyStatuses.has(song.status)), [songs]);
+  const hasBusySong = useMemo(() => songs.some((song) => BUSY_SONG_STATUSES.has(song.status)), [songs]);
   useEffect(() => {
     if (!hasBusySong) return;
     const timer = window.setInterval(() => void refreshSongs(), 2500);
@@ -551,7 +664,7 @@ export function LibraryApp() {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     openAbortRef.current = controller;
     setOpeningSongId(manifest.id);
-    setError(""); setNotice("");
+    setError("");
     try {
       const data = await loadSongData(manifest, {
         signal: controller?.signal,
@@ -634,10 +747,15 @@ export function LibraryApp() {
       if (showHelp) setShowHelp(false);
       if (showImport && !importing) closeImportModal();
       if (showYouTubeSource && !savingYouTube) closeYouTubeSourceModal();
+      if (showManageFolders && !folderBusyRef.current) {
+        // Esc first leaves renaming or the delete question, then closes the dialog.
+        if (editingFolderId || confirmingFolderId) cancelFolderEdit();
+        else closeManageFolders();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener?.("keydown", onKeyDown);
-  }, [closeImportModal, closeYouTubeSourceModal, importing, moreMenuOpen, savingYouTube, showHelp, showImport, showYouTubeSource]);
+  }, [cancelFolderEdit, closeImportModal, closeManageFolders, closeYouTubeSourceModal, confirmingFolderId, editingFolderId, importing, moreMenuOpen, savingYouTube, showHelp, showImport, showManageFolders, showYouTubeSource]);
 
   useEffect(() => {
     if (!moreMenuOpen || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -651,14 +769,20 @@ export function LibraryApp() {
 
   const submitImport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setImporting(true); setImportError(""); setNotice("");
+    setImporting(true); setImportError("");
     try {
-      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget));
+      const folderId = importFolderId && folders.folders.some((folder) => folder.id === importFolderId) ? importFolderId : null;
+      const folderName = folders.folders.find((folder) => folder.id === folderId)?.name;
+      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget), folderId);
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "新增失敗"));
       if (result?.youtubeLibrary) setYouTubeLibrary(normalizeYouTubeLibrary(result.youtubeLibrary));
       closeImportModal();
-      setNotice(result?.existing ? "這份譜已經在曲庫裡" : "已加入曲庫，PC 正在辨識 Clarinet 3");
+      showToast(result?.existing
+        ? (folderName ? `這份譜已經在曲庫裡，已放進「${folderName}」` : "這份譜已經在曲庫裡")
+        : (folderName ? `已加入「${folderName}」，PC 正在辨識 Clarinet 3` : "已加入曲庫，PC 正在辨識 Clarinet 3"));
+      // A new song is sorted into place rather than appended after the held cards.
+      resortOnLoadRef.current = true;
       await refreshSongs();
     } catch (reason) {
       setImportError(reason instanceof Error ? reason.message : "新增失敗");
@@ -670,22 +794,22 @@ export function LibraryApp() {
    * busy message always names what is happening, and a dropped Wi-Fi
    * connection shows an explanation instead of failing silently.
    */
-  const runSongAction = useCallback(async (
+  const runSongAction = useCallback(async <T extends { error?: string }>(
     songId: string,
     label: string,
-    request: () => Promise<ApiResult<{ error?: string }>>,
-    onDone: (result: { error?: string }) => string,
+    request: () => Promise<ApiResult<T>>,
+    onDone: (result: Partial<T>) => string,
     fallbackError: string,
   ) => {
     if (pendingRef.current || openingRef.current) return;
     pendingRef.current = true;
     setPendingAction({ songId, label });
-    setError(""); setNotice("");
+    setError("");
     try {
       const response = await request();
       const result = response.data;
       if (!response.ok) { setError(result?.error || fallbackError); return; }
-      setNotice(onDone(result ?? {}));
+      showToast(onDone(result ?? {}));
       await refreshSongs();
     } catch {
       setError(`${fallbackError}；請確認 PC 的「單簧管練習室」還開著`);
@@ -693,7 +817,7 @@ export function LibraryApp() {
       pendingRef.current = false;
       setPendingAction(null);
     }
-  }, [refreshSongs]);
+  }, [refreshSongs, showToast]);
 
   const setPracticeStatus = (manifest: SongManifest, nextStatus: PracticeStatus) => runSongAction(
     manifest.id,
@@ -702,6 +826,21 @@ export function LibraryApp() {
     () => `已將「${manifest.title}」標記為「${practiceStatusLabel(nextStatus)}」`,
     "無法更新練習狀態",
   );
+
+  /** The card's folder menu. The card stays where it is, even when it leaves the folder being viewed. */
+  const moveSongToFolder = (manifest: SongManifest, folderId: string | null) => {
+    const name = folderId ? folders.folders.find((folder) => folder.id === folderId)?.name ?? "未分類" : "未分類";
+    return runSongAction<FoldersState & { error?: string }>(
+      manifest.id,
+      "正在移動曲目…",
+      () => setSongFolder<FoldersState & { error?: string }>(manifest.id, folderId),
+      (result) => {
+        applyFolders(result);
+        return `已把「${manifest.title}」放進「${name}」`;
+      },
+      "無法移動曲目",
+    );
+  };
 
   const updateActivePracticeStatus = useCallback(async (nextStatus: PracticeStatus) => {
     const manifest = activeSong?.manifest;
@@ -800,7 +939,7 @@ export function LibraryApp() {
   const importBackground = async (manifest: SongManifest, file: File) => {
     if (pendingRef.current || openingRef.current) return;
     pendingRef.current = true;
-    setImportingBackgroundId(manifest.id); setError(""); setNotice("");
+    setImportingBackgroundId(manifest.id); setError("");
     invalidateSongCache(manifest.id);
     try {
       const form = new FormData();
@@ -809,7 +948,7 @@ export function LibraryApp() {
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法匯入總譜"));
       invalidateSongCache(manifest.id);
-      setNotice(result?.clarinetPartId
+      showToast(result?.clarinetPartId
         ? `已為「${manifest.title}」加入總譜背景`
         : "總譜已匯入；請再選擇總譜裡的 Clarinet 3 聲部");
       await refreshSongs();
@@ -849,12 +988,12 @@ export function LibraryApp() {
 
   const saveYouTubeSource = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSavingYouTube(true); setYouTubeSourceError(""); setNotice("");
+    setSavingYouTube(true); setYouTubeSourceError("");
     try {
       const form = new FormData(event.currentTarget);
       await youtubeAction("source", { url: String(form.get("youtubeUrl") || "") });
       closeYouTubeSourceModal();
-      setNotice("YouTube 影片／播放清單已加入；開啟樂譜後請再確認配對");
+      showToast("YouTube 影片／播放清單已加入；開啟樂譜後請再確認配對");
     } catch (reason) {
       setYouTubeSourceError(reason instanceof Error ? reason.message : "無法儲存 YouTube 設定");
     } finally {
@@ -866,31 +1005,166 @@ export function LibraryApp() {
     setActiveSong((current) => current ? { ...current, videoId } : current);
   }, []);
 
-  const practiceCounts = useMemo(() => {
-    const counts: Record<PracticeFilter, number> = { all: songs.length, practicing: 0, todo: 0, archived: 0 };
-    for (const song of songs) {
-      counts[normalizePracticeStatus(song.practiceStatus)] += 1;
-    }
-    return counts;
-  }, [songs]);
+  // ---- What the list shows: folder ∧ practice status ∧ title search (libraryFilter.ts) ----
+  const assignments = folders.assignments;
+  const folderList = folders.folders;
+  const listFilter = useMemo(() => ({ folder: folderSelection, practice: practiceFilter, query: searchQuery }), [folderSelection, practiceFilter, searchQuery]);
+  const listKey = `${folderSelection}\n${practiceFilter}\n${searchQuery}`;
+  // BUG-4: the cards stay where they are while the filter is unchanged, so a practice-status or folder
+  // change on a card moves no card. A new folder, pill or search (a new listKey), an import and a reload
+  // sort the list again; heldOrder is then re-taken from that sort by the effect below.
+  const activeHeldIds = heldOrder && heldOrder.key === listKey ? heldOrder.ids : null;
+  const visibleSongs = useMemo(
+    () => heldVisibleSongs(songs, listFilter, assignments, { folders: folderList, shownIds: activeHeldIds }),
+    [activeHeldIds, assignments, folderList, listFilter, songs],
+  );
+  useEffect(() => {
+    if (!libraryLoaded || activeHeldIds) return;
+    setHeldOrder({ key: listKey, ids: songOrderIds(visibleSongs) });
+  }, [activeHeldIds, libraryLoaded, listKey, visibleSongs]);
+  // The pills count the songs in this folder that match the search; the folder buttons count every song.
+  const practiceCounts = useMemo(
+    () => countPractice(songs, { folder: folderSelection, query: searchQuery }, assignments, folderList),
+    [assignments, folderList, folderSelection, searchQuery, songs],
+  );
+  const folderSongCounts = useMemo(() => countFolders(songs, assignments, folderList), [assignments, folderList, songs]);
+  const selectedFolderName = folderSelection === ALL_FOLDERS ? null
+    : folderSelection === UNFILED_FOLDER ? "未分類"
+    : folderList.find((folder) => folder.id === folderSelection)?.name ?? null;
 
-  const visibleSongs = useMemo(() => {
-    const filtered = practiceFilter === "all"
-      ? songs
-      : songs.filter((song) => normalizePracticeStatus(song.practiceStatus) === practiceFilter);
-    return filtered
-      .map((song, index) => ({ song, index }))
-      .sort((left, right) => {
-        const leftBusy = busyStatuses.has(left.song.status) ? 0 : 1;
-        const rightBusy = busyStatuses.has(right.song.status) ? 0 : 1;
-        if (leftBusy !== rightBusy) return leftBusy - rightBusy;
-        const leftRank = practiceStatusRank(normalizePracticeStatus(left.song.practiceStatus));
-        const rightRank = practiceStatusRank(normalizePracticeStatus(right.song.practiceStatus));
-        if (leftRank !== rightRank) return leftRank - rightRank;
-        return left.index - right.index;
-      })
-      .map((entry) => entry.song);
-  }, [practiceFilter, songs]);
+  const selectFolder = (selection: FolderSelection) => {
+    setFolderSelection(selection);
+    writeRememberedFolder(libraryStorage(), selection);
+  };
+
+  // The search follows every keystroke, but not the keystrokes an IME (Zhuyin, Pinyin…) is still
+  // composing: those apply on compositionend. Chrome sends the last input event before compositionend
+  // and Safari after it, so both are handled.
+  const searchInput = (value: string, composing: boolean) => {
+    setSearchText(value);
+    if (!composing && !composingRef.current) setSearchQuery(value);
+  };
+  const searchCompositionStart = () => { composingRef.current = true; };
+  const searchCompositionEnd = (value: string) => {
+    composingRef.current = false;
+    setSearchText(value);
+    setSearchQuery(value);
+  };
+  const clearSearch = () => {
+    composingRef.current = false;
+    setSearchText("");
+    setSearchQuery("");
+  };
+
+  // The phone's folder row scrolls sideways: keep the selected folder in view and fade the edge that
+  // has more folders beyond it. Desktop and iPad wrap the row, so there is nothing to scroll there.
+  useEffect(() => {
+    const scroller = folderScrollRef.current;
+    if (!scroller || typeof window === "undefined") return;
+    const updateFades = () => {
+      scroller.dataset.fadeStart = String(scroller.scrollLeft > 2);
+      scroller.dataset.fadeEnd = String(scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+    };
+    const active = scroller.querySelector<HTMLElement>("[aria-pressed=\"true\"]");
+    if (active && scroller.scrollWidth > scroller.clientWidth) {
+      const left = active.offsetLeft;
+      if (left < scroller.scrollLeft || left + active.offsetWidth > scroller.scrollLeft + scroller.clientWidth) {
+        scroller.scrollLeft = Math.max(0, left - 16);
+      }
+    }
+    updateFades();
+    scroller.addEventListener("scroll", updateFades, { passive: true });
+    window.addEventListener("resize", updateFades);
+    return () => {
+      scroller.removeEventListener("scroll", updateFades);
+      window.removeEventListener("resize", updateFades);
+    };
+  }, [folderSelection, folderList, layoutMode, libraryLoaded]);
+
+  // The toast hides itself; a newer message restarts the clock.
+  useEffect(() => {
+    if (!toast.visible || typeof window === "undefined" || typeof window.setTimeout !== "function") return;
+    const id = toast.id;
+    const timer = window.setTimeout(() => {
+      setToast((current) => (current.id === id ? { ...current, visible: false } : current));
+    }, TOAST_MS);
+    return () => window.clearTimeout?.(timer);
+  }, [toast.id, toast.visible]);
+
+  // ---- 管理資料夾 ----
+  /** Run one folder request from the dialog: one at a time, the answer replaces the folders. */
+  const runFolderRequest = async (
+    request: () => Promise<ApiResult<FoldersState & { error?: string }>>,
+    success: (next: FoldersState) => string,
+    fallbackError: string,
+  ): Promise<boolean> => {
+    if (folderBusyRef.current) return false;
+    folderBusyRef.current = true;
+    setFolderBusy(true);
+    setFolderDialogError("");
+    setFolderDialogMessage("");
+    try {
+      const response = await request();
+      if (!response.ok || !response.data) {
+        setFolderDialogError(apiErrorMessage(response, fallbackError));
+        // Another device may have changed the folders (a 404, or a reorder of a stale list): catch up.
+        void refreshSongs();
+        return false;
+      }
+      setFolderDialogMessage(success(applyFolders(response.data)));
+      return true;
+    } catch {
+      setFolderDialogError(`${fallbackError}；請確認 PC 的「單簧管練習室」還開著`);
+      return false;
+    } finally {
+      folderBusyRef.current = false;
+      setFolderBusy(false);
+    }
+  };
+
+  const folderNameField = (form: HTMLFormElement) => String(new FormData(form).get("name") ?? "").trim();
+
+  const createFolderFromForm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const name = folderNameField(form);
+    if (!name) { setFolderDialogMessage(""); setFolderDialogError("請輸入資料夾名稱"); return; }
+    const created = await runFolderRequest(() => createFolder<FoldersState & { error?: string }>(name), () => `已建立「${name}」`, "無法建立資料夾");
+    if (!created) return;
+    form.reset();
+    const list = manageListRef.current;
+    if (list && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
+    }
+  };
+
+  const renameFolderFromForm = async (event: FormEvent<HTMLFormElement>, folderId: string) => {
+    event.preventDefault();
+    const name = folderNameField(event.currentTarget);
+    const current = folderList.find((folder) => folder.id === folderId);
+    if (!name) { setFolderDialogMessage(""); setFolderDialogError("請輸入資料夾名稱"); return; }
+    if (current && current.name === name) { setEditingFolderId(null); return; }
+    if (await runFolderRequest(() => renameFolder<FoldersState & { error?: string }>(folderId, name), () => `已改名為「${name}」`, "無法改名")) {
+      setEditingFolderId(null);
+    }
+  };
+
+  const deleteFolderConfirmed = async (folderId: string) => {
+    const name = folderList.find((folder) => folder.id === folderId)?.name ?? "";
+    const count = folderSongCounts.byFolder[folderId] ?? 0;
+    if (await runFolderRequest(() => deleteFolder<FoldersState & { error?: string }>(folderId), () => `已刪除「${name}」，${count} 首歌回到「未分類」`, "無法刪除資料夾")) {
+      setConfirmingFolderId(null);
+    }
+  };
+
+  const moveFolder = (folderId: string, step: -1 | 1) => {
+    const ids = folderList.map((folder) => folder.id);
+    const from = ids.indexOf(folderId);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    void runFolderRequest(() => reorderFolders<FoldersState & { error?: string }>(ids), () => "", "無法調整順序");
+  };
 
   // One place decides whether the screen is busy, so no async path can leave
   // the buttons live while work is still running.
@@ -962,12 +1236,7 @@ export function LibraryApp() {
         </div>}
         {!libraryLoaded && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
         {libraryLoaded && !apiAvailable && <div className="notice error" role="alert">曲庫服務尚未啟動。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
-        {notice && (
-          <div className="notice" role="status">
-            {notice}
-            <button type="button" className="notice-dismiss" aria-label="關閉訊息" onClick={() => setNotice("")}>×</button>
-          </div>
-        )}
+        {libraryLoaded && !pairingRequired && foldersError && <div className="notice error" role="alert">{foldersError}</div>}
         {error && (
           <div className="notice error" role="alert">
             {error}
@@ -996,14 +1265,46 @@ export function LibraryApp() {
           <button className="primary-button" disabled={pairing || pairingInput.length !== 6}>{pairing ? "正在配對…" : "配對並開啟曲庫"}</button>
         </form>}
 
+        {libraryLoaded && !pairingRequired && (songs.length > 0 || folderList.length > 0) && (
+          <LibraryFolderBar
+            folders={folderList}
+            counts={folderSongCounts}
+            selection={folderSelection}
+            canWrite={canWrite}
+            busy={anyTaskRunning}
+            scrollRef={folderScrollRef}
+            onSelect={selectFolder}
+            onManage={openManageFolders}
+          />
+        )}
         {libraryLoaded && !pairingRequired && songs.length > 0 && (
-          <LibraryFilterBar practiceFilter={practiceFilter} practiceCounts={practiceCounts} onPracticeFilter={setPracticeFilter} />
+          <LibraryFilterBar
+            searchText={searchText}
+            onSearchInput={searchInput}
+            onSearchCompositionStart={searchCompositionStart}
+            onSearchCompositionEnd={searchCompositionEnd}
+            onClearSearch={clearSearch}
+            practiceFilter={practiceFilter}
+            practiceCounts={practiceCounts}
+            onPracticeFilter={setPracticeFilter}
+          />
         )}
 
         {libraryLoaded && !pairingRequired && <div className="song-grid">
           {!songs.length && <LibraryEmptyLibraryCard canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
-          {songs.length > 0 && !visibleSongs.length && <LibraryNoMatchCard practiceFilter={practiceFilter} onShowAll={() => setPracticeFilter("all")} />}
+          {songs.length > 0 && !visibleSongs.length && (
+            <LibraryNoMatchCard
+              folderName={selectedFolderName}
+              practiceFilter={practiceFilter}
+              query={searchQuery}
+              canWrite={canWrite}
+              onSearchAllFolders={() => selectFolder(ALL_FOLDERS)}
+              onClearSearch={clearSearch}
+              onShowAllStatuses={() => setPracticeFilter("all")}
+              onShowAllSongs={() => selectFolder(ALL_FOLDERS)}
+            />
+          )}
 
           {visibleSongs.map((song) => (
             <LibrarySongCard
@@ -1014,6 +1315,9 @@ export function LibraryApp() {
               busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
               opening={openingSongId === song.id}
               importingBackground={importingBackgroundId === song.id}
+              folders={folderList}
+              folderId={songFolderId(song.id, assignments, folderList)}
+              onFolderChange={(folderId) => void moveSongToFolder(song, folderId)}
               onPracticeStatus={(status) => void setPracticeStatus(song, status)}
               onOpen={() => void openImportedSong(song)}
               onReviewScore={() => setReviewScore(song)}
@@ -1049,6 +1353,9 @@ export function LibraryApp() {
           pageStart={pageStart}
           pageEnd={pageEnd}
           importError={importError}
+          folders={folderList}
+          folderId={importFolderId}
+          onFolderChange={setImportFolderId}
           onPickPdf={(file) => void inspectPartPdf(file)}
           onPageStart={setPageStart}
           onPageEnd={setPageEnd}
@@ -1068,7 +1375,29 @@ export function LibraryApp() {
       )}
 
       {reviewScore?.totalPdf && <TotalScoreReview title={reviewScore.title} pdfUrl={`/library/${encodeURIComponent(reviewScore.id)}/${encodeURIComponent(reviewScore.totalPdf)}`} onClose={() => setReviewScore(null)} />}
+      {showManageFolders && (
+        <LibraryManageFolders
+          folders={folderList}
+          counts={folderSongCounts.byFolder}
+          maxFolders={MAX_FOLDERS}
+          editingId={editingFolderId}
+          confirmingId={confirmingFolderId}
+          busy={folderBusy}
+          error={folderDialogError}
+          message={folderDialogMessage}
+          listRef={manageListRef}
+          onCreate={(event) => void createFolderFromForm(event)}
+          onStartRename={(folderId) => { setConfirmingFolderId(null); setFolderDialogError(""); setEditingFolderId(folderId); }}
+          onRename={(event, folderId) => void renameFolderFromForm(event, folderId)}
+          onAskDelete={(folderId) => { setEditingFolderId(null); setFolderDialogError(""); setConfirmingFolderId(folderId); }}
+          onDelete={(folderId) => void deleteFolderConfirmed(folderId)}
+          onCancel={cancelFolderEdit}
+          onMove={moveFolder}
+          onClose={closeManageFolders}
+        />
+      )}
       {showHelp && <LibraryHelpDialog serverPort={serverPort} ipadAccessUrl={ipadAccessUrl} onClose={() => setShowHelp(false)} />}
+      <LibraryToast text={toast.text} visible={toast.visible} />
     </main>
     </ErrorBoundary>
   );

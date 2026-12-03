@@ -20,19 +20,54 @@ export function LibraryEmptyLibraryCard({ canWrite, busy, onOpenImport }: Librar
 }
 
 type LibraryNoMatchCardProps = {
+  /** null while showing every folder; otherwise the folder's name, or 未分類. */
+  folderName: string | null;
   practiceFilter: PracticeFilter;
-  onShowAll: () => void;
+  /** The applied title search, as typed. */
+  query: string;
+  canWrite: boolean;
+  onSearchAllFolders: () => void;
+  onClearSearch: () => void;
+  onShowAllStatuses: () => void;
+  onShowAllSongs: () => void;
 };
 
-/** The card shown when songs exist but none passes the filters. Holds no state. */
-export function LibraryNoMatchCard({ practiceFilter, onShowAll }: LibraryNoMatchCardProps) {
+/**
+ * The card shown when songs exist but none passes the folder, practice-status and search
+ * filters: it names the filters and offers the way out of each. Holds no state.
+ */
+export function LibraryNoMatchCard({
+  folderName,
+  practiceFilter,
+  query,
+  canWrite,
+  onSearchAllFolders,
+  onClearSearch,
+  onShowAllStatuses,
+  onShowAllSongs,
+}: LibraryNoMatchCardProps) {
+  const searching = query.trim().length > 0;
+  const scope = folderName === null ? "全部曲目" : `「${folderName}」`;
+  const statusLabel = practiceFilter === "all" ? "全部" : practiceStatusLabel(practiceFilter as PracticeStatus);
+  const conditions = `資料夾「${folderName ?? "全部"}」・練習狀態「${statusLabel}」${searching ? `・搜尋「${query.trim()}」` : ""}`;
+  const emptyFolder = !searching && practiceFilter === "all" && folderName !== null;
   return (
     <article className="song-card empty-card">
       <div className="song-card-head">
-        <div className="song-cover"><span>篩選</span><b>♪</b></div>
-        <div className="song-info"><small>沒有符合的曲目</small><h3>「{practiceStatusLabel(practiceFilter as PracticeStatus)}」目前沒有曲目</h3><p>可以在曲目卡片上切換練習狀態，或切回「全部」查看所有樂譜。</p></div>
+        <div className="song-cover"><span>{searching ? "搜尋" : "篩選"}</span><b>♪</b></div>
+        <div className="song-info">
+          <small>沒有符合的曲目</small>
+          <h3>{searching ? `${scope}裡找不到「${query.trim()}」` : `${scope}目前沒有符合的曲目`}</h3>
+          <p>目前條件：{conditions}</p>
+          {emptyFolder && <p>{canWrite ? "在其他曲目卡片的「資料夾」選單選這個資料夾，就會放進來。" : "請在可以編輯的裝置上把曲目放進這個資料夾。"}</p>}
+        </div>
       </div>
-      <button type="button" className="card-play" onClick={onShowAll}>顯示全部曲目</button>
+      <div className="empty-actions">
+        {searching && folderName !== null && <button type="button" className="card-play" onClick={onSearchAllFolders}>在全部資料夾找</button>}
+        {searching && <button type="button" onClick={onClearSearch}>清除搜尋</button>}
+        {practiceFilter !== "all" && <button type="button" onClick={onShowAllStatuses}>顯示全部練習狀態</button>}
+        {emptyFolder && <button type="button" className="card-play" onClick={onShowAllSongs}>顯示全部曲目</button>}
+      </div>
     </article>
   );
 }

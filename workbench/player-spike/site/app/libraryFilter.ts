@@ -79,7 +79,7 @@ export function normalizeSearch(text: unknown): string {
  * The folder a song is in, or null for unfiled.  An assignment to a folder that is not in
  * `folders` (when given) counts as unfiled, so a stale entry never hides a song.
  */
-function folderOf(songId: string, assignments: FolderAssignments, folders?: KnownFolders): string | null {
+export function songFolderId(songId: string, assignments: FolderAssignments, folders?: KnownFolders): string | null {
   if (!hasOwn(assignments, songId)) return null;
   const folderId = assignments[songId];
   if (typeof folderId !== "string" || !folderId) return null;
@@ -94,7 +94,7 @@ function inFolder(
   folders?: KnownFolders,
 ): boolean {
   if (folder === ALL_FOLDERS) return true;
-  const assigned = folderOf(song.id, assignments, folders);
+  const assigned = songFolderId(song.id, assignments, folders);
   return folder === UNFILED_FOLDER ? assigned === null : assigned === folder;
 }
 
@@ -159,7 +159,7 @@ export function folderCounts(
   for (const song of songs) {
     if (!titleMatches(song, normalizedQuery)) continue;
     counts.all += 1;
-    const folderId = folderOf(song.id, assignments, folders);
+    const folderId = songFolderId(song.id, assignments, folders);
     if (folderId === null) counts.unfiled += 1;
     else counts.byFolder[folderId] += 1;
   }
@@ -214,6 +214,35 @@ export function visibleSongs<S extends ListedSong>(
   options: { folders?: KnownFolders; frozenOrder?: readonly string[] | null } = {},
 ): S[] {
   return sortSongs(filterSongs(songs, filter, assignments, options.folders), options.frozenOrder);
+}
+
+/**
+ * The cards to show when the list is held still (BUG-4): `shownIds` (normally the ids of the
+ * last full visibleSongs) stay, in that order, as long as the song exists, even when it no
+ * longer matches the filter, so changing a card's practice status or folder neither moves nor
+ * removes any card.  Songs that match the filter but are not in `shownIds` (new imports) come
+ * after them in the full-sort order.  With `shownIds` null this is plain visibleSongs.
+ */
+export function heldVisibleSongs<S extends ListedSong>(
+  songs: readonly S[],
+  filter: LibraryFilter,
+  assignments: FolderAssignments,
+  options: { folders?: KnownFolders; shownIds?: readonly string[] | null } = {},
+): S[] {
+  const { folders, shownIds } = options;
+  if (!shownIds) return visibleSongs(songs, filter, assignments, { folders });
+  const shown = new Set(shownIds);
+  const matching = new Set(filterSongs(songs, filter, assignments, folders).map((song) => song.id));
+  return sortSongs(songs.filter((song) => shown.has(song.id) || matching.has(song.id)), shownIds);
+}
+
+/**
+ * The folder selection after the folder list changed: "all" and "unfiled" stay, a folder that
+ * no longer exists (deleted here or on another device) falls back to "all".
+ */
+export function validFolderSelection(selection: FolderSelection, folders: KnownFolders): FolderSelection {
+  if (selection === ALL_FOLDERS || selection === UNFILED_FOLDER) return selection;
+  return folders.some((folder) => folder.id === selection) ? selection : ALL_FOLDERS;
 }
 
 /** localStorage key for the folder this device was last looking at. */

@@ -1,3 +1,4 @@
+import type { LibraryFolder } from "../site/app/apiClient";
 import { BUSY_SONG_STATUSES } from "../site/app/libraryFilter";
 import {
   normalizePracticeStatus,
@@ -23,6 +24,11 @@ type LibrarySongCardProps = {
   busyMessage: string | null;
   opening: boolean;
   importingBackground: boolean;
+  /** Every folder, in order; with none the card shows no folder row. */
+  folders: readonly LibraryFolder[];
+  /** The folder this song is in, or null for 未分類. */
+  folderId: string | null;
+  onFolderChange: (folderId: string | null) => void;
   onPracticeStatus: (status: PracticeStatus) => void;
   onOpen: () => void;
   onReviewScore: () => void;
@@ -41,6 +47,9 @@ export function LibrarySongCard({
   busyMessage,
   opening,
   importingBackground,
+  folders,
+  folderId,
+  onFolderChange,
   onPracticeStatus,
   onOpen,
   onReviewScore,
@@ -58,6 +67,8 @@ export function LibrarySongCard({
     : undefined;
   const partSelectId = `cuescore-part-${song.id}`;
   const backgroundInputId = `cuescore-background-${song.id}`;
+  const folderSelectId = `cuescore-folder-${song.id}`;
+  const folderName = folders.find((folder) => folder.id === folderId)?.name ?? "未分類";
   return (
     <article className={`song-card${practiceStatus === "archived" ? " is-archived" : ""}`}>
       <div className="song-card-head">
@@ -88,6 +99,24 @@ export function LibrarySongCard({
           ))}
         </div>
       )}
+      {folders.length > 0 && (canWrite ? (
+        <label className="card-folder-row" htmlFor={folderSelectId}>
+          <span>資料夾</span>
+          <select
+            id={folderSelectId}
+            name={`folder-${song.id}`}
+            aria-label={`${song.title} 的資料夾`}
+            value={folderId ?? ""}
+            disabled={locked}
+            onChange={(event) => onFolderChange(event.target.value || null)}
+          >
+            <option value="">未分類</option>
+            {folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}
+          </select>
+        </label>
+      ) : (
+        <p className="card-folder-row is-read-only"><span>資料夾</span><b>{folderName}</b></p>
+      ))}
       {song.totalMusicXml && <p className="background-status">{song.backgroundStatus || "總譜背景已加入，可與 Clarinet 3 同時播放"}</p>}
       {canWrite && song.totalMusicXml && Boolean(song.detectedParts?.length) && (
         <label className="part-picker" htmlFor={partSelectId}>
