@@ -2599,6 +2599,17 @@ def _locate_staff_lines(
                 if min(gained_l, gained_r) < 0.50:
                     return False
 
+                # Moving this anchor bends the staff all the way to its
+                # neighbouring anchors (and past the box edge for an endpoint),
+                # so barline preservation is checked over that whole span, not
+                # only inside this segment's slice.
+                edge_margin = max(35, int(0.035 * width))
+                check_x0 = int(raw_segs[idx_seg - 1][0]) if idx_seg > 0 else max(0, x0 - edge_margin)
+                check_x1 = (
+                    int(math.ceil(raw_segs[idx_seg + 1][0]))
+                    if idx_seg + 1 < len(raw_segs)
+                    else min(width - 1, x1 + edge_margin)
+                )
                 orig_anchors = tuple((ax, ay) for ax, ay, *_ in raw_segs)
                 pred_anchors = tuple(
                     (ax, relocked_y) if k == idx_seg else (ax, ay)
@@ -2608,7 +2619,7 @@ def _locate_staff_lines(
                     cand
                     for cand in _detect_barline_candidates(
                         page,
-                        _StaffGeometry(orig_anchors, sp, sx0, sx1, ink_threshold),
+                        _StaffGeometry(orig_anchors, sp, check_x0, check_x1, ink_threshold),
                     )
                     if cand.score >= 1.2
                 ]
@@ -2616,7 +2627,7 @@ def _locate_staff_lines(
                     cand
                     for cand in _detect_barline_candidates(
                         page,
-                        _StaffGeometry(pred_anchors, sp, sx0, sx1, ink_threshold),
+                        _StaffGeometry(pred_anchors, sp, check_x0, check_x1, ink_threshold),
                     )
                     if cand.score >= 1.2
                 ]
@@ -3067,6 +3078,8 @@ def _detect_barline_candidates(
     candidates: list[_BarlineCandidate] = []
     check_w = max(4, int(round(0.75 * sp)))
     gap_px = max(2, int(round(0.18 * sp)))
+    near_w = max(2, int(round(0.30 * sp)))
+    detached_blob_cap = 0.45
     for cluster in clusters:
         cx = cluster["x"]
         yt = staff.top_y(cx)
@@ -3088,6 +3101,19 @@ def _detect_barline_candidates(
                 blob_pen += 0.45
             if avg_side > 0.28:
                 blob_pen += 0.40
+            if blob_pen > detached_blob_cap:
+                # A stem's notehead is fused to it; a barline is followed by the
+                # next bar's notes only after clear whitespace. When the strips
+                # touching both sides of the stroke are clean, the side ink is a
+                # neighbouring note, not this stroke's head.
+                _, near_left = _interline_ink_profile(
+                    page, yt, sp, thresh, cluster["x_left"] - 1 - near_w, cluster["x_left"] - 1
+                )
+                _, near_right = _interline_ink_profile(
+                    page, yt, sp, thresh, cluster["x_right"] + 1, cluster["x_right"] + 1 + near_w
+                )
+                if max(near_left, near_right) <= 0.15:
+                    blob_pen = detached_blob_cap
         elif min(left_max, right_max) > 0.55:
             # A genuine double/repeat barline always has at least one clean outer side.
             blob_pen += 0.60

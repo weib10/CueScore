@@ -697,9 +697,12 @@ function parsePart(
     const attrEvents: BeatAttrEvent[] = [];
     const tempoEvents: ParsedMeasure["tempoEvents"] = [];
 
+    // Beat where the pending grace run began, so a later <forward>/<backup>
+    // cannot move the run away from the onset it decorates.
+    let pendingGraceBeat = 0;
     const flushPendingGrace = (): void => {
       if (pendingGraceCount > 0) {
-        const graceKey = Math.round(cursor * 1e6);
+        const graceKey = Math.round(pendingGraceBeat * 1e6);
         graceCountByKey.set(graceKey, Math.max(graceCountByKey.get(graceKey) ?? 0, pendingGraceCount));
         pendingGraceCount = 0;
       }
@@ -906,7 +909,7 @@ function parsePart(
       }
 
       if (tag === "backup" || tag === "forward") {
-        if (tag === "backup") flushPendingGrace();
+        flushPendingGrace();
         const offset = finiteNumber(childText(item, "duration"), 0) / divisions;
         cursor = tag === "backup" ? Math.max(0, cursor - offset) : cursor + offset;
         furthest = Math.max(furthest, cursor);
@@ -999,7 +1002,10 @@ function parsePart(
       slotQuarterByOnset.set(slotKey, Math.max(slotQuarterByOnset.get(slotKey) ?? 0, duration));
       if (!printObjectNo) {
         if (grace) {
-          if (!chord) pendingGraceCount += 1;
+          if (!chord) {
+            if (pendingGraceCount === 0) pendingGraceBeat = noteStart;
+            pendingGraceCount += 1;
+          }
         } else {
           const existingOnset = onsetMetaByKey.get(slotKey);
           if (existingOnset) {

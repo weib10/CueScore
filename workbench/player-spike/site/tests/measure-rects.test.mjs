@@ -546,6 +546,20 @@ test("interior grace notes before <backup> attach to the matching beat onset in 
     noteEl("F", 4, 2, 2),
   ]);
 
-  assert.ok(directCurve && rewindCurve);
+  // Forward then rewind: a <forward> after the grace run moves the cursor before
+  // <backup>, but the grace notes still belong to beat 2.
+  const forwardRewindCurve = parseBar([
+    initialAttrs(),
+    noteEl("C", 4, 2, 1),
+    noteEl("D", 4, 0, 1, { grace: true }),
+    noteEl("E", 4, 0, 1, { grace: true }),
+    makeNode("forward", {}, [makeNode("duration", {}, [], "2")]),
+    makeNode("backup", {}, [makeNode("duration", {}, [], "4")]),
+    noteEl("C", 4, 2, 2, { rest: true }),
+    noteEl("F", 4, 2, 2),
+  ]);
+
+  assert.ok(directCurve && rewindCurve && forwardRewindCurve);
   assert.deepEqual(rewindCurve, directCurve);
+  assert.deepEqual(forwardRewindCurve, directCurve);
 });

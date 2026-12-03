@@ -1290,6 +1290,78 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
             self.assertFalse(cand.is_double, f"opposing stems forged a double: {cand.x} score={cand.score}")
             self.assertLess(cand.score, clean_920.score)
 
+    def test_barline_with_next_notehead_after_a_gap_outranks_a_full_staff_beamed_stem(self) -> None:
+        # The next bar's first chord sits just right of barline 2 (clear gap, then
+        # noteheads), so the wide side window sees a blob; a beamed stem nearby spans
+        # exactly line 1..line 5 (beam on the top line, notehead inside the staff), so
+        # nothing protrudes. The barline must still outrank the stem and win the DP.
+        from PIL import Image, ImageDraw
+
+        def bar(num: int) -> ET.Element:
+            m = ET.Element("measure", {"number": str(num), "width": "200"})
+            if num == 1:
+                attrs = ET.SubElement(m, "attributes")
+                ET.SubElement(attrs, "divisions").text = "1"
+            for _ in range(4):
+                n = ET.SubElement(m, "note")
+                p = ET.SubElement(n, "pitch")
+                ET.SubElement(p, "step").text = "C"
+                ET.SubElement(p, "octave").text = "5"
+                ET.SubElement(n, "duration").text = "1"
+            return m
+
+        top, sp = 150, 14
+        bot = top + 4 * sp
+        with tempfile.TemporaryDirectory(prefix="clarinet-gap-notehead-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1200, 400), 255)
+            draw = ImageDraw.Draw(img)
+            for line_idx in range(5):
+                draw.line([(80, top + line_idx * sp), (1100, top + line_idx * sp)], fill=15, width=2)
+            draw.rectangle([90, top - 6, 116, bot + 6], fill=25)
+            draw.line([(1090, top), (1090, bot)], fill=15, width=2)
+            draw.rectangle([1096, top, 1100, bot], fill=15)
+            draw.rectangle([458, top, 462, bot], fill=15)
+            # Barline 2, then a two-note chord after a clear 5px gap.
+            draw.rectangle([778, top, 782, bot], fill=15)
+            draw.ellipse([788, top + sp + 1, 803, top + 2 * sp - 1], fill=15)
+            draw.ellipse([788, top + 2 * sp + 1, 803, top + 3 * sp - 1], fill=15)
+            draw.rectangle([802, top + sp + 6, 803, bot + 20], fill=15)
+            # Beamed stems spanning exactly line 1..line 5, noteheads fused on their left.
+            draw.rectangle([848, top, 852, bot], fill=15)
+            draw.ellipse([834, bot - sp + 1, 850, bot - 1], fill=15)
+            draw.rectangle([848, top - 2, 910, top + 4], fill=15)
+            draw.rectangle([908, top, 911, bot], fill=15)
+            draw.ellipse([894, top + 2 * sp + 1, 910, top + 3 * sp - 1], fill=15)
+            img.save(page_png)
+
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            staff = server._locate_staff_lines(gray, 80, 1100, 105, 251, 56.0)
+            assert staff is not None
+            cands = server._detect_barline_candidates(gray, staff)
+
+            output_path = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                [[[bar(1), bar(2), bar(3)]]],
+                [[{"left": 80 / 1200, "right": 1100 / 1200, "top": top / 400, "bottom": bot / 400}]],
+                [(1200, 400)],
+                output_path,
+                page_files=[page_png],
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        barline = next(c for c in cands if abs(c.x - 780) < 3.0)
+        stems = [c for c in cands if 845 <= c.x <= 915]
+        for stem in stems:
+            self.assertGreater(
+                barline.score, stem.score,
+                f"barline {barline.x}={barline.score:.2f} vs stem {stem.x}={stem.score:.2f}",
+            )
+        rects = [item["rect"] for item in payload["measures"]]
+        b2_px = (rects[1]["x"] + rects[1]["width"]) * 1200
+        self.assertLess(abs(b2_px - 780), 4.0, f"barline 2 snapped to {b2_px}, expected 780")
+
     def test_split_substroke_cannot_borrow_neighbor_ink_and_merge_cap_and_short_protrusions(self) -> None:
         from PIL import Image, ImageDraw
 
@@ -1592,6 +1664,42 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
             self.assertTrue(
                 any(abs(c.x - 430.0) < 3.0 for c in outer_cands),
                 f"missing barline at x=430 after outer re-lock: {[(c.x, c.score) for c in outer_cands]}",
+            )
+
+        # Moving the outer anchor also moves the staff between it and the next
+        # anchor (x=625), not just inside segment 0 (x=100..450). A barline the
+        # un-corrected staff detects at x=455 must veto the re-lock just like one
+        # inside the slice would.
+        with tempfile.TemporaryDirectory(prefix="clarinet-outer-kink-edge-") as directory:
+            page_png = Path(directory) / "page-001.png"
+            img = Image.new("L", (1600, 320), 255)
+            draw = ImageDraw.Draw(img)
+            sp = 14
+            for line_idx in range(5):
+                draw.line([(100, 110 + line_idx * sp), (1500, 122 + line_idx * sp)], fill=20, width=3)
+            for bx in range(110, 420, 22):
+                yt = int(round(110 + 12 * (bx - 100) / 1400))
+                draw.rectangle([bx, yt + 3, bx + 14, yt + sp - 3], fill=15)
+            draw.line(
+                [(100, 110 + 5 * sp), (430, int(round(110 + 12 * (430 - 100) / 1400)) + 5 * sp)],
+                fill=15,
+                width=4,
+            )
+            for bx in (430, 800, 1150):
+                yt = int(round(110 + 12 * (bx - 100) / 1400))
+                draw.rectangle([bx - 1, yt, bx + 1, yt + 4 * sp], fill=15)
+            # Spans line 1..line 5 of the un-corrected (beam-kinked) staff at x=455.
+            draw.rectangle([455, 120, 456, 175], fill=15)
+            img.save(page_png)
+            gray = server._load_grayscale_page(page_png)
+            assert gray is not None
+            edge_staff = server._locate_staff_lines(gray, 100, 1500, 65, 255, 56.0)
+            assert edge_staff is not None
+            edge_cands = server._detect_barline_candidates(gray, edge_staff)
+            self.assertTrue(
+                any(abs(c.x - 455.5) < 3.0 and c.score >= 1.2 for c in edge_cands),
+                f"re-lock dropped the barline at x=455 past the slice edge: "
+                f"{edge_staff.anchors} {[(c.x, c.score) for c in edge_cands]}",
             )
 
         # Counterexample: genuine 1-staff-space left-end bend (y=133.5 in seg 0,
