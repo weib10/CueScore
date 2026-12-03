@@ -211,10 +211,16 @@
 .drawer-panel > .drawer-wide-button { margin-top: 0; }
 .drawer-panel .practice-badge { display: inline-flex; margin: 0; }
 
-@media (orientation: landscape) {
+/* Held sideways the tablet bar is one row (back, title, controls), but only where the title keeps a readable width
+   next to the controls with their reserved loop-range and measure room: about 910px. Narrower sideways windows
+   (a split view, 701px and up) keep the wrapped two-row bar of the upright iPad. */
+@media (orientation: landscape) and (min-width: 960px) {
   .practice-app[data-layout="tablet"] .topbar { flex-wrap: nowrap; }
   .practice-app[data-layout="tablet"] :is(.bar-transport, .bar-bpm, .bar-loop, .bar-drawer-toggle) { order: 3; flex: none; }
   .practice-app[data-layout="tablet"] .bar-break { display: none; }
+}
+
+@media (orientation: landscape) {
   .practice-app[data-layout="tablet"] .control-panel {
     top: 0; left: auto; width: min(430px, 100%); height: auto; border-radius: 20px 0 0 20px;
     transform: translateX(calc(100% + 40px));
