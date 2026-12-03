@@ -153,8 +153,11 @@ test.describe("the player holds still", () => {
     await stepToMeasure(controls, 12, 4);
     await tap(controls.container, controls.setB, {
       message: "moving B from measure 4 to 12",
-      // The bar's range label reads 2–12 afterwards; the side panel's B button says 第 12 小節.
-      until: () => expect(controls.container).toContainText(/2–12|第 12 小節/),
+      // Specific to the loop (the current measure already reads 12 before the tap): the bar's range label, or the
+      // side panel's B button, which said 第 4 小節 until now.
+      until: () => (isTouchProject(testInfo)
+        ? expect(controls.container.locator(".bar-loop-range")).toHaveText("第 2–12 小節")
+        : expect(controls.setB).toContainText("第 12 小節")),
     });
   });
 
