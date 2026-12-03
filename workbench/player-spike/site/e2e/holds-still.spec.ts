@@ -62,8 +62,8 @@ function controlsOf(page: Page, testInfo: TestInfo): Controls {
   };
 }
 
-async function openPlayer(page: Page, testInfo: TestInfo): Promise<Controls> {
-  await openSong(page, songWithPages(3));
+async function openPlayer(page: Page, testInfo: TestInfo, song = songWithPages(3)): Promise<Controls> {
+  await openSong(page, song);
   const controls = controlsOf(page, testInfo);
   await expect(controls.container).toBeVisible();
   return controls;
@@ -85,19 +85,29 @@ async function bpmNow(controls: Controls): Promise<number> {
 const tempoButton = (page: Page) => page.locator("header.topbar").getByRole("button", { name: /^速度 \d+ BPM$/ });
 const tempoPanel = (page: Page) => page.getByRole("dialog", { name: "調整速度" });
 
-/** Bring the BPM to 100, the number where it gains a digit (the synthetic three-page song starts at 60). */
+/** Bring the BPM to exactly 100, the number where it gains a digit, from whatever the song starts at. */
 async function setBpmTo100(page: Page, testInfo: TestInfo, controls: Controls): Promise<void> {
+  const stepTo100 = async (button: Locator, size: number) => {
+    // Step while the next step does not pass 100; each click waits for the number to change.
+    for (let now = await bpmNow(controls); Math.abs(100 - now) >= size; now = await bpmNow(controls)) {
+      await button.click();
+      const expected = now + Math.sign(100 - now) * size;
+      await expect.poll(() => bpmNow(controls)).toBe(expected);
+    }
+  };
   if (isTouchProject(testInfo)) {
+    // Fives in the tempo panel (its +5/−5 buttons), then single steps on the bar's own − and +.
     await tempoButton(page).click();
     const panel = tempoPanel(page);
-    for (let step = 0; step < 8; step += 1) await panel.getByRole("button", { name: "BPM 加五", exact: true }).click();
-    await expect.poll(() => bpmNow(controls)).toBe(100);
+    const now = await bpmNow(controls);
+    await stepTo100(panel.getByRole("button", { name: now < 100 ? "BPM 加五" : "BPM 減五", exact: true }), 5);
     await panel.getByRole("button", { name: "完成", exact: true }).click();
     await expect(tempoPanel(page)).toHaveCount(0);
+    await stepTo100((await bpmNow(controls)) < 100 ? controls.bpmPlus : controls.bpmMinus, 1);
   } else {
     await page.getByRole("slider", { name: "樂譜 BPM", exact: true }).fill("100");
-    await expect.poll(() => bpmNow(controls)).toBe(100);
   }
+  await expect.poll(() => bpmNow(controls)).toBe(100);
 }
 
 /** One tap on `control`, scrolled into view first: nothing in `container` may move or resize. */
@@ -153,8 +163,11 @@ test.describe("the player holds still", () => {
     await stepToMeasure(controls, 12, 4);
     await tap(controls.container, controls.setB, {
       message: "moving B from measure 4 to 12",
-      // The bar's range label reads 2–12 afterwards; the side panel's B button says 第 12 小節.
-      until: () => expect(controls.container).toContainText(/2–12|第 12 小節/),
+      // Specific to the loop (the current measure already reads 12 before the tap): the bar's range label, or the
+      // side panel's B button, which said 第 4 小節 until now.
+      until: () => (isTouchProject(testInfo)
+        ? expect(controls.container.locator(".bar-loop-range")).toHaveText("第 2–12 小節")
+        : expect(controls.setB).toContainText("第 12 小節")),
     });
   });
 
@@ -186,6 +199,19 @@ test.describe("the player holds still", () => {
 
   test("the BPM crossing 100 and 99", async ({ page }, testInfo) => {
     const controls = await openPlayer(page, testInfo);
+    await setBpmTo100(page, testInfo, controls);
+    await tap(controls.container, controls.bpmMinus, {
+      message: "BPM 100 to 99",
+      until: () => expect.poll(() => bpmNow(controls)).toBe(99),
+    });
+    await tap(controls.container, controls.bpmPlus, {
+      message: "BPM 99 to 100",
+      until: () => expect.poll(() => bpmNow(controls)).toBe(100),
+    });
+  });
+
+  test("the BPM crossing 100 and 99, from a song that starts at 90", async ({ page }, testInfo) => {
+    const controls = await openPlayer(page, testInfo, songWithPages(1));
     await setBpmTo100(page, testInfo, controls);
     await tap(controls.container, controls.bpmMinus, {
       message: "BPM 100 to 99",

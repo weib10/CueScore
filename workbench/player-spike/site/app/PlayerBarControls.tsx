@@ -130,13 +130,22 @@ export function PlayerBarControls({
             appearing must not push the rest of the bar sideways. Until both ends are set it holds a quiet hint
             naming the button to press next; the hint never adds width of its own (see .bar-loop-hint). */}
         <span className="bar-loop-slot">
-          <span className="bar-loop-range-sizer" aria-hidden="true"><span className="bar-word">第 </span>888–888<span className="bar-word"> 小節</span></span>
+          {/* Each label's words sit in one inner span: the label is a flex box, and spaces at the edge of a flex
+              item are dropped (「第1–3小節」 instead of 「第 1–3 小節」). */}
+          <span className="bar-loop-range-sizer" aria-hidden="true"><span><span className="bar-word">第 </span>888–888<span className="bar-word"> 小節</span></span></span>
           {loopSet ? (
             <span className="bar-loop-range">
-              <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
+              <span><span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span></span>
             </span>
           ) : (
-            <span className="bar-loop-hint" aria-hidden="true">{loopStartMeasure === null ? "按 A 設起點" : "按 B 設終點"}</span>
+            // A tap does what the hint says, like the button it names; the hint stays aria-hidden and out of the tab
+            // order because the A and B buttons are the accessible controls (and a button here would need a place in
+            // the hold-still check every time it turns into the range).
+            <span className="bar-loop-hint" aria-hidden="true" onClick={loopStartMeasure === null ? onSetA : onSetB}>
+              {loopStartMeasure === null
+                ? <span>按 A<span className="bar-word"> 設起點</span></span>
+                : <span>按 B<span className="bar-word"> 設終點</span></span>}
+            </span>
           )}
         </span>
       </div>
