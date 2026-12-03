@@ -1,7 +1,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
   backToLibrary, chooseWholePage, controlProblems, drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject,
-  openDrawerTab, openSong, songWithPages, test, type FixtureSong,
+  expectHoldsStill, openDrawerTab, openSong, songWithPages, test, type FixtureSong,
 } from "./fixtures";
 
 // Reading and controls on the iPad and phone (UX package 乙): the 譜面 menu at the top of the score, the
@@ -198,9 +198,10 @@ test.describe("the iPad and phone player", () => {
     const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
 
     await expect(hint).toHaveText("按 A 設起點");
-    // Not a control: hidden from the accessibility tree (A and B carry their own labels), no pointer cursor, no taps.
+    // Hidden from the accessibility tree and out of the tab order (A and B are the accessible controls and carry
+    // their own labels), but it answers a tap like them: the pointer cursor says so (see the next test).
     await expect(hint).toHaveAttribute("aria-hidden", "true");
-    expect(await hint.evaluate((element) => [getComputedStyle(element).cursor, getComputedStyle(element).pointerEvents])).toEqual(["default", "none"]);
+    expect(await hint.evaluate((element) => [getComputedStyle(element).cursor, (element as HTMLElement).tabIndex])).toEqual(["pointer", -1]);
     await expect(slot.getByRole("button")).toHaveCount(0);
 
     await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
@@ -222,6 +223,30 @@ test.describe("the iPad and phone player", () => {
     // The A and B labels stay as they were.
     await expect(loop.getByRole("button", { name: "A 起點第 3 小節", exact: true })).toBeVisible();
     await expect(loop.getByRole("button", { name: "B 終點第 3 小節", exact: true })).toBeVisible();
+  });
+
+  test("a tap on the hint does what it says: 「按 A 設起點」 sets A, 「按 B 設終點」 sets B, and nothing moves", async ({ page }) => {
+    await openSong(page, songWithPages(3));
+    const loop = loopGroup(page);
+    const hint = loop.locator(".bar-loop-slot .bar-loop-hint");
+    const next = bar(page).getByRole("button", { name: "下一小節", exact: true });
+    await next.click();
+    await expect(hint).toHaveText("按 A 設起點");
+    await expectHoldsStill(bar(page), () => hint.click(), {
+      message: "tapping 「按 A 設起點」",
+      target: hint,
+      until: () => expect(loop.getByRole("button", { name: "A 起點第 2 小節", exact: true })).toHaveAttribute("aria-pressed", "true"),
+    });
+    await expect(hint).toHaveText("按 B 設終點");
+    await next.click();
+    await next.click();
+    await expectHoldsStill(bar(page), () => hint.click(), {
+      message: "tapping 「按 B 設終點」",
+      target: hint,
+      until: () => expect(loop.locator(".bar-loop-range")).toHaveText("第 2–4 小節"),
+    });
+    await expect(loop.getByRole("button", { name: "B 終點第 4 小節", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(hint).toHaveCount(0);
   });
 
   test("the measure arrows hug the measure and differ from the BPM −/+", async ({ page }) => {
@@ -418,17 +443,30 @@ test("on a 360px phone with three-digit bars the bottom bar keeps two rows and e
   expect(await bar(page).locator(".bar-loop-range").evaluate((element) => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
 });
 
-test("on a 360px phone the 循環 slot keeps no hint and stays as wide as before", async ({ page }, testInfo) => {
-  test.skip(!isPhoneProject(testInfo), "the phone layout");
-  await page.setViewportSize({ width: 360, height: 780 });
-  await openSong(page, songWithPages(3));
-  const slot = loopGroup(page).locator(".bar-loop-slot");
-  // The hint is in the markup but not shown: its words would be wider than the room the bar has left.
-  await expect(slot.locator(".bar-loop-hint")).toHaveCount(1);
-  await expect(slot.locator(".bar-loop-hint")).toBeHidden();
-  // The slot is the three-digit range's room without its words: 888–888 plus padding, nothing for a hint.
-  expect(await slot.evaluate((element) => element.getBoundingClientRect().width)).toBeLessThan(70);
-});
+for (const width of [375, 360]) {
+  test(`on a ${width}px phone the 循環 slot hints 「按 A」 then 「按 B」 without growing`, async ({ page }, testInfo) => {
+    test.skip(!isPhoneProject(testInfo), "the phone layout");
+    await page.setViewportSize({ width, height: 780 });
+    await openSong(page, songWithPages(3));
+    const loop = loopGroup(page);
+    const slot = loop.locator(".bar-loop-slot");
+    const hint = slot.locator(".bar-loop-hint");
+    const slotWidth = () => slot.evaluate((element) => element.getBoundingClientRect().width);
+    const width0 = await slotWidth();
+    // Up to 380px the words around the numbers go (the bar keeps two rows), so the hint shortens the same way:
+    // innerText is what shows, the markup still holds the whole sentence.
+    await expect(hint).toHaveText("按 A", { useInnerText: true });
+    await expect(hint).toHaveText("按 A 設起點");
+    expect(await hint.evaluate((element) => element.scrollWidth <= element.clientWidth + 0.5), "the hint fits in the slot").toBe(true);
+    await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
+    await expect(hint).toHaveText("按 B", { useInnerText: true });
+    expect(await hint.evaluate((element) => element.scrollWidth <= element.clientWidth + 0.5), "the hint fits in the slot").toBe(true);
+    expect(await slotWidth(), "the hint does not widen the slot").toBeCloseTo(width0, 0);
+    const rows = await bar(page).evaluate((header) => new Set(Array.from(header.querySelectorAll("button"))
+      .filter((button) => button.checkVisibility()).map((button) => Math.round(button.getBoundingClientRect().top))).size);
+    expect(rows, "rows of buttons in the bottom bar").toBeLessThanOrEqual(2);
+  });
+}
 
 test("the desktop keeps its score toolbar and has no 譜面 line", async ({ page }, testInfo) => {
   test.skip(isTouchProject(testInfo), "the desktop layout");
