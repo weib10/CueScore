@@ -4,7 +4,9 @@
 Everything is generated at run time: page images are drawn with Pillow and the
 scores are a few bars of quarter notes, so no image or score file is ever
 committed. To add a read-only song, append one FixtureSong to READ_ONLY_SONGS;
-to add a flow that writes, append its name to SCRATCH_FLOWS.
+to add a flow that writes, append its name to SCRATCH_FLOWS. The library also gets
+a synthetic folders.json (SYNTHETIC_FOLDERS); only the folder flow of the "folders-*"
+Playwright projects changes it (see FOLDER_FLOW_PROJECTS).
 
 The optional --summary file lists the songs (id, title, page count) for the
 Playwright tests; keep it outside the library so the server never serves it.
@@ -55,13 +57,21 @@ SCRATCH_PROJECTS = tuple(
     for browser in ("chromium", "webkit")
     for viewport in ("desktop", "ipad-landscape", "ipad-portrait", "phone")
 )
-SCRATCH_FLOWS = ("status-card", "status-player", "delete", "delete-cancel")
+SCRATCH_FLOWS = ("status-card", "status-player", "delete", "delete-cancel", "hold-still")
+
+# The folder flow changes folders.json, which the whole library shares, so it runs in
+# its own projects ("folders-<browser>-<viewport>", playwright.config.ts), one after
+# another; each of them gets a scratch song per flow below.
+FOLDER_FLOW_PROJECTS = tuple(f"folders-{project}" for project in SCRATCH_PROJECTS)
+FOLDER_FLOWS = ("folder-assign",)
 
 
 def scratch_songs() -> tuple[FixtureSong, ...]:
     songs = []
-    for flow_number, flow in enumerate(SCRATCH_FLOWS):
-        for project_number, project in enumerate(SCRATCH_PROJECTS):
+    groups = [(flow, SCRATCH_PROJECTS) for flow in SCRATCH_FLOWS]
+    groups += [(flow, FOLDER_FLOW_PROJECTS) for flow in FOLDER_FLOWS]
+    for flow_number, (flow, projects) in enumerate(groups):
+        for project_number, project in enumerate(projects):
             # Ids stay 16 lowercase hex digits: e2e1 + flow + project + zeros.
             songs.append(FixtureSong(
                 f"e2e1{flow_number:02x}{project_number:02x}00000000",
@@ -73,6 +83,48 @@ def scratch_songs() -> tuple[FixtureSong, ...]:
 
 
 SONGS = READ_ONLY_SONGS + scratch_songs()
+
+
+@dataclass(frozen=True)
+class FixtureFolder:
+    folder_id: str
+    name: str
+    # Ids of the songs in this folder.
+    songs: tuple[str, ...] = ()
+
+
+# Synthetic names only. Ten folders: enough for the phone's folder row to scroll and for the
+# desktop and iPad rows to wrap. 合奏 A holds the songs the BUG-4 check changes ("hold-still"),
+# none of which any test deletes, plus a read-only song; 空資料夾 stays empty.
+SYNTHETIC_FOLDERS = (
+    FixtureFolder("e2ef000000000001", "合奏 A", (
+        "e2e0000000000003",
+        *(song.song_id for song in SONGS if song.flow == "hold-still"),
+    )),
+    FixtureFolder("e2ef000000000002", "獨奏", ("e2e0000000000001",)),
+    FixtureFolder("e2ef000000000003", "合奏 B"),
+    FixtureFolder("e2ef000000000004", "練習曲"),
+    FixtureFolder("e2ef000000000005", "室內樂"),
+    FixtureFolder("e2ef000000000006", "小品集"),
+    FixtureFolder("e2ef000000000007", "考試曲目"),
+    FixtureFolder("e2ef000000000008", "暑期營隊"),
+    FixtureFolder("e2ef000000000009", "備用"),
+    FixtureFolder("e2ef00000000000a", "空資料夾"),
+)
+
+
+def folders_document() -> dict:
+    """library/folders.json as the server writes it (schemaVersion 1)."""
+    return {
+        "schemaVersion": 1,
+        "folders": [
+            {"id": folder.folder_id, "name": folder.name, "createdAt": "2026-01-04T00:00:00+00:00"}
+            for folder in SYNTHETIC_FOLDERS
+        ],
+        "assignments": {
+            song_id: folder.folder_id for folder in SYNTHETIC_FOLDERS for song_id in folder.songs
+        },
+    }
 
 PAGE_WIDTH = 900
 PAGE_HEIGHT = 1273
@@ -224,14 +276,22 @@ def main() -> int:
     library.mkdir(parents=True)
     for song in SONGS:
         write_song(library, song)
+    (library / "folders.json").write_text(
+        json.dumps(folders_document(), ensure_ascii=False, indent=2), encoding="utf-8")
     if args.summary:
-        summary = {"songs": [
-            {"id": song.song_id, "title": song.title, "pages": song.pages,
-             **({"flow": song.flow, "project": song.project} if song.flow else {})}
-            for song in SONGS
-        ]}
-        args.summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {len(SONGS)} synthetic songs to {library}")
+        summary = {
+            "songs": [
+                {"id": song.song_id, "title": song.title, "pages": song.pages,
+                 **({"flow": song.flow, "project": song.project} if song.flow else {})}
+                for song in SONGS
+            ],
+            "folders": [
+                {"id": folder.folder_id, "name": folder.name, "songs": list(folder.songs)}
+                for folder in SYNTHETIC_FOLDERS
+            ],
+        }
+        args.summary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {len(SONGS)} synthetic songs and {len(SYNTHETIC_FOLDERS)} folders to {library}")
     return 0
 
 

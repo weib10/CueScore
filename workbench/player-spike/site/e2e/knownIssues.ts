@@ -17,6 +17,9 @@ export type KnownIssueCheck =
   | "library-data-layout"
   | "player-data-layout"
   | "library-touch-targets"
+  | "library-dialog-touch-targets"
+  | "library-controls-unobstructed"
+  | "library-holds-still"
   | "player-touch-targets"
   | "player-key-controls-unobstructed"
   | "rotation-keeps-player";

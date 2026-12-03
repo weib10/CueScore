@@ -7,11 +7,33 @@ export { expect };
 /** `flow` and `project` are set only on scratch songs (see scratchSong). */
 export type FixtureSong = { id: string; title: string; pages: number; flow?: string; project?: string };
 
-/** Every song fixtures/make_e2e_library.py wrote for this run, scratch songs included. */
-export function fixtureSongs(): FixtureSong[] {
+/** A folder of the synthetic folders.json; `songs` are the ids it starts with. */
+export type FixtureFolder = { id: string; name: string; songs: string[] };
+
+function fixtureSummary(): { songs: FixtureSong[]; folders: FixtureFolder[] } {
   const path = process.env.CUESCORE_E2E_SONGS;
   if (!path) throw new Error("CUESCORE_E2E_SONGS is not set: run the browser tests through test-e2e.ps1.");
-  return (JSON.parse(readFileSync(path, "utf-8")) as { songs: FixtureSong[] }).songs;
+  return JSON.parse(readFileSync(path, "utf-8")) as { songs: FixtureSong[]; folders: FixtureFolder[] };
+}
+
+/** Every song fixtures/make_e2e_library.py wrote for this run, scratch songs included. */
+export function fixtureSongs(): FixtureSong[] {
+  return fixtureSummary().songs;
+}
+
+/**
+ * The synthetic folders, in their starting order. Only the folder flow (the "folders-*"
+ * projects, run one after another) creates, renames, reorders or deletes folders, and it
+ * leaves these as it found them; every other test only reads them.
+ */
+export function fixtureFolders(): FixtureFolder[] {
+  return fixtureSummary().folders;
+}
+
+export function fixtureFolder(name: string): FixtureFolder {
+  const folder = fixtureFolders().find((candidate) => candidate.name === name);
+  if (!folder) throw new Error(`The synthetic library has no folder named ${name}.`);
+  return folder;
 }
 
 /** The songs no test writes to: they stay in the library for the whole run. */
@@ -83,6 +105,17 @@ export async function openLibrary(page: Page): Promise<void> {
   await expect(page.locator("article.song-card h3").first()).toBeVisible();
 }
 
+/** The library's folder button for `name` ("全部", a folder's name, or "未分類"). */
+export function folderButton(page: Page, name: string) {
+  return page.getByRole("group", { name: "依資料夾篩選曲目", exact: true })
+    .getByRole("button").filter({ has: page.getByText(name, { exact: true }) });
+}
+
+/** The practice-status pill for `label` ("全部", "練習中", "待練", "不練了"). */
+export function practicePill(page: Page, label: string) {
+  return page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).getByRole("button", { name: new RegExp(`^${label}`) });
+}
+
 export function songCard(page: Page, song: FixtureSong) {
   return page.locator("article.song-card").filter({ has: page.getByRole("heading", { level: 3, name: song.title, exact: true }) });
 }
@@ -151,10 +184,14 @@ export async function expectPageImageLoaded(page: Page, pageNumber: number): Pro
  * overflow-x lets it scroll and whose content is wider than its box. Each entry
  * names the element and how many CSS pixels it overflows; [] means none.
  * `exceptScoreViewport` leaves out the one element that may: the score area, which scrolls
- * sideways when the score is zoomed in. Nothing else, and not the page, is ever excused.
+ * sideways when the score is zoomed in. The phone library's folder row is always left out:
+ * it is a single line that scrolls sideways by design (folders-layout.spec.ts checks it is
+ * the only thing that does). Nothing else, and not the page, is ever excused.
  */
 export function horizontalScrollers(page: Page, { exceptScoreViewport = false } = {}): Promise<string[]> {
   return page.evaluate((skipScoreViewport) => {
+    // The phone's folder row is one line that scrolls sideways by design (the iPad and desktop wrap it).
+    const phoneFolderRow = document.querySelector('main.library-app[data-layout="mobile"] .folder-scroll');
     const found: string[] = [];
     const root = document.scrollingElement ?? document.documentElement;
     const pageOverflow = Math.max(root.scrollWidth, document.body.scrollWidth) - root.clientWidth;
@@ -163,6 +200,7 @@ export function horizontalScrollers(page: Page, { exceptScoreViewport = false } 
       const overflowX = getComputedStyle(element).overflowX;
       if (overflowX !== "auto" && overflowX !== "scroll") continue;
       if (skipScoreViewport && element.matches(".score-viewport")) continue;
+      if (element === phoneFolderRow) continue;
       const extra = element.scrollWidth - element.clientWidth;
       if (extra > 0 && element.offsetParent !== null) {
         const name = element.className && typeof element.className === "string"

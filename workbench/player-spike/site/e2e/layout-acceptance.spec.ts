@@ -1,6 +1,6 @@
-import type { Page, TestInfo } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
-  expect, expectKnownIssue, isTouchProject, openLibrary, openSong, songWithPages, test, visiblePlayButton,
+  expect, expectKnownIssue, horizontalScrollers, isTouchProject, openLibrary, openSong, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
 // The Phase 2 acceptance bar for the three layouts. Each check is its own test, so
@@ -69,6 +69,129 @@ test("library touch targets are at least 44×44 px on touch layouts", async ({ p
   expectKnownIssue(testInfo, "library-touch-targets");
   await openLibrary(page);
   expect(await smallTouchTargets(page), "interactive elements smaller than 44×44 CSS px").toEqual([]);
+});
+
+/** Collect requests that would change the folders or import (these checks only read). */
+function folderWrites(page: Page): string[] {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/api\/(folders\/|songs\/[^/]+\/folder$|import$)/.test(new URL(request.url()).pathname)) writes.push(request.url());
+  });
+  return writes;
+}
+
+/** Open 管理資料夾 and wait for its list. */
+async function openManageFolders(page: Page) {
+  await page.getByRole("button", { name: "管理資料夾", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "我的資料夾" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "改名 合奏 A", exact: true })).toBeVisible();
+  return dialog;
+}
+
+/** For each control, scrolled into view: what is on top at its centre, when that is not the control. */
+async function coveredControls(controls: Array<{ name: string; locator: Locator }>): Promise<string[]> {
+  const covered: string[] = [];
+  for (const { name, locator } of controls) {
+    await locator.scrollIntoViewIfNeeded();
+    const cover = await locator.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (top && (top === element || element.contains(top))) return null;
+      if (!top) return "nothing: its centre is outside the viewport";
+      const classes = typeof top.className === "string" && top.className.trim() ? `.${top.className.trim().split(/\s+/).join(".")}` : "";
+      return `${top.tagName.toLowerCase()}${classes}`;
+    });
+    if (cover) covered.push(`${name}: the topmost element at its centre is ${cover}`);
+  }
+  return covered;
+}
+
+test("the folder dialogs' touch targets are at least 44×44 px on touch layouts", async ({ page }, testInfo) => {
+  test.skip(!isTouchProject(testInfo), "touch-target sizes apply to the iPad and phone layouts");
+  expectKnownIssue(testInfo, "library-dialog-touch-targets");
+  const writes = folderWrites(page);
+  await openLibrary(page);
+  const dialog = await openManageFolders(page);
+  expect(await smallTouchTargets(page), "管理資料夾").toEqual([]);
+  // Renaming and the delete question only change the row; nothing is sent until 儲存 or 刪除資料夾.
+  await dialog.getByRole("button", { name: "改名 獨奏", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "獨奏 的新名稱" })).toBeFocused();
+  expect(await smallTouchTargets(page), "管理資料夾 while renaming").toEqual([]);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.getByRole("button", { name: "刪除 空資料夾", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "刪除資料夾", exact: true })).toBeVisible();
+  expect(await smallTouchTargets(page), "管理資料夾 asking before a delete").toEqual([]);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "＋ 新增樂譜" }).first().click();
+  const importDialog = page.getByRole("dialog", { name: "匯入 Clarinet 3 樂譜" });
+  await expect(importDialog.getByLabel("放進資料夾")).toBeVisible();
+  expect(await smallTouchTargets(page), "import dialog with its folder field").toEqual([]);
+  await importDialog.getByRole("button", { name: "取消", exact: true }).click();
+  expect(writes, "requests that change folders").toEqual([]);
+});
+
+test("only the phone's folder row scrolls sideways; desktop and iPad wrap it", async ({ page }, testInfo) => {
+  expectKnownIssue(testInfo, "library-no-horizontal-overflow");
+  const writes = folderWrites(page);
+  // 未分類 is the last folder button: the phone has to scroll it into view by itself.
+  await page.addInitScript(() => localStorage.setItem("library-folder", "unfiled"));
+  await openLibrary(page);
+  const row = page.getByRole("group", { name: "依資料夾篩選曲目", exact: true });
+  const last = row.getByRole("button").last();
+  await expect(last).toHaveAttribute("aria-pressed", "true");
+  const size = await row.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth, overflowX: getComputedStyle(element).overflowX }));
+  if (expectedLayout(testInfo) === "mobile") {
+    expect(size.overflowX).toBe("auto");
+    expect(size.scroll, "the phone's folder row holds more than fits").toBeGreaterThan(size.client);
+    const lines = await row.getByRole("button").evaluateAll((buttons) => new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().top))).size);
+    expect(lines, "folder buttons on one line").toBe(1);
+    await expect.poll(() => last.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const frame = button.parentElement!.getBoundingClientRect();
+      return box.left >= frame.left - 1 && box.right <= frame.right + 1;
+    }), { message: "the selected folder is scrolled into view" }).toBe(true);
+    const manage = await page.getByRole("button", { name: "管理資料夾", exact: true }).boundingBox();
+    expect(manage && manage.x >= 0 && manage.x + manage.width <= (page.viewportSize()?.width ?? 0), "管理資料夾 stays on screen").toBe(true);
+  } else {
+    expect(size.scroll, "the folder row wraps instead of scrolling").toBeLessThanOrEqual(size.client);
+  }
+  expect(await horizontalScrollers(page), "the library").toEqual([]);
+  await openManageFolders(page);
+  expect(await horizontalScrollers(page), "with 管理資料夾 open").toEqual([]);
+  expect(await page.locator(".manage-folders-modal").evaluate((element) => element.scrollWidth <= element.clientWidth), "inside the dialog").toBe(true);
+  expect(writes, "requests that change folders").toEqual([]);
+});
+
+test("the library's folder, search and filter controls are not covered by anything", async ({ page }, testInfo) => {
+  expectKnownIssue(testInfo, "library-controls-unobstructed");
+  const writes = folderWrites(page);
+  await openLibrary(page);
+  const folders = page.getByRole("group", { name: "依資料夾篩選曲目", exact: true });
+  const pills = page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true });
+  const covered = await coveredControls([
+    { name: "folder 全部", locator: folders.getByRole("button").first() },
+    { name: "the first folder", locator: folders.getByRole("button").nth(1) },
+    { name: "管理資料夾", locator: page.getByRole("button", { name: "管理資料夾", exact: true }) },
+    { name: "search", locator: page.getByRole("searchbox", { name: "搜尋曲名" }) },
+    ...["全部", "練習中", "待練", "不練了"].map((label, index) => ({ name: `pill ${label}`, locator: pills.getByRole("button").nth(index) })),
+    { name: "a card's folder menu", locator: page.locator(".card-folder-row select").first() },
+  ]);
+  const dialog = await openManageFolders(page);
+  covered.push(...await coveredControls([
+    { name: "dialog close", locator: dialog.getByRole("button", { name: "關閉", exact: true }) },
+    { name: "move 獨奏 up", locator: dialog.getByRole("button", { name: "上移 獨奏", exact: true }) },
+    { name: "rename 獨奏", locator: dialog.getByRole("button", { name: "改名 獨奏", exact: true }) },
+    { name: "delete 獨奏", locator: dialog.getByRole("button", { name: "刪除 獨奏", exact: true }) },
+    { name: "new folder name", locator: dialog.getByRole("textbox", { name: "新資料夾名稱" }) },
+    { name: "create", locator: dialog.getByRole("button", { name: "＋ 建立", exact: true }) },
+    { name: "done", locator: dialog.getByRole("button", { name: "完成", exact: true }) },
+  ]));
+  expect(covered, "controls hidden under another element").toEqual([]);
+  expect(writes, "requests that change folders").toEqual([]);
 });
 
 test("player touch targets are at least 44×44 px on touch layouts", async ({ page }, testInfo) => {
