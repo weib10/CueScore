@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -283,6 +284,295 @@ def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_youtube_library(value)
     atomic_json(YOUTUBE_LIBRARY_FILE, normalized)
     return normalized
+
+
+# ---------------------------------------------------------------------------
+# Library folders: library/folders.json (schemaVersion 1)
+#
+# {"schemaVersion": 1,
+#  "folders": [{"id", "name", "createdAt"}],   # array order is display order
+#  "assignments": {songId: folderId}}         # one folder per song
+#
+# Nothing here touches a song's manifest.json.  FOLDERS_LOCK serializes every
+# read-modify-write; it is never held together with MANIFEST_LOCK or
+# YOUTUBE_LOCK (no nesting), so lock-order deadlocks cannot happen.
+# ---------------------------------------------------------------------------
+FOLDERS_LOCK = threading.RLock()
+FOLDER_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
+MAX_FOLDERS = 50
+MAX_FOLDER_NAME_LENGTH = 40
+FOLDERS_BROKEN_MESSAGE = (
+    "資料夾設定檔損壞或無法讀取，目前先把所有曲目顯示為未分類；"
+    "下次修改資料夾時，會先把損壞的舊檔另存備份再重新建立。"
+)
+
+
+class FolderError(Exception):
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = int(status)
+
+
+def folders_file() -> Path:
+    return LIBRARY / "folders.json"
+
+
+def song_has_manifest(song_id: Any) -> bool:
+    if not isinstance(song_id, str) or song_id in ("", ".", "..") or any(ch in song_id for ch in "/\\\x00"):
+        return False
+    try:
+        return (LIBRARY / song_id / "manifest.json").is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def parse_folders_value(value: Any) -> dict[str, Any] | None:
+    """Return the raw (unfiltered) state, or None when the structure is wrong."""
+    if not isinstance(value, dict):
+        return None
+    version = value.get("schemaVersion")
+    if isinstance(version, bool) or version != 1:
+        return None
+    raw_folders, raw_assignments = value.get("folders"), value.get("assignments")
+    if not isinstance(raw_folders, list) or not isinstance(raw_assignments, dict):
+        return None
+    folders: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_folders:
+        if not isinstance(item, dict):
+            return None
+        folder_id, name, created_at = item.get("id"), item.get("name"), item.get("createdAt")
+        if (
+            not isinstance(folder_id, str) or not FOLDER_ID_PATTERN.fullmatch(folder_id) or folder_id in seen
+            or not isinstance(name, str) or not name.strip() or not isinstance(created_at, str)
+        ):
+            return None
+        seen.add(folder_id)
+        folders.append({"id": folder_id, "name": name, "createdAt": created_at})
+    assignments: dict[str, str] = {}
+    for song_id, folder_id in raw_assignments.items():
+        if not isinstance(folder_id, str):
+            return None
+        assignments[song_id] = folder_id
+    return {"folders": folders, "assignments": assignments}
+
+
+def read_folders_raw() -> tuple[dict[str, Any], bool]:
+    """Read folders.json as stored.  The flag is True when it exists but is unusable."""
+    empty: dict[str, Any] = {"folders": [], "assignments": {}}
+    try:
+        text = folders_file().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return empty, False
+    except (OSError, UnicodeDecodeError):
+        return empty, True
+    try:
+        parsed = parse_folders_value(json.loads(text))
+    except (json.JSONDecodeError, RecursionError):
+        return empty, True
+    return (empty, True) if parsed is None else (parsed, False)
+
+
+def live_folders_state(raw: dict[str, Any]) -> dict[str, Any]:
+    """Drop assignments that point at a missing song or a missing folder."""
+    folder_ids = {folder["id"] for folder in raw["folders"]}
+    return {
+        "folders": [dict(folder) for folder in raw["folders"]],
+        "assignments": {
+            song_id: folder_id for song_id, folder_id in raw["assignments"].items()
+            if folder_id in folder_ids and song_has_manifest(song_id)
+        },
+    }
+
+
+def load_folders() -> tuple[dict[str, Any], str | None]:
+    """The filtered folders object for clients, plus a message when the file is broken."""
+    with FOLDERS_LOCK:
+        raw, broken = read_folders_raw()
+        return live_folders_state(raw), (FOLDERS_BROKEN_MESSAGE if broken else None)
+
+
+def quarantine_broken_folders_file() -> None:
+    path = folders_file()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for attempt in range(100):
+        target = path.with_name(f"{path.name}.broken-{stamp}" + (f"-{attempt}" if attempt else ""))
+        if target.exists():
+            continue
+        try:
+            path.rename(target)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR) from error
+        return
+    raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
+def mutate_folders(change: Any, *, only_if_changed: bool = False) -> dict[str, Any]:
+    """Read, apply ``change(state)``, and write back under FOLDERS_LOCK.
+
+    A broken file is renamed aside (never overwritten) right before the write.
+    With ``only_if_changed`` nothing is written unless the stored file would
+    actually differ (a broken file reads as empty, so it is left alone), so
+    internal clean-ups never create or move files needlessly.
+    """
+    with FOLDERS_LOCK:
+        raw, broken = read_folders_raw()
+        state = live_folders_state(raw)
+        change(state)
+        if only_if_changed and state == raw:
+            return state
+        if broken:
+            quarantine_broken_folders_file()
+        atomic_json(folders_file(), {"schemaVersion": 1, **state})
+        return state
+
+
+def folders_public(state: dict[str, Any]) -> dict[str, Any]:
+    return {"folders": state["folders"], "assignments": state["assignments"]}
+
+
+def clean_folder_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise FolderError("請輸入資料夾名稱")
+    name = value.strip()
+    if len(name) > MAX_FOLDER_NAME_LENGTH:
+        raise FolderError(f"資料夾名稱最多 {MAX_FOLDER_NAME_LENGTH} 個字")
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        raise FolderError("資料夾名稱不能包含控制字元")
+    return name
+
+
+def folder_name_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def find_folder(state: dict[str, Any], folder_id: Any) -> dict[str, Any]:
+    for folder in state["folders"]:
+        if folder["id"] == folder_id:
+            return folder
+    raise FolderError("找不到資料夾", HTTPStatus.NOT_FOUND)
+
+
+def ensure_folder_name_is_free(state: dict[str, Any], name: str, except_id: str | None = None) -> None:
+    key = folder_name_key(name)
+    for folder in state["folders"]:
+        if folder["id"] != except_id and folder_name_key(folder["name"]) == key:
+            raise FolderError("已經有同名的資料夾")
+
+
+def ensure_folder_exists(folder_id: str) -> None:
+    find_folder(load_folders()[0], folder_id)
+
+
+def create_folder(name: Any) -> dict[str, Any]:
+    cleaned = clean_folder_name(name)
+
+    def change(state: dict[str, Any]) -> None:
+        if len(state["folders"]) >= MAX_FOLDERS:
+            raise FolderError(f"資料夾最多 {MAX_FOLDERS} 個")
+        ensure_folder_name_is_free(state, cleaned)
+        taken = {folder["id"] for folder in state["folders"]}
+        folder_id = secrets.token_hex(8)
+        while folder_id in taken:
+            folder_id = secrets.token_hex(8)
+        state["folders"].append({"id": folder_id, "name": cleaned, "createdAt": now_iso()})
+
+    return folders_public(mutate_folders(change))
+
+
+def rename_folder(folder_id: str, name: Any) -> dict[str, Any]:
+    cleaned = clean_folder_name(name)
+
+    def change(state: dict[str, Any]) -> None:
+        folder = find_folder(state, folder_id)
+        ensure_folder_name_is_free(state, cleaned, except_id=folder_id)
+        folder["name"] = cleaned
+
+    return folders_public(mutate_folders(change))
+
+
+def delete_folder(folder_id: str) -> dict[str, Any]:
+    """Remove the folder and its assignments; the songs themselves are never touched."""
+    def change(state: dict[str, Any]) -> None:
+        find_folder(state, folder_id)
+        state["folders"] = [folder for folder in state["folders"] if folder["id"] != folder_id]
+        state["assignments"] = {
+            song_id: assigned for song_id, assigned in state["assignments"].items() if assigned != folder_id
+        }
+
+    return folders_public(mutate_folders(change))
+
+
+def reorder_folders(ids: Any) -> dict[str, Any]:
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise FolderError("請提供完整的資料夾順序")
+
+    def change(state: dict[str, Any]) -> None:
+        by_id = {folder["id"]: folder for folder in state["folders"]}
+        if len(ids) != len(by_id) or set(ids) != set(by_id):
+            raise FolderError("資料夾順序必須剛好包含目前所有的資料夾")
+        state["folders"] = [by_id[folder_id] for folder_id in ids]
+
+    return folders_public(mutate_folders(change))
+
+
+def set_song_folder(song_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    if "folderId" not in body:
+        raise FolderError("請指定資料夾，或用 null 移到未分類")
+    folder_id = body["folderId"]
+    if folder_id is not None and not isinstance(folder_id, str):
+        raise FolderError("資料夾代碼格式不正確")
+
+    def change(state: dict[str, Any]) -> None:
+        if not song_has_manifest(song_id):
+            raise FolderError("找不到曲目", HTTPStatus.NOT_FOUND)
+        if folder_id is None:
+            state["assignments"].pop(song_id, None)
+        else:
+            find_folder(state, folder_id)
+            state["assignments"][song_id] = folder_id
+
+    return folders_public(mutate_folders(change))
+
+
+def clear_song_folder(song_id: str) -> None:
+    """Forget a deleted song's assignment so a re-import of the same PDF cannot inherit it."""
+    mutate_folders(lambda state: state["assignments"].pop(song_id, None), only_if_changed=True)
+
+
+def assign_imported_song(song_id: str, folder_id: str | None, *, song_is_new: bool) -> None:
+    """Apply an import's optional folderId.
+
+    A new project always starts from a clean slate (the id is a PDF hash, so an
+    old assignment could otherwise come back); an existing one only moves when
+    a folder was explicitly sent.
+    """
+    if folder_id is None and not song_is_new:
+        return
+
+    def change(state: dict[str, Any]) -> None:
+        if folder_id is None:
+            state["assignments"].pop(song_id, None)
+        else:
+            find_folder(state, folder_id)
+            state["assignments"][song_id] = folder_id
+
+    mutate_folders(change, only_if_changed=folder_id is None)
+
+
+def run_folders_action(action: str, body: dict[str, Any]) -> dict[str, Any]:
+    parts = action.split("/")
+    if parts == ["create"]:
+        return create_folder(body.get("name"))
+    if parts == ["reorder"]:
+        return reorder_folders(body.get("ids"))
+    if len(parts) == 2 and parts[1] == "rename":
+        return rename_folder(parts[0], body.get("name"))
+    if len(parts) == 2 and parts[1] == "delete":
+        return delete_folder(parts[0])
+    raise FolderError("未知操作", HTTPStatus.NOT_FOUND)
 
 
 def parse_youtube_url(value: str) -> dict[str, str | None]:
@@ -2143,7 +2433,8 @@ def _locate_staff_lines(
         sx1: int,
         sp_hint: float | None = None,
         yt_hint: float | None = None,
-    ) -> tuple[float, float] | None:
+        yt_radius: int = 16,
+    ) -> tuple[float, float, float] | None:
         sx0 = max(0, sx0)
         sx1 = min(width - 1, sx1)
         slice_w = sx1 - sx0 + 1
@@ -2173,8 +2464,8 @@ def _locate_staff_lines(
             if max_yt < 0:
                 continue
             if yt_hint is not None:
-                lo_yt = max(0, int(yt_hint - y0 - 16))
-                hi_yt = min(max_yt, int(yt_hint - y0 + 16))
+                lo_yt = max(0, int(yt_hint - y0 - yt_radius))
+                hi_yt = min(max_yt, int(yt_hint - y0 + yt_radius))
             else:
                 lo_yt, hi_yt = 0, max_yt
             for yt_i in range(lo_yt, hi_yt + 1):
@@ -2210,24 +2501,86 @@ def _locate_staff_lines(
             den = sum(row_counts[idx] for idx in range(lo, hi + 1))
             if den > 0:
                 offsets.append((num / den) - line_idx * sp)
-        return (sum(offsets) / len(offsets) if offsets else yt_base), sp
+        return (sum(offsets) / len(offsets) if offsets else yt_base), sp, best_score
 
     global_res = detect_slice(x0, x1)
     if global_res is None:
         return None
-    global_yt, global_sp = global_res
+    global_yt, global_sp, _ = global_res
 
     n_segs = 4 if span_x >= 400 else (2 if span_x >= 180 else 1)
-    anchors: list[tuple[float, float]] = []
+    raw_segs: list[tuple[float, float, float, float, int, int]] = []
     sp_vals = [global_sp]
     for seg in range(n_segs):
         sx0 = x0 + int(span_x * seg / n_segs)
         sx1 = x0 + int(span_x * (seg + 1) / n_segs)
         seg_res = detect_slice(sx0, sx1, sp_hint=global_sp, yt_hint=global_yt)
         if seg_res is not None and abs(seg_res[0] - global_yt) <= 18.0:
-            anchors.append((0.5 * (sx0 + sx1), seg_res[0]))
+            raw_segs.append((0.5 * (sx0 + sx1), seg_res[0], seg_res[1], seg_res[2], sx0, sx1))
             sp_vals.append(seg_res[1])
     sp = sorted(sp_vals)[len(sp_vals) // 2]
+
+    # Reject interior single-segment 1-staff-line jumps caused by dense ledger
+    # beams below or above a staff: require a 3-of-4 consensus line (ranked by
+    # count then geometric fit) and only override an outlier bracketed by clean
+    # inliers on both sides (interpolation only, never extrapolating outward).
+    if len(raw_segs) >= 4:
+        inlier_tol = max(3.5, 0.28 * sp)
+        kink_thresh = max(6.0, 0.55 * sp)
+        best_line: tuple[float, float, float, float] | None = None
+        best_inlier_xs: tuple[float, float] = (0.0, 0.0)
+        best_key: tuple[int, float, float] = (0, float("-inf"), -1.0)
+        for idx_a in range(len(raw_segs)):
+            xa, ya = raw_segs[idx_a][0], raw_segs[idx_a][1]
+            for idx_b in range(idx_a + 1, len(raw_segs)):
+                xb, yb = raw_segs[idx_b][0], raw_segs[idx_b][1]
+                if abs(xb - xa) < 1.0:
+                    continue
+                inlier_cnt = 0
+                inlier_err = 0.0
+                inlier_score = 0.0
+                inlier_xs: list[float] = []
+                for cx, cy, _, sc, _, _ in raw_segs:
+                    y_pred = ya + (yb - ya) * (cx - xa) / (xb - xa)
+                    err = abs(cy - y_pred)
+                    if err <= inlier_tol:
+                        inlier_cnt += 1
+                        inlier_err += err
+                        inlier_score += sc
+                        inlier_xs.append(cx)
+                key = (inlier_cnt, -inlier_err, inlier_score)
+                if key > best_key:
+                    best_key = key
+                    best_line = (xa, ya, xb, yb)
+                    best_inlier_xs = (min(inlier_xs), max(inlier_xs)) if inlier_xs else (0.0, 0.0)
+        if best_line is not None and best_key[0] >= 3:
+            xa, ya, xb, yb = best_line
+            min_ix, max_ix = best_inlier_xs
+            tight_radius = max(3, int(round(inlier_tol)))
+            refined_segs: list[tuple[float, float, float, float, int, int]] = []
+            for cx, cy, seg_sp, sc, sx0, sx1 in raw_segs:
+                y_pred = ya + (yb - ya) * (cx - xa) / (xb - xa)
+                if not (min_ix < cx < max_ix) or abs(cy - y_pred) < kink_thresh:
+                    refined_segs.append((cx, cy, seg_sp, sc, sx0, sx1))
+                else:
+                    relocked = detect_slice(
+                        sx0,
+                        sx1,
+                        sp_hint=sp,
+                        yt_hint=y_pred,
+                        yt_radius=tight_radius,
+                    )
+                    if (
+                        relocked is not None
+                        and abs(relocked[0] - y_pred) <= inlier_tol
+                        and relocked[2] >= 0.55 * sc
+                    ):
+                        refined_segs.append((cx, relocked[0], relocked[1], relocked[2], sx0, sx1))
+                    else:
+                        refined_segs.append((cx, cy, seg_sp, sc, sx0, sx1))
+            raw_segs = refined_segs
+
+    anchors: list[tuple[float, float]] = [(cx, cy) for cx, cy, _, _, _, _ in raw_segs]
     if not anchors:
         anchors = [(0.5 * (x0 + x1), global_yt)]
 
@@ -2345,6 +2698,7 @@ def _detect_barline_candidates(
     staff_h = staff.staff_height
     thresh = staff.ink_threshold
 
+    col_raw_cov: list[float] = []
     col_cov: list[float] = []
     col_run: list[float] = []
     col_ends_ok: list[bool] = []
@@ -2360,6 +2714,7 @@ def _detect_barline_candidates(
         iy_bot = min(height - 1, int(round(yt + staff_h)))
         n_rows = max(1, iy_bot - iy_top + 1)
 
+        raw_dark_cnt = 0
         dark_cnt = 0
         cur_run = 0
         max_run = 0
@@ -2369,7 +2724,10 @@ def _detect_barline_candidates(
 
         for idx_y, y in enumerate(range(iy_top, iy_bot + 1)):
             row_off = y * width
-            px = pixels[row_off + x]
+            raw_px = pixels[row_off + x]
+            if raw_px < thresh:
+                raw_dark_cnt += 1
+            px = raw_px
             if x > 0 and pixels[row_off + x - 1] < px:
                 px = pixels[row_off + x - 1]
             if x + 1 < width and pixels[row_off + x + 1] < px:
@@ -2391,6 +2749,7 @@ def _detect_barline_candidates(
                 else:
                     cur_run = 0
 
+        raw_cov = raw_dark_cnt / n_rows
         cov = dark_cnt / n_rows
         run_frac = min(1.0, max_run / n_rows)
         min_end = max(1, int(end_band * 0.55))
@@ -2425,14 +2784,90 @@ def _detect_barline_candidates(
                 if px < thresh:
                     bl_dark += 1
 
+        col_raw_cov.append(raw_cov)
         col_cov.append(cov)
         col_run.append(run_frac)
         col_ends_ok.append(ends_ok)
         col_above.append(ab_dark / max(1, ab_tot))
         col_below.append(bl_dark / max(1, bl_tot))
 
+    def build_confined_stroke(sub_i: int, sub_j: int, max_sw: int) -> dict[str, Any] | None:
+        if sub_j - sub_i + 1 > max_sw:
+            return None
+        abs_left = x_start + sub_i
+        abs_right = x_start + sub_j
+        cx_sub = 0.5 * (abs_left + abs_right)
+        yt_sub = staff.top_y(cx_sub)
+        yb_sub = yt_sub + 4.0 * sp
+        iy_top = max(0, int(round(yt_sub)))
+        iy_bot = min(height - 1, int(round(yb_sub)))
+        total_rows = max(1, iy_bot - iy_top + 1)
+
+        dark_rows = 0
+        best_run = 0
+        cur_run = 0
+        top_dark = False
+        bot_dark = False
+        for yy in range(iy_top, iy_bot + 1):
+            row_off = yy * width
+            is_dark = False
+            for xx in range(abs_left, abs_right + 1):
+                if pixels[row_off + xx] < thresh:
+                    is_dark = True
+                    break
+            if is_dark:
+                dark_rows += 1
+                cur_run += 1
+                if cur_run > best_run:
+                    best_run = cur_run
+                if yy <= iy_top + 2:
+                    top_dark = True
+                if yy >= iy_bot - 2:
+                    bot_dark = True
+            else:
+                cur_run = 0
+
+        cov = dark_rows / total_rows
+        run_frac = best_run / total_rows
+        if not (top_dark and bot_dark) or cov < 0.80 or run_frac < 0.78:
+            return None
+
+        ab_dark = 0
+        ab_tot = 0
+        for dy in range(3, 3 + protrude_h):
+            yy = iy_top - dy
+            if yy >= 0:
+                ab_tot += 1
+                row_off = yy * width
+                if any(pixels[row_off + xx] < thresh for xx in range(abs_left, abs_right + 1)):
+                    ab_dark += 1
+
+        bl_dark = 0
+        bl_tot = 0
+        for dy in range(3, 3 + protrude_h):
+            yy = iy_bot + dy
+            if yy < height:
+                bl_tot += 1
+                row_off = yy * width
+                if any(pixels[row_off + xx] < thresh for xx in range(abs_left, abs_right + 1)):
+                    bl_dark += 1
+
+        above = ab_dark / max(1, ab_tot)
+        below = bl_dark / max(1, bl_tot)
+        return {
+            "x": cx_sub,
+            "x_left": abs_left,
+            "x_right": abs_right,
+            "cov": cov,
+            "run": run_frac,
+            "above": above,
+            "below": below,
+            "clean_ends": above <= 0.25 and below <= 0.25,
+        }
+
     raw_strokes: list[dict[str, Any]] = []
     n_cols = len(col_cov)
+    split_trigger_w = max(5, int(0.45 * sp))
     i = 0
     while i < n_cols:
         if col_cov[i] >= 0.80 and col_run[i] >= 0.78 and col_ends_ok[i]:
@@ -2441,34 +2876,100 @@ def _detect_barline_candidates(
                 j += 1
             stroke_w = j - i + 1
             near_right = (x_start + j) >= (x_end - int(3.0 * sp))
-            max_sw = max(14, int(1.15 * sp)) if near_right else max(10, int(0.65 * sp))
-            if stroke_w <= max_sw:
-                best_k = max(range(i, j + 1), key=lambda k: col_cov[k] + col_run[k])
+            max_sw = max(16, int(1.25 * sp)) if near_right else max(12, int(0.85 * sp))
+            emitted_subs: list[dict[str, Any]] = []
+            if stroke_w > split_trigger_w:
+                # A 3-px horizontal window can bridge the 2-3px white gap inside
+                # an interior double barline (||) or repeat sign. Split wide runs
+                # symmetrically on single-column coverage, validate each sub-stroke
+                # strictly within its own columns (no borrowing from neighbors), and
+                # only replace the parent run when >= 2 valid sub-strokes survive so
+                # single strokes keep their original bounds and primary cov+run ranking.
+                sub_runs: list[tuple[int, int]] = []
+                k = i
+                while k <= j:
+                    if col_raw_cov[k] >= 0.65:
+                        left_k = k
+                        while left_k > i and col_raw_cov[left_k - 1] >= 0.60:
+                            left_k -= 1
+                        right_k = k
+                        while right_k + 1 <= j and col_raw_cov[right_k + 1] >= 0.60:
+                            right_k += 1
+                        if sub_runs and left_k <= sub_runs[-1][1] + 1:
+                            sub_runs[-1] = (sub_runs[-1][0], max(sub_runs[-1][1], right_k))
+                        else:
+                            sub_runs.append((left_k, right_k))
+                        k = right_k + 1
+                    else:
+                        k += 1
+                for sub_i, sub_j in sub_runs:
+                    built = build_confined_stroke(sub_i, sub_j, max_sw)
+                    if built is not None:
+                        emitted_subs.append(built)
+            if len(emitted_subs) >= 2:
+                raw_strokes.extend(emitted_subs)
+            elif stroke_w <= max_sw:
+                # Break cov+run ties on single-column raw coverage so protrusion
+                # is measured on the ink core rather than an empty 3-px halo column.
+                best_k = max(
+                    range(i, j + 1),
+                    key=lambda k: (col_cov[k] + col_run[k], col_raw_cov[k]),
+                )
+                above = col_above[best_k]
+                below = col_below[best_k]
                 raw_strokes.append({
                     "x": x_start + (i + j) / 2.0,
                     "x_left": x_start + i,
                     "x_right": x_start + j,
                     "cov": col_cov[best_k],
                     "run": col_run[best_k],
-                    "above": col_above[best_k],
-                    "below": col_below[best_k],
+                    "above": above,
+                    "below": below,
+                    "clean_ends": above <= 0.25 and below <= 0.25,
                 })
             i = j + 1
         else:
             i += 1
 
     clusters: list[dict[str, Any]] = []
-    merge_gap = max(4, int(1.25 * sp))
+    # Merge at most two clean-ended parallel strokes separated by a genuine
+    # narrow clear whitespace gap (||, |:, :|, final) so adjacent note stems
+    # cannot absorb a barline, chain past two strokes, or cancel protrusions.
+    merge_gap = max(4, int(round(0.50 * sp)))
+    max_double_span = max(14, int(1.5 * sp))
     for stroke in raw_strokes:
-        if clusters and (stroke["x_left"] - clusters[-1]["x_right"]) <= merge_gap:
+        can_merge = False
+        if (
+            clusters
+            and clusters[-1]["count"] == 1
+            and clusters[-1]["clean_ends"]
+            and stroke["clean_ends"]
+        ):
+            gap = stroke["x_left"] - clusters[-1]["x_right"]
+            total_span = stroke["x_right"] - clusters[-1]["x_left"] + 1
+            if 2 <= gap <= merge_gap and total_span <= max_double_span:
+                if gap >= 3:
+                    mid_x = 0.5 * (clusters[-1]["x_right"] + stroke["x_left"])
+                    _, inner_max = _interline_ink_profile(
+                        page,
+                        staff.top_y(mid_x),
+                        sp,
+                        thresh,
+                        clusters[-1]["x_right"] + 1,
+                        stroke["x_left"] - 1,
+                    )
+                    can_merge = inner_max <= 0.35
+                else:
+                    can_merge = True
+        if can_merge:
             cluster = clusters[-1]
-            cluster["count"] += 1
+            cluster["count"] = 2
             cluster["x_right"] = stroke["x_right"]
             cluster["x"] = 0.5 * (cluster["x_left"] + cluster["x_right"])
             cluster["cov"] = max(cluster["cov"], stroke["cov"])
             cluster["run"] = max(cluster["run"], stroke["run"])
-            cluster["above"] = min(cluster["above"], stroke["above"])
-            cluster["below"] = min(cluster["below"], stroke["below"])
+            cluster["above"] = max(cluster["above"], stroke["above"])
+            cluster["below"] = max(cluster["below"], stroke["below"])
         else:
             clusters.append({
                 "x": stroke["x"],
@@ -2479,6 +2980,7 @@ def _detect_barline_candidates(
                 "run": stroke["run"],
                 "above": stroke["above"],
                 "below": stroke["below"],
+                "clean_ends": stroke["clean_ends"],
             })
 
     candidates: list[_BarlineCandidate] = []
@@ -2505,6 +3007,9 @@ def _detect_barline_candidates(
                 blob_pen += 0.45
             if avg_side > 0.28:
                 blob_pen += 0.40
+        elif min(left_max, right_max) > 0.55:
+            # A genuine double/repeat barline always has at least one clean outer side.
+            blob_pen += 0.60
 
         score = (
             1.25 * cluster["cov"]
@@ -2566,6 +3071,42 @@ def _find_music_left(
     return best_x
 
 
+def _staff_lines_continue(
+    page: _GrayscalePage,
+    staff: _StaffGeometry,
+    x_from: int,
+    x_to: int,
+) -> bool:
+    """Return True when the 5 horizontal staff lines keep running across [x_from, x_to]."""
+    lo = max(0, x_from)
+    hi = min(page.width - 1, x_to)
+    if hi - lo < 2:
+        return False
+    sp = staff.staff_space
+    thresh = staff.ink_threshold
+    pixels = page.pixels
+    width = page.width
+    height = page.height
+    staff_cols = 0
+    total_cols = hi - lo + 1
+    for x in range(lo, hi + 1):
+        yt = staff.top_y(float(x))
+        lines_hit = 0
+        for li in range(5):
+            ly = int(round(yt + li * sp))
+            hit = False
+            for dy in (-1, 0, 1):
+                yy = ly + dy
+                if 0 <= yy < height and pixels[yy * width + x] < thresh:
+                    hit = True
+                    break
+            if hit:
+                lines_hit += 1
+        if lines_hit >= 3:
+            staff_cols += 1
+    return (staff_cols / total_cols) >= 0.45
+
+
 def _align_system_dp(
     page: _GrayscalePage,
     staff: _StaffGeometry,
@@ -2582,19 +3123,27 @@ def _align_system_dp(
     s_left = float(staff.staff_left)
     s_right = float(staff.staff_right)
 
-    # Only snap music_right to a candidate genuinely sitting at the staff's right end
-    # so a narrow closing bar's interior barline is never promoted to the system end.
+    # Snap music_right to a closing barline near the staff's right edge only when
+    # the 5 staff lines actually end there (or the candidate is right on/past
+    # s_right), so a narrow closing measure or cautionary time signature is never
+    # clipped while trailing specks past a genuine closing barline still trim back.
     music_right = s_right
+    single_terminal_tol = max(12.0, 1.1 * sp)
+    double_terminal_tol = max(18.0, 2.2 * sp)
     terminal_cands = [
         c for c in candidates
-        if abs(c.x_right - s_right) <= (max(14.0, 1.5 * sp) if c.is_double else max(8.0, 0.9 * sp))
+        if abs(c.x_right - s_right) <= (double_terminal_tol if c.is_double else single_terminal_tol)
+        and (
+            c.x_right >= s_right - 2.0
+            or not _staff_lines_continue(page, staff, c.x_right + 2, int(round(s_right)))
+        )
     ]
     if terminal_cands:
         music_right = float(max(terminal_cands, key=lambda c: c.x_right).x_right)
 
     earliest_x = s_left + sp * (3.4 + 0.8 * min(7, abs(fifths)))
     est_span = max(1.0, music_right - earliest_x)
-    min_slot_w = max(1.1 * sp, est_span * 0.012)
+    min_slot_w = max(0.9 * sp, est_span * 0.01)
 
     interior = [
         c for c in candidates
@@ -2632,9 +3181,10 @@ def _align_system_dp(
     nodes: list[tuple[float, float, bool]] = [(c.x, c.score, True) for c in interior]
     for cw in cum_w:
         vx = music_left + cw * span
-        if not any(abs(node_x - vx) < 0.6 * sp for node_x, _, _ in nodes):
-            nodes.append((vx, -3.5, False))
-    nodes.sort(key=lambda item: item[0])
+        # Always retain the virtual fallback so DP can enforce min_slot_w before
+        # choosing between a nearby candidate and a virtual boundary.
+        nodes.append((vx, -3.5, False))
+    nodes.sort(key=lambda item: (item[0], 0 if item[2] else 1))
 
     n_nodes = len(nodes)
     n_bounds = k_slots - 1
@@ -3319,6 +3869,12 @@ def delete_song(project: Path) -> None:
         if changed:
             save_youtube_library(library)
         shutil.rmtree(resolved)
+    try:
+        clear_song_folder(resolved.name)
+    except (FolderError, OSError):
+        # The song is gone; a leftover assignment is filtered on read and
+        # reset when the same PDF is imported again.
+        pass
 
 
 def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
@@ -3973,7 +4529,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             if not self.require_library_access():
                 return
             is_host = is_this_host_client(self.client_address[0])
-            self.json_response({
+            folders, folders_error = load_folders()
+            payload = {
                 "songs": list_songs(),
                 "canWrite": self.has_library_access(),
                 "canControlHost": is_host,
@@ -3981,7 +4538,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 "port": PORT,
                 "ipadUrl": ipad_access_url(PORT),
                 "youtubeLibrary": load_youtube_library(),
-            })
+                "folders": folders,
+            }
+            if folders_error:
+                payload["foldersError"] = folders_error
+            self.json_response(payload)
             return
         if parsed.path.startswith("/library/"):
             self._serve_library_path(parsed.path, head_only=head_only)
@@ -4041,6 +4602,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 return
             self.handle_youtube_action(parsed.path.removeprefix("/api/youtube/"))
             return
+        if parsed.path.startswith("/api/folders/"):
+            if not self.require_write_access():
+                return
+            action = parsed.path.removeprefix("/api/folders/")
+            self.respond_folders(lambda body: run_folders_action(action, body))
+            return
         parts = [part for part in parsed.path.split("/") if part]
         if len(parts) == 4 and parts[:2] == ["api", "songs"]:
             song_id, action = parts[2], parts[3]
@@ -4075,6 +4642,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 except Exception as error:
                     self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
                 return
+            if action == "folder":
+                self.respond_folders(lambda body: set_song_folder(song_id, body))
+                return
             if action == "retry-background":
                 self.json_response({"error": "新版本已停止建立新的總譜背景"}, HTTPStatus.GONE)
                 return
@@ -4104,6 +4674,16 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
         self.json_response({"error": "未知操作"}, HTTPStatus.NOT_FOUND)
+
+    def respond_folders(self, action: Any) -> None:
+        try:
+            self.json_response(action(self.read_json()))
+        except FolderError as error:
+            self.json_response({"error": str(error)}, error.status)
+        except ValueError as error:
+            self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except OSError:
+            self.json_response({"error": "無法寫入資料夾設定檔，請稍後再試"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def handle_youtube_action(self, action: str) -> None:
         try:
@@ -4309,6 +4889,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             youtube_url = str(form.getfirst("youtubeUrl", "") or "").strip()
             if youtube_url:
                 parse_youtube_url(youtube_url)
+            folder_id = str(form.getfirst("folderId", "") or "").strip() or None
+            if folder_id:
+                ensure_folder_exists(folder_id)
 
             with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
                 staged_part = Path(staging_directory) / "clarinet3-original.pdf"
@@ -4324,6 +4907,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 project = LIBRARY / song_id
 
                 if (project / "manifest.json").is_file():
+                    assign_imported_song(song_id, folder_id, song_is_new=False)
                     existing = load_manifest(project)
                     updates: dict[str, Any] = {}
                     if title_field.strip():
@@ -4345,33 +4929,37 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 # A previously rejected upload may have left an otherwise empty
                 # hash directory. Reusing it lets the next valid selection recover
                 # without requiring anyone to clean up files by hand.
-                project.mkdir(parents=True, mode=0o775, exist_ok=True)
-                part_path = project / "clarinet3-original.pdf"
-                staged_part.replace(part_path)
-                os.chmod(part_path, 0o664)
+                # FOLDERS_LOCK keeps a concurrent folder write from dropping the
+                # new assignment while the song has no manifest yet.
+                with FOLDERS_LOCK:
+                    assign_imported_song(song_id, folder_id, song_is_new=True)
+                    project.mkdir(parents=True, mode=0o775, exist_ok=True)
+                    part_path = project / "clarinet3-original.pdf"
+                    staged_part.replace(part_path)
+                    os.chmod(part_path, 0o664)
 
-                manifest = {
-                    "schemaVersion": 1,
-                    "id": song_id,
-                    "title": title,
-                    "instrument": "B-flat Clarinet 3",
-                    "createdAt": now_iso(),
-                    "updatedAt": now_iso(),
-                    "status": "queued",
-                    "statusText": "等待本機處理…",
-                    "practiceStatus": DEFAULT_PRACTICE_STATUS,
-                    "partPdf": part_path.name,
-                    "sourcePageStart": page_start,
-                    "sourcePageEnd": page_end,
-                    "sourcePageCount": source_page_count,
-                    "totalPdf": None,
-                    "pageUrls": [],
-                    "musicXml": None,
-                    "hasBackgroundDraft": False,
-                    "bpm": 76,
-                    "error": None,
-                }
-                atomic_json(project / "manifest.json", manifest)
+                    manifest = {
+                        "schemaVersion": 1,
+                        "id": song_id,
+                        "title": title,
+                        "instrument": "B-flat Clarinet 3",
+                        "createdAt": now_iso(),
+                        "updatedAt": now_iso(),
+                        "status": "queued",
+                        "statusText": "等待本機處理…",
+                        "practiceStatus": DEFAULT_PRACTICE_STATUS,
+                        "partPdf": part_path.name,
+                        "sourcePageStart": page_start,
+                        "sourcePageEnd": page_end,
+                        "sourcePageCount": source_page_count,
+                        "totalPdf": None,
+                        "pageUrls": [],
+                        "musicXml": None,
+                        "hasBackgroundDraft": False,
+                        "bpm": 76,
+                        "error": None,
+                    }
+                    atomic_json(project / "manifest.json", manifest)
                 youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
                 start_song_processing(project)
                 self.json_response({"song": normalize_manifest(project, manifest), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)

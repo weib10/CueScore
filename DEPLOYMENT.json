@@ -1,10 +1,10 @@
 {
-  "version": "20261202T174624Z-windows-native1",
+  "version": "20261203T122208Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "c5f07941f5917aa9b0520adfadc808fec25655e0c158dcdb01a86bec38bd02c3"
+      "sha256": "f9042c8a4307781f6dc222c85f46d33181fe1ac927798364e89076e61b9df00a"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "08c30a242e1768a36e221067ab609a4f7eb792c7ab184578c47f8192f6e7fa32"
+      "sha256": "451e209b4cbf211eb3f1750157838be73fb1513ce7efbd20f0502f9c00d75124"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -48,13 +48,13 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "f4bc17f05ac008b4f4988991b55c815805e076533802cc4fd90e81985d0c501a",
-    "public-site/app.js": "3a8734e52455860155ba70ede4e15b7fa33abfc475d8c762504df481900e4b18",
+    "public-site/app.css": "427804c854fc29ea711a8963edeb8bf80f34bcb26bccffdb2b4dc3ba83dbaf90",
+    "public-site/app.js": "7c1bd445f0082c2162185aa047a562425bee893caf98a4092e2ec950ddfb63b8",
     "public-site/index.html": "05a700c27d7c68bb5e3a9242c5a623d63682a9c2dfb0b97b2dd1c3f60545e2d8",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
     "public-site/THIRD_PARTY_NOTICES.md": "24ea9353515b7114771b24cd4742c6b8edd931bd8280abf0bc6e11acf03a7b51",
-    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "25630f2d8daaa00e21e1ab814e16cebffd32db2144de4bf9287dcc1d364e92cb",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "2e59816530c81efb920f9a6eefd6f86c469249965e22e6f55b1e91a857b9e1ed",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
     "public-site/audio/MS-Basic-LICENSE.md": "c44dd56b95d1b42850ef0eeb94964bc6ea930ff42ac7ce22a33b23d7f3dab13f",
     "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",
