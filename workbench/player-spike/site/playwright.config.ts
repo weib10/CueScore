@@ -22,8 +22,10 @@ const browsers = {
 // The folder flow changes library/folders.json, which the whole library shares: two runs at once
 // would see each other's folders (and a reorder of a list that just changed is refused). So it is
 // left out of the normal projects and runs in its own "folders-<browser>-<viewport>" projects, each
-// depending on the one before, so they run one after another. The normal projects only read folders,
-// so they may run alongside.
+// depending on the one before, so they run one after another. The first one waits for all the normal
+// projects: those only read folders, but their layout checks (BUG-4 measures every card) would see the
+// row grow if the flow's folder appeared mid-test. The cost: a failure in a normal project skips the
+// folder flow, and asking for a folders-* project alone runs the normal projects first.
 const FOLDER_FLOW = /folders-flow\.spec\.ts$/;
 
 // Project names are "<browser>-<viewport>", e.g. "webkit-phone"; e2e/knownIssues.ts uses them.
@@ -36,7 +38,7 @@ const projects: Project[] = [
     ...combination,
     name: `folders-${combination.name}`,
     testMatch: FOLDER_FLOW,
-    dependencies: index > 0 ? [`folders-${combinations[index - 1].name}`] : [],
+    dependencies: index > 0 ? [`folders-${combinations[index - 1].name}`] : combinations.map((first) => first.name),
   })),
 ];
 
