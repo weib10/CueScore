@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { knownIssues, type KnownIssueCheck } from "./knownIssues";
 
 export { expect };
@@ -241,4 +241,22 @@ export function horizontalScrollers(page: Page, { exceptScoreViewport = false } 
     }
     return found;
   }, exceptScoreViewport);
+}
+
+/** Every listed control: at least 44×44, wholly inside the window, and the topmost element at its centre. */
+export function controlProblems(page: Page, controls: Array<{ name: string; locator: Locator }>): Promise<string[]> {
+  return Promise.all(controls.map(async ({ name, locator }) => {
+    await expect(locator, name).toBeVisible();
+    return locator.evaluate((element, label) => {
+      const box = element.getBoundingClientRect();
+      const problems: string[] = [];
+      if (box.width < 44 || box.height < 44) problems.push(`${label}: ${Math.round(box.width)}×${Math.round(box.height)}`);
+      if (box.left < -0.5 || box.top < -0.5 || box.right > window.innerWidth + 0.5 || box.bottom > window.innerHeight + 0.5) {
+        problems.push(`${label}: outside the window (${Math.round(box.left)},${Math.round(box.top)})–(${Math.round(box.right)},${Math.round(box.bottom)})`);
+      }
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!top || (top !== element && !element.contains(top))) problems.push(`${label}: covered by ${top?.tagName.toLowerCase()}.${top?.className}`);
+      return problems.join("; ");
+    }, name);
+  })).then((found) => found.filter(Boolean));
 }

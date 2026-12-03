@@ -1,6 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
-  backToLibrary, chooseWholePage, drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject,
+  backToLibrary, chooseWholePage, controlProblems, drawer, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject,
   openDrawerTab, openSong, songWithPages, test, type FixtureSong,
 } from "./fixtures";
 
@@ -66,24 +66,6 @@ async function openScoreMenu(page: Page): Promise<Locator> {
   await expect(menuButton(page)).toHaveAttribute("aria-expanded", "true");
   await expect(scoreMenu(page)).toBeVisible();
   return scoreMenu(page);
-}
-
-/** Every listed control: at least 44×44, wholly inside the window, and the topmost element at its centre. */
-function controlProblems(page: Page, controls: Array<{ name: string; locator: Locator }>): Promise<string[]> {
-  return Promise.all(controls.map(async ({ name, locator }) => {
-    await expect(locator, name).toBeVisible();
-    return locator.evaluate((element, label) => {
-      const box = element.getBoundingClientRect();
-      const problems: string[] = [];
-      if (box.width < 44 || box.height < 44) problems.push(`${label}: ${Math.round(box.width)}×${Math.round(box.height)}`);
-      if (box.left < -0.5 || box.top < -0.5 || box.right > window.innerWidth + 0.5 || box.bottom > window.innerHeight + 0.5) {
-        problems.push(`${label}: outside the window (${Math.round(box.left)},${Math.round(box.top)})–(${Math.round(box.right)},${Math.round(box.bottom)})`);
-      }
-      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      if (!top || (top !== element && !element.contains(top))) problems.push(`${label}: covered by ${top?.tagName.toLowerCase()}.${top?.className}`);
-      return problems.join("; ");
-    }, name);
-  })).then((found) => found.filter(Boolean));
 }
 
 /** Every visible button inside `container` smaller than 44×44 CSS px. */
