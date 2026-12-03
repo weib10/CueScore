@@ -136,7 +136,14 @@ export function PlayerBarControls({
               <span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span>
             </span>
           ) : (
-            <span className="bar-loop-hint" aria-hidden="true">{loopStartMeasure === null ? "按 A 設起點" : "按 B 設終點"}</span>
+            // A tap does what the hint says, like the button it names; the hint stays aria-hidden and out of the tab
+            // order because the A and B buttons are the accessible controls (and a button here would need a place in
+            // the hold-still check every time it turns into the range).
+            <span className="bar-loop-hint" aria-hidden="true" onClick={loopStartMeasure === null ? onSetA : onSetB}>
+              {loopStartMeasure === null
+                ? <>按 A<span className="bar-word"> 設起點</span></>
+                : <>按 B<span className="bar-word"> 設終點</span></>}
+            </span>
           )}
         </span>
       </div>

@@ -91,11 +91,12 @@
   font-size: 13px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .bar-loop-range { border-inline-start-color: var(--line); background: var(--mint); color: var(--teal-dark); }
-/* A hint, not a control: faint, no border, no taps. width: 0 with min-width: 100% keeps its text out of the slot's
-   intrinsic width, so the slot stays as wide as the range sizer whatever the hint says. */
+/* A faint hint that answers a tap like the button it names (no border or fill, so it does not look like a button).
+   width: 0 with min-width: 100% keeps its text out of the slot's intrinsic width, so the slot stays as wide as the
+   range sizer whatever the hint says; up to 380px the words after A/B go like the other .bar-word text. */
 .bar-loop-hint {
   grid-area: 1 / 1; width: 0; min-width: 100%; box-sizing: border-box; overflow: hidden; display: flex; align-items: center; justify-content: center;
-  padding: 0 6px; color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: default; pointer-events: none; user-select: none; -webkit-user-select: none;
+  padding: 0 6px; color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; user-select: none; -webkit-user-select: none;
 }
 .bar-break { display: none; flex-basis: 100%; height: 0; }
 .bar-drawer-toggle { padding: 0 12px; border: 2px solid var(--teal); background: var(--paper); color: var(--teal-dark); }
@@ -248,11 +249,10 @@
 @media (max-width: 380px) {
   .practice-app[data-layout="mobile"] .bar-word { display: none; }
   .practice-app[data-layout="mobile"] .bar-step .bar-measure-slot { min-width: 40px; }
-  .practice-app[data-layout="mobile"] .bar-loop-hint { display: none; }
 }
 /* Below any supported phone width (the bar already needs three rows there) the range keeps no room of its own. */
 @media (max-width: 340px) {
-  .practice-app[data-layout="mobile"] .bar-loop-range-sizer { display: none; }
+  .practice-app[data-layout="mobile"] :is(.bar-loop-range-sizer, .bar-loop-hint) { display: none; }
 }
 .practice-app[data-layout="mobile"] .tempo-panel {
   top: auto; bottom: calc(100% + 8px); left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
