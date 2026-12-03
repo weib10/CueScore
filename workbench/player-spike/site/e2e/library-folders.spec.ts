@@ -106,6 +106,7 @@ test("a device that may not write can switch folders and search, without any fol
   const card = songCard(page, songWithPages(1));
   await expect(card.locator(".song-row-meta")).toContainText("獨奏");
   // Nothing may be changed here: a song with nothing to look at has no ⋯ button, and one with a total score offers only that.
+  // (No synthetic song has a total PDF, so the loop below finds no sheet to open; library-loading.test.mjs checks that sheet.)
   await expect(page.getByRole("button", { name: "刪除曲目" })).toHaveCount(0);
   const menus = page.locator(".song-row-more");
   for (let index = 0; index < await menus.count(); index += 1) {

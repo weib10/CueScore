@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import ts from "typescript";
 import test, { after } from "node:test";
-import { createHookRuntime, findByText, findElement, jsxRuntime } from "./hookRuntime.mjs";
+import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
 import { linkLibraryParts } from "./libraryParts.mjs";
 
 const librarySourceUrl = new URL("../../portable-src/LibraryApp.tsx", import.meta.url);
@@ -1432,4 +1432,77 @@ test("import: the folder being viewed is the default and goes to the server as f
   assert.deepEqual(imported, [FOLDER_B]);
   tree = library.rerender();
   assert.ok(findByText(toastNode(tree), "已加入「獨奏」，PC 正在辨識 Clarinet 3"));
+});
+
+test("a row says something about its song only while it is processing, failed or waiting for a choice", async () => {
+  const songs = [
+    { ...reviewedSong, id: "ready", title: "完成曲" },
+    { ...reviewedSong, id: "busy", title: "辨識中的曲", status: "recognizing", statusText: "正在辨識第 2 頁", musicXml: null },
+    { ...reviewedSong, id: "broken", title: "失敗的曲", status: "error", statusText: "辨識失敗", error: "找不到五線譜", musicXml: null },
+    {
+      ...reviewedSong, id: "parts", title: "待選聲部的曲", totalMusicXml: "total.musicxml",
+      detectedParts: [{ id: "P1", name: "Flute" }, { id: "P2", name: "Clarinet 3" }],
+    },
+  ];
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse({ songs, canWrite: true }) : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  const row = (title) => findElement(tree, (node) => node.type === "article" && rowTitle(node) === title);
+  const notes = (title) => findElements(row(title), (node) => String(node.props?.className ?? "").startsWith("song-row-note"));
+  const chipText = (title) => rowChip(row(title)).props.children;
+
+  assert.equal(notes("完成曲").length, 0, "a ready song says nothing besides its title and small line");
+  assert.equal(chipText("完成曲"), "待練");
+  assert.equal(findElement(row("完成曲"), (node) => node.props?.className === "processing-line"), null);
+
+  assert.equal(chipText("辨識中的曲"), "處理中");
+  assert.ok(findByText(row("辨識中的曲"), "正在辨識第 2 頁"), "the progress text");
+  assert.ok(findElement(row("辨識中的曲"), (node) => node.props?.className === "processing-line"), "and the progress line");
+  assert.equal(openSongButton(row("辨識中的曲")).props.disabled, true, "a song that is not ready cannot be opened");
+
+  assert.equal(chipText("失敗的曲"), "需要處理");
+  assert.ok(findByText(row("失敗的曲"), "找不到五線譜"), "the error text");
+  assert.ok(findElement(row("失敗的曲"), (node) => String(node.props?.className ?? "").includes("is-error")));
+  assert.ok(sheetButton(openSheetByTitle(library, "失敗的曲"), "重新辨識"), "and its sheet offers a retry");
+  assert.equal(sheetButton(sheetNodeIn(library.rerender()), "取消辨識"), null);
+
+  const busySheet = openSheetByTitle(library, "辨識中的曲");
+  assert.ok(sheetButton(busySheet, "取消辨識"), "a song in progress can be cancelled");
+  assert.equal(sheetButton(busySheet, "刪除曲目"), null, "and not deleted meanwhile");
+  assert.equal(findElement(busySheet, (node) => node.props?.role === "group"), null, "nor given a practice status");
+
+  assert.equal(notes("待選聲部的曲").length, 1, "a score waits for the choice of its Clarinet 3 part");
+  assert.ok(findByText(notes("待選聲部的曲")[0], "請在「⋯」選單選出總譜裡的 Clarinet 3 聲部"));
+  const partsSheet = openSheetByTitle(library, "待選聲部的曲");
+  assert.ok(findElement(partsSheet, (node) => node.type === "select" && node.props.name === "clarinetPart-parts"), "the part picker is in the sheet");
+});
+
+test("a device that may not write is offered only what can be looked at: the total score PDF", async () => {
+  const songs = [
+    { ...reviewedSong, id: "plain", title: "無總譜的曲" },
+    { ...reviewedSong, id: "scored", title: "有總譜的曲", totalPdf: "total-score.pdf", totalMusicXml: "total.musicxml", detectedParts: [{ id: "P1", name: "Flute" }] },
+  ];
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs, canWrite: false, folders: syntheticFolders({ plain: FOLDER_A }) })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  const row = (title) => findElement(tree, (node) => node.type === "article" && rowTitle(node) === title);
+  assert.equal(findElement(row("無總譜的曲"), (node) => node.props?.className === "song-row-more"), null, "nothing to look at: no ⋯ button");
+  assert.ok(findElement(row("有總譜的曲"), (node) => node.props?.className === "song-row-more"), "a total score PDF can be looked at");
+  assert.ok(findByText(findElement(row("無總譜的曲"), (node) => node.props?.className === "song-row-meta"), "合奏 A · 1 頁"), "the folder is told as text");
+
+  const sheet = openSheetByTitle(library, "有總譜的曲");
+  const buttons = findElements(sheet, (node) => node.type === "button").map((node) => node.props.children);
+  assert.deepEqual(buttons.filter((label) => label !== "✕"), ["查看總譜 PDF"], "the only item");
+  for (const forbidden of ["select", "input"]) assert.equal(findElement(sheet, (node) => node.type === forbidden), null, forbidden);
+  assert.equal(findElement(sheet, (node) => node.props?.role === "group"), null, "no practice status");
+  sheetButton(sheet, "查看總譜 PDF").props.onClick();
+  const viewing = library.rerender();
+  assert.equal(sheetNodeIn(viewing), null, "the sheet gives way to the viewer");
+  assert.ok(findElement(viewing, (node) => node.type !== undefined && node.props?.pdfUrl === "/library/scored/total-score.pdf"), "which shows that PDF");
 });
