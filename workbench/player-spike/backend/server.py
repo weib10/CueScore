@@ -3676,6 +3676,10 @@ _RECON_HEADS_WINDOW_SP = 4.0
 _RECON_HEAD_MARGIN_SP = 0.3
 _RECON_MAX_HYPOTHESES = 256
 _RECON_CONFIRMED_TOL_PX = 0.01
+# Placing a barline the DP had to invent, from homr's noteheads (all sizes in staff spaces unless noted).
+_HEAD_BARLINE_GAP_SP = 1.3  # the common engraving distance from a barline to the next notehead's left edge
+_HEAD_BARLINE_AFTER_HEAD_SP = 0.2  # a barline keeps at least this far from the previous head's right edge
+_HEAD_BARLINE_EDGE_PX = 1.0  # and at least this many pixels from the confirmed barlines around it
 # Header width a slot gains from a time / key / clef change, in the same square-root units as the slot
 # weights of group_system_printed_slots.
 _RECON_TIME_EXTRA_SQRT = 1.4
@@ -4040,6 +4044,118 @@ def _recon_judge(
     return (open_ends + _RECON_CONTENT_WEIGHT * content, open_ends), {"virtual": virtual, "unused": clusters}
 
 
+def _place_missing_barlines_by_heads(
+    result: tuple[list[tuple[float, float]], int, int],
+    cands: list[_BarlineCandidate],
+    slots: list[_PrintedSlot],
+    system: list[ET.Element],
+    seg: dict[str, Any],
+    staff: _StaffGeometry,
+) -> tuple[list[tuple[float, float]], int, int]:
+    """Re-place the boundaries the DP had to invent, using homr's noteheads and the XML's note counts.
+
+    Every notehead of a measure lies between its two barlines, in order. So when the heads between two
+    detected barlines add up to several XML measures, the missing barline sits between the last head of
+    one measure and the first head of the next, about one bar-to-note distance before that first head.
+    The result comes back unchanged when homr's head count and the XML's pitched-note count disagree on
+    the line, or when no way of cutting the slots fits the head counts exactly.
+    """
+    rects, matched, needed = result
+    slot_count = len(rects)
+    if needed == 0 or matched >= needed or slot_count != len(slots):
+        return result
+    sp = staff.staff_space
+    inner = [right for _, right in rects[:-1]]
+    is_real = [any(abs(x - c.x) < _RECON_CONFIRMED_TOL_PX for c in cands) for x in inner]
+    if all(is_real):
+        return result
+    left, right = rects[0][0], rects[-1][1]
+    edges = [left] + [x for x, real in zip(inner, is_real) if real] + [right]
+    interval_count = len(edges) - 1
+    boxes: list[tuple[float, float]] = []
+    for head in seg["heads"]:
+        top = staff.top_y(head["x"])
+        if (
+            top - _RECON_HEADS_WINDOW_SP * sp <= head["y"] <= top + staff.staff_height + _RECON_HEADS_WINDOW_SP * sp
+            and left <= head["x"] <= right
+        ):
+            boxes.append((head["x"], head["w"]))
+    boxes.sort()
+    counts: list[int] = []
+    index = 0
+    for slot in slots:
+        counts.append(sum(
+            1
+            for measure in system[index: index + slot.member_count]
+            for note in measure
+            if _local_name(note) == "note" and any(_local_name(item) in ("pitch", "unpitched") for item in note)
+        ))
+        index += slot.member_count
+    heads_in = [
+        sum(1 for x, _ in boxes if edges[i] < x <= edges[i + 1]) for i in range(interval_count)
+    ]
+    if sum(heads_in) != sum(counts):
+        return result
+
+    # Cut the slots into one consecutive group per interval so that every group's XML note count equals
+    # the heads inside its interval.
+    infinity = 10 ** 9
+    best = [[infinity] * (slot_count + 1) for _ in range(interval_count + 1)]
+    back = [[0] * (slot_count + 1) for _ in range(interval_count + 1)]
+    best[0][0] = 0
+    prefix = [0]
+    for count in counts:
+        prefix.append(prefix[-1] + count)
+    for i in range(1, interval_count + 1):
+        for j in range(i, slot_count + 1):
+            for t in range(i - 1, j):
+                if best[i - 1][t] >= infinity:
+                    continue
+                value = best[i - 1][t] + abs(heads_in[i - 1] - (prefix[j] - prefix[t]))
+                if value < best[i][j]:
+                    best[i][j] = value
+                    back[i][j] = t
+    if best[interval_count][slot_count] != 0:
+        return result
+    cuts: list[tuple[int, int]] = []
+    j = slot_count
+    for i in range(interval_count, 0, -1):
+        cuts.append((back[i][j], j))
+        j = back[i][j]
+    cuts.reverse()
+
+    new_inner: list[float] = []
+    for i, (first_slot, end_slot) in enumerate(cuts):
+        x0, x1 = edges[i], edges[i + 1]
+        heads = [(x, w) for x, w in boxes if x0 < x <= x1]
+        done = 0
+        old_virtual = [x for x, real in zip(inner, is_real) if not real and x0 < x < x1]
+        for slot_index in range(first_slot, end_slot - 1):
+            done += counts[slot_index]
+            if done < len(heads):
+                next_x, next_w = heads[done]
+                x = next_x - next_w / 2 - _HEAD_BARLINE_GAP_SP * sp
+                if done > 0:
+                    previous_x, previous_w = heads[done - 1]
+                    x = max(x, previous_x + previous_w / 2 + _HEAD_BARLINE_AFTER_HEAD_SP * sp)
+                x = min(max(x, x0 + _HEAD_BARLINE_EDGE_PX), x1 - _HEAD_BARLINE_EDGE_PX)
+            else:
+                # Nothing but rests after this boundary: keep the DP's spot, past the last head.
+                x = old_virtual[0] if old_virtual else 0.5 * (x0 + x1)
+                if heads:
+                    x = max(x, heads[-1][0] + heads[-1][1] / 2 + _HEAD_BARLINE_GAP_SP * sp)
+                x = min(x, x1 - _HEAD_BARLINE_EDGE_PX)
+            new_inner.append(x)
+        if i < interval_count - 1:
+            new_inner.append(x1)
+    if len(new_inner) != slot_count - 1 or any(
+        b <= a for a, b in zip([left] + new_inner, new_inner + [right])
+    ):
+        return result
+    bounds = [left] + new_inner + [right]
+    return [(bounds[i], bounds[i + 1]) for i in range(slot_count)], matched, needed
+
+
 def _recon_drop_hypotheses(groups: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Readings where one rest-only slot is not printed on this line and shares a neighbouring note slot.
 
@@ -4107,6 +4223,8 @@ def _reconcile_system_slots(
     chosen ``(result, slots, weights)`` comes back, the base's own when nothing beats it.
     """
     sp = staff.staff_space
+    dp_base = base
+    base = _place_missing_barlines_by_heads(base, candidates, slots, system, seg, staff)
     units = _recon_build_units(system)
     if not units:
         return base, slots, weights
@@ -4181,7 +4299,7 @@ def _reconcile_system_slots(
         base_score = (base_score[0] + 1, base_score[1] + 1)  # an empty measure owning a slot is itself a mismatch
 
     # Alternatives may lean on confirmed barlines and on what the base already used, nothing weaker.
-    base_chosen = [right for _, right in base[0][:-1]]
+    base_chosen = [right for _, right in dp_base[0][:-1]]
     alt_cands = [
         c for c in candidates
         if not (lead_x is not None and c.x <= lead_x + _RECON_CONFIRMED_TOL_PX)
@@ -4206,6 +4324,7 @@ def _reconcile_system_slots(
         result = _align_system_dp(
             page, staff, alt_cands, new_slots, new_weights, fifths, has_time, job=job
         )
+        result = _place_missing_barlines_by_heads(result, alt_cands, new_slots, system, seg, staff)
         need_bar = [
             group["kind"] == "mr"
             and len(group["units"]) > 1

@@ -2446,6 +2446,35 @@ class ReconcileGapTests(unittest.TestCase):
         self.assertGreater(abs(rects[0][1] - 300), 4.0, f"bar 1 ends at {rects[0][1]}")
 
 
+class ReconcilePlaceBarlinesByHeadsTests(unittest.TestCase):
+    """Three two-note bars; only the barline after bar 2 is detected, so the DP has to invent the first one."""
+
+    def _rects(self, *, last_bar_notes: int = 2) -> list[tuple[float, float]]:
+        return _recon_rects_px(
+            [_recon_measure(1, notes=2), _recon_measure(2, notes=2), _recon_measure(3, notes=last_bar_notes)],
+            barlines=[560],
+            seg_bars=[560],
+            # bar 1: 200, 240; bar 2: 300, 450; bar 3: 700, 900 (each head 12 px wide)
+            head_xs=[200, 240, 300, 450, 700, 900],
+        )
+
+    def test_a_missing_barline_goes_just_before_the_next_bars_first_notehead(self) -> None:
+        rects = self._rects()
+        self.assertEqual(len(rects), 3)
+        # Bar 2's first head is centred at 300 and 12 px wide: its left edge is 294, and the barline
+        # sits 1.3 staff spaces before that edge: 275.8 for the 14 px spaces drawn. The staff finder reads
+        # them as about 13.2 px, which puts the barline a little over a pixel further right.
+        self.assertLess(abs(rects[0][1] - 275.8), 2.0, f"bar 1 ends at {rects[0][1]}, expected 275.8")
+        self.assertEqual(rects[1][0], rects[0][1])
+        self.assertLess(abs(rects[1][1] - 560), 4.0)
+
+    def test_the_barline_stays_where_the_dp_put_it_when_the_head_count_disagrees_with_the_xml(self) -> None:
+        # The XML now has seven notes where homr found six heads: no basis to move anything.
+        rects = self._rects(last_bar_notes=3)
+        self.assertEqual(len(rects), 3)
+        self.assertGreater(abs(rects[0][1] - 275.8), 20.0, f"bar 1 ends at {rects[0][1]}")
+
+
 class RunHomrSegmentationIntegrationTests(unittest.TestCase):
     STAFF_ROW = "staff 0.4917 0.445 0.85 0.14\n"
 
