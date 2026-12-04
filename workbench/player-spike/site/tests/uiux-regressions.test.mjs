@@ -1089,3 +1089,28 @@ test("20. song rows: the title is a stretched tap area, the chip keeps one width
   assert.match(header, /more-menu-panel[\s\S]*?pairing-code is-in-menu/, "the pairing code is also in the ⋯ menu");
   assert.match(css, /\.library-app\[data-layout="mobile"\] \.library-actions > \.pairing-code[\s\S]*?\{[^}]*display:\s*none/);
 });
+
+test("21. library list: rows rest on their fill with a transparent border, groups have plain headings, and a row without a chip keeps ⋯ in the last column", async () => {
+  const css = await readAppCss();
+  // One boundary: the 1px border box stays (the hover border moves nothing) but is invisible at rest, archived rows too, in both themes.
+  assert.match(css, /\.song-card\s*\{[^}]*border:\s*1px solid transparent/);
+  assert.doesNotMatch(css, /\.song-card\.is-archived\s*\{[^}]*border-color/);
+  assert.match(css, /\.song-row:not\(\.is-unready\):hover\s*\{[^}]*border-color:\s*var\(--teal\)/);
+  assert.doesNotMatch(css, /:root\[data-theme="dark"\]\s*\.song-card[^{]*\{[^}]*border/);
+  // More air between rows: 14px (10px on the phone); groups sit 22px apart with 8px between a heading and its rows.
+  assert.match(css, /\.song-grid\s*\{[^}]*gap:\s*14px;/);
+  assert.match(css, /\.library-app\[data-layout="mobile"\] \.song-grid\s*\{[^}]*gap:\s*10px/);
+  assert.match(css, /\.song-section\s*\{[^}]*margin-top:\s*22px/);
+  assert.match(css, /\.song-section-title\s*\{[^}]*margin:\s*0 0 8px;[^}]*color:\s*var\(--muted\)/);
+  const title = /\.song-section-title\s*\{([^}]*)\}/.exec(css)[1];
+  assert.doesNotMatch(title, /border|background|padding/, "a heading is plain text with its count");
+  // The 不練了 heading is a button; on iPad and phone it is at least 44px tall.
+  assert.match(css, /\.library-app:not\(\[data-layout="desktop"\]\) \.song-section-toggle\s*\{[^}]*min-height:\s*44px/);
+  // The chip is often absent: body, chip and ⋯ have their own columns, and the 72px chip column stays reserved.
+  assert.match(css, /\.song-row-body\s*\{[^}]*grid-column:\s*1/);
+  assert.match(css, /\.song-row \.song-status\s*\{[^}]*grid-column:\s*2/);
+  assert.match(css, /\.song-row-more\s*\{[^}]*grid-column:\s*3/);
+  // 管理資料夾 with no folder row: a quiet text button, still 44px on the touch layouts (touch.css's rule for every button).
+  assert.match(css, /\.manage-folders-quiet\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent/);
+  assert.match(css, /\.library-app\[data-layout="mobile"\] \.filter-row\.has-manage\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) auto/);
+});

@@ -337,3 +337,59 @@ test("normalizeFoldersState: keeps well-formed folders and assignments, drops th
     assignments: { s1: FOLDER_A },
   });
 });
+
+test("songSectionKey: songs being processed form their own group, the rest follow their practice status", () => {
+  assert.equal(lib.songSectionKey(song("a", "A", "archived", "recognizing")), "busy");
+  assert.equal(lib.songSectionKey(song("a", "A", "practicing", "queued")), "busy");
+  assert.equal(lib.songSectionKey(song("a", "A", "practicing", "rendering")), "busy");
+  assert.equal(lib.songSectionKey(song("a", "A", "practicing")), "practicing");
+  assert.equal(lib.songSectionKey(song("a", "A", undefined)), "todo", "no status counts as 待練");
+  assert.equal(lib.songSectionKey(song("a", "A", "archived", "error")), "archived", "a failed song stays with its practice status");
+  assert.deepEqual(plain(lib.SONG_SECTION_ORDER), ["busy", "practicing", "todo", "archived"]);
+});
+
+const sectionsOf = (sections) => plain(Array.from(sections, (section) => [section.key, ids(section.songs)]));
+
+test("sectionSongs: groups the list in the fixed order, keeps list order inside a group and leaves empty groups out", () => {
+  const songs = [
+    song("a", "A", "archived"),
+    song("b", "B", "todo"),
+    song("c", "C", "practicing"),
+    song("d", "D", "todo", "recognizing"),
+    song("e", "E", "practicing"),
+  ];
+  assert.deepEqual(sectionsOf(lib.sectionSongs(songs)), [
+    ["busy", ["d"]], ["practicing", ["c", "e"]], ["todo", ["b"]], ["archived", ["a"]],
+  ]);
+  assert.deepEqual(sectionsOf(lib.sectionSongs(songs.filter((entry) => entry.id !== "a" && entry.id !== "d"), null)), [
+    ["practicing", ["c", "e"]], ["todo", ["b"]],
+  ]);
+  assert.deepEqual(sectionsOf(lib.sectionSongs([])), []);
+});
+
+test("sectionSongs: a held row stays in the group it was sorted into, whatever its status is now", () => {
+  const before = [song("a", "A", "practicing"), song("b", "B", "practicing"), song("c", "C", "todo"), song("d", "D", "todo", "recognizing")];
+  const held = lib.songSectionKeys(before);
+  assert.deepEqual(plain(held), { a: "practicing", b: "practicing", c: "todo", d: "busy" });
+  // a is archived now, d finished processing, c was moved to 練習中: nothing changes group.
+  const now = [song("d", "D", "todo"), song("a", "A", "archived"), song("b", "B", "practicing"), song("c", "C", "practicing")];
+  const order = lib.sortSongs(now, lib.songOrderIds(before));
+  assert.deepEqual(sectionsOf(lib.sectionSongs(order, held)), [
+    ["busy", ["d"]], ["practicing", ["a", "b"]], ["todo", ["c"]],
+  ]);
+  // Without the held groups the same list regroups by what each song is now.
+  assert.deepEqual(sectionsOf(lib.sectionSongs(order)), [
+    ["practicing", ["b", "c"]], ["todo", ["d"]], ["archived", ["a"]],
+  ]);
+});
+
+test("sectionSongs: a song that arrived after the order was held goes to the end of the group its own state gives", () => {
+  const before = [song("a", "A", "practicing"), song("b", "B", "todo")];
+  const held = lib.songSectionKeys(before);
+  const now = [song("a", "A", "practicing"), song("b", "B", "todo"), song("n1", "N1", "todo"), song("n2", "N2", "practicing"), song("n3", "N3", "todo", "queued")];
+  const shown = lib.heldVisibleSongs(now, filter(), {}, { shownIds: lib.songOrderIds(before) });
+  assert.deepEqual(ids(shown).slice(0, 2), ["a", "b"], "the held rows keep their order, the new ones follow");
+  assert.deepEqual(sectionsOf(lib.sectionSongs(shown, held)), [
+    ["busy", ["n3"]], ["practicing", ["a", "n2"]], ["todo", ["b", "n1"]],
+  ]);
+});

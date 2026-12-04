@@ -273,6 +273,8 @@
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }
 .library-app:not([data-layout="desktop"]) .background-upload { min-height: 44px; }
+/* The 不練了 heading is a 44px tap target: its margins take back the height, so the heading takes about the room it does on the desktop and the button stays clear of the rows below. */
+.library-app:not([data-layout="desktop"]) .song-section-toggle { min-height: 44px; margin-block: -13px -8px; }
 .library-app:not([data-layout="desktop"]) .library-header {
   padding-top: max(13px, env(safe-area-inset-top));
   padding-right: max(24px, env(safe-area-inset-right)); padding-left: max(24px, env(safe-area-inset-left));
@@ -292,7 +294,7 @@
 .library-app[data-layout="mobile"] .library-header .title-block h1 { font-size: 17px; }
 .library-app[data-layout="mobile"] .library-actions .primary-button { padding: 9px 11px; font-size: 13px; }
 .library-app[data-layout="mobile"] .library-content { width: min(100% - 22px, 560px); padding: 12px 0 max(32px, env(safe-area-inset-bottom)); }
-.library-app[data-layout="mobile"] .song-grid { grid-template-columns: 1fr; gap: 8px; }
+.library-app[data-layout="mobile"] .song-grid { grid-template-columns: 1fr; gap: 10px; }
 .library-app[data-layout="mobile"] .help-modal { padding: 18px; }
 .library-app[data-layout="mobile"] .help-actions { align-items: stretch; flex-direction: column; }
 .library-app[data-layout="mobile"] .help-actions .primary-button { width: 100%; }

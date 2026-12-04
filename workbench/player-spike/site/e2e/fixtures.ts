@@ -134,9 +134,44 @@ export async function openSongMenu(page: Page, song: FixtureSong) {
   return sheet;
 }
 
-/** The song's practice status as its row's chip shows it ("練習中", "待練", "不練了"). */
+/**
+ * The row's chip. A row has one only while it is opening, processing or failed, or when its practice status is not
+ * the one its place tells (its group's under 全部, the selected pill's otherwise): expect no chip otherwise.
+ */
 export function statusChip(page: Page, song: FixtureSong) {
   return songCard(page, song).locator(".song-status");
+}
+
+/** A group of the list under 全部: "busy" (處理中), "practicing", "todo" or "archived" (the 不練了 group, folded at first). */
+export function songSection(page: Page, key: "busy" | "practicing" | "todo" | "archived") {
+  return page.locator(`section.song-section[data-section="${key}"]`);
+}
+
+/** The 不練了 heading's button, which folds and opens its group. */
+export function archivedToggle(page: Page) {
+  return page.locator(".song-section-toggle");
+}
+
+/** Open the 不練了 group if it is folded. */
+export async function openArchivedSection(page: Page): Promise<void> {
+  const toggle = archivedToggle(page);
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+/**
+ * Answer GET /api/songs with the real body after `change` has altered it (songs' practice status, folders...), so a test
+ * can show the library any mix without writing to the shared server. Call before the page loads.
+ */
+export async function rewriteSongsResponse(page: Page, change: (body: { songs: Array<Record<string, unknown>> } & Record<string, unknown>) => void): Promise<void> {
+  await page.route("**/api/songs", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json() as { songs: Array<Record<string, unknown>> } & Record<string, unknown>;
+    change(body);
+    await route.fulfill({ response, json: body });
+  });
 }
 
 /** From the library, open a song and wait until its first page image has really loaded. */

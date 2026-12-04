@@ -30,12 +30,16 @@ import {
   normalizeFoldersState,
   practiceCounts as countPractice,
   readRememberedFolder,
+  sectionSongs,
   songFolderId,
   songOrderIds,
+  songSectionKeys,
   UNFILED_FOLDER,
   validFolderSelection,
   writeRememberedFolder,
   type FolderSelection,
+  type SongSectionKey,
+  type SongSectionMap,
 } from "../site/app/libraryFilter";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import { useLayoutMode } from "../site/app/useLayoutMode";
@@ -242,8 +246,14 @@ function libraryStorage(): Storage | null {
   }
 }
 
-/** The order the list is held in, and the filter it was sorted for (see heldVisibleSongs). */
-type HeldOrder = { key: string; ids: string[] };
+/**
+ * The order the list is held in, the filter it was sorted for (see heldVisibleSongs), and the group
+ * each song was sorted into under 全部, so a row whose status changes stays in its group.
+ */
+type HeldOrder = { key: string; ids: string[]; sections: SongSectionMap };
+
+/** The heading of a group of the list under 全部. */
+const sectionLabel = (key: SongSectionKey): string => (key === "busy" ? "處理中" : practiceStatusLabel(key));
 
 const hostnameFromOrigin = (origin: string): string => {
   const match = origin.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(\[[^\]]+\]|[^:/?#]+)/);
@@ -346,6 +356,8 @@ export function LibraryApp() {
   const [searchText, setSearchText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [heldOrder, setHeldOrder] = useState<HeldOrder | null>(null);
+  // 不練了 starts folded under 全部; a search or a list of nothing but archived songs opens it whatever this says.
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [importFolderId, setImportFolderId] = useState<string | null>(null);
   const [showManageFolders, setShowManageFolders] = useState(false);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
@@ -1031,14 +1043,23 @@ export function LibraryApp() {
   // change on a card moves no card. A new folder, pill or search (a new listKey), an import and a reload
   // sort the list again; heldOrder is then re-taken from that sort by the effect below.
   const activeHeldIds = heldOrder && heldOrder.key === listKey ? heldOrder.ids : null;
+  const activeHeldSections = heldOrder && heldOrder.key === listKey ? heldOrder.sections : null;
   const visibleSongs = useMemo(
     () => heldVisibleSongs(songs, listFilter, assignments, { folders: folderList, shownIds: activeHeldIds }),
     [activeHeldIds, assignments, folderList, listFilter, songs],
   );
   useEffect(() => {
     if (!libraryLoaded || activeHeldIds) return;
-    setHeldOrder({ key: listKey, ids: songOrderIds(visibleSongs) });
+    setHeldOrder({ key: listKey, ids: songOrderIds(visibleSongs), sections: songSectionKeys(visibleSongs) });
   }, [activeHeldIds, libraryLoaded, listKey, visibleSongs]);
+  // Under 全部 the list is groups (processing, 練習中, 待練, 不練了), each row in the group it was sorted into.
+  const sections = useMemo(
+    () => (practiceFilter === "all" ? sectionSongs(visibleSongs, activeHeldSections) : []),
+    [activeHeldSections, practiceFilter, visibleSongs],
+  );
+  const archivedExpanded = archivedOpen
+    || searchQuery.trim() !== ""
+    || (sections.length > 0 && sections.every((section) => section.key === "archived"));
   // The pills count the songs in this folder that match the search; the folder buttons count every song.
   const practiceCounts = useMemo(
     () => countPractice(songs, { folder: folderSelection, query: searchQuery }, assignments, folderList),
@@ -1235,6 +1256,24 @@ export function LibraryApp() {
     </ErrorBoundary>
   );
 
+  // `impliedStatus`: the practice status the row's place in the list tells (see LibrarySongCard).
+  const renderSongCard = (song: SongManifest, impliedStatus: PracticeStatus | null) => (
+    <LibrarySongCard
+      key={song.id}
+      song={song}
+      canWrite={canWrite}
+      locked={anyTaskRunning}
+      busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
+      opening={openingSongId === song.id}
+      impliedStatus={impliedStatus}
+      folders={folderList}
+      folderId={songFolderId(song.id, assignments, folderList)}
+      menuOpen={menuSongId === song.id}
+      onOpen={() => void openImportedSong(song)}
+      onOpenMenu={() => openSongMenu(song.id)}
+    />
+  );
+
   const menuSong = menuSongId ? songs.find((song) => song.id === menuSongId) ?? null : null;
   const showHelpDialog = () => { setMoreMenuOpen(false); setShowHelp(true); };
   const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
@@ -1287,7 +1326,7 @@ export function LibraryApp() {
           <button className="primary-button" disabled={pairing || pairingInput.length !== 6}>{pairing ? "正在配對…" : "配對並開啟曲庫"}</button>
         </form>}
 
-        {libraryLoaded && !pairingRequired && (songs.length > 0 || folderList.length > 0) && (
+        {libraryLoaded && !pairingRequired && folderList.length > 0 && (
           <LibraryFolderBar
             folders={folderList}
             counts={folderSongCounts}
@@ -1309,10 +1348,51 @@ export function LibraryApp() {
             practiceFilter={practiceFilter}
             practiceCounts={practiceCounts}
             onPracticeFilter={setPracticeFilter}
+            onManageFolders={folderList.length === 0 && canWrite ? openManageFolders : undefined}
+            busy={anyTaskRunning}
           />
         )}
 
-        {libraryLoaded && !pairingRequired && <div className="song-grid">
+        {libraryLoaded && !pairingRequired && sections.length > 0 && (
+          <div className="song-sections">
+            {sections.map((section) => {
+              const folded = section.key === "archived" && !archivedExpanded;
+              return (
+                <section className="song-section" key={section.key} data-section={section.key}>
+                  <h2 className="song-section-title">
+                    {section.key === "archived" ? (
+                      <button
+                        type="button"
+                        className="song-section-toggle"
+                        aria-expanded={!folded}
+                        aria-controls={folded ? undefined : "song-section-archived"}
+                        onClick={() => setArchivedOpen(!archivedExpanded)}
+                      >
+                        <svg className="song-section-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                          <path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <span>{sectionLabel(section.key)}</span>{" "}
+                        <span className="song-section-count">{section.songs.length}</span>
+                      </button>
+                    ) : (
+                      <>
+                        <span>{sectionLabel(section.key)}</span>{" "}
+                        <span className="song-section-count">{section.songs.length}</span>
+                      </>
+                    )}
+                  </h2>
+                  {!folded && (
+                    <div className="song-grid" id={`song-section-${section.key}`}>
+                      {section.songs.map((song) => renderSongCard(song, section.key === "busy" ? null : section.key))}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+
+        {libraryLoaded && !pairingRequired && sections.length === 0 && <div className="song-grid">
           {!songs.length && <LibraryEmptyLibraryCard canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
           {songs.length > 0 && !visibleSongs.length && (
@@ -1328,21 +1408,7 @@ export function LibraryApp() {
             />
           )}
 
-          {visibleSongs.map((song) => (
-            <LibrarySongCard
-              key={song.id}
-              song={song}
-              canWrite={canWrite}
-              locked={anyTaskRunning}
-              busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
-              opening={openingSongId === song.id}
-              folders={folderList}
-              folderId={songFolderId(song.id, assignments, folderList)}
-              menuOpen={menuSongId === song.id}
-              onOpen={() => void openImportedSong(song)}
-              onOpenMenu={() => openSongMenu(song.id)}
-            />
-          ))}
+          {visibleSongs.map((song) => renderSongCard(song, practiceFilter === "all" ? null : practiceFilter))}
         </div>}
       </section>
 

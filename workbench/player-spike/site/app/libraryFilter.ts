@@ -9,6 +9,7 @@ import {
   normalizePracticeStatus,
   practiceStatusRank,
   type PracticeFilter,
+  type PracticeStatus,
 } from "./practiceStatus";
 
 /** "all" shows every song, "unfiled" the songs in no folder, anything else is a folder id. */
@@ -204,6 +205,52 @@ export function sortSongs<S extends ListedSong>(songs: readonly S[], frozenOrder
 /** The ids of songs in display order: store this to freeze the order later. */
 export function songOrderIds(songs: readonly ListedSong[]): string[] {
   return songs.map((song) => song.id);
+}
+
+/** A group of the list under 全部: songs being processed, then one group per practice status. */
+export type SongSectionKey = "busy" | PracticeStatus;
+
+/** The groups in the order they are shown. */
+export const SONG_SECTION_ORDER: readonly SongSectionKey[] = ["busy", "practicing", "todo", "archived"];
+
+/** Song id to the group it was sorted into. */
+export type SongSectionMap = Readonly<Record<string, SongSectionKey>>;
+
+/** The group a song belongs in right now: processing songs first, the rest by practice status. */
+export function songSectionKey(song: ListedSong): SongSectionKey {
+  return BUSY_SONG_STATUSES.has(song.status ?? "") ? "busy" : normalizePracticeStatus(song.practiceStatus);
+}
+
+/** The group of each song as the list stands: store this with the order, so a held row keeps its group. */
+export function songSectionKeys(songs: readonly ListedSong[]): SongSectionMap {
+  const keys: Record<string, SongSectionKey> = {};
+  for (const song of songs) keys[song.id] = songSectionKey(song);
+  return keys;
+}
+
+export type SongSection<S extends ListedSong> = { key: SongSectionKey; songs: S[] };
+
+/**
+ * Split the visible list (already in display order) into its groups, in SONG_SECTION_ORDER, leaving
+ * out the empty ones.  A song named in `held` stays in the group it was sorted into, whatever its
+ * status is now; one that is not named (it arrived after the order was held) goes into the group its
+ * current state gives, after the songs already there.  Within a group the list order is kept.
+ */
+export function sectionSongs<S extends ListedSong>(
+  songs: readonly S[],
+  held?: SongSectionMap | null,
+): SongSection<S>[] {
+  const groups = new Map<SongSectionKey, S[]>();
+  for (const song of songs) {
+    const key = held && hasOwn(held, song.id) ? held[song.id] : songSectionKey(song);
+    const group = groups.get(key);
+    if (group) group.push(song);
+    else groups.set(key, [song]);
+  }
+  return SONG_SECTION_ORDER.flatMap((key) => {
+    const group = groups.get(key);
+    return group ? [{ key, songs: group }] : [];
+  });
 }
 
 /** Filter then sort: the cards to show.  Pass `frozenOrder` to keep cards where they were. */

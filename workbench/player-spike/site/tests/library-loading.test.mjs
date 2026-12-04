@@ -521,11 +521,28 @@ test("a failed practice status update explains itself instead of leaving the scr
   assert.ok(message, "the failure should say what to check on the PC");
 });
 
-test("library orders practicing first, dims archived, and filters by practice status", async () => {
+/** All the text under a node, as a screen reader would read it (an svg or an empty element adds none). */
+const textOf = (node) => {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  return textOf(node.props?.children);
+};
+/** The groups the list shows under 全部, in order: the group's key, its heading text and the titles of its rows. */
+const sectionsIn = (tree) => findElements(tree, (node) => node.type === "section" && node.props?.className === "song-section").map((section) => ({
+  key: section.props["data-section"],
+  heading: textOf(findElement(section, (node) => node.type === "h2")),
+  titles: findElements(section, (node) => node.type === "article").map(rowTitle),
+}));
+const archivedToggle = (tree) => findElement(tree, (node) => node.type === "button" && node.props?.className === "song-section-toggle");
+const rowIn = (tree, title) => findElement(tree, (node) => node.type === "article" && rowTitle(node) === title);
+
+test("library groups songs by practice status under 全部, folds 不練了, dims it once open, and filters by practice status", async () => {
   const songs = [
     { ...reviewedSong, id: "archived-1", title: "不練曲", practiceStatus: "archived" },
     { ...reviewedSong, id: "todo-1", title: "待練曲", practiceStatus: undefined },
     { ...reviewedSong, id: "practicing-1", title: "練習曲", practiceStatus: "practicing" },
+    { ...reviewedSong, id: "busy-1", title: "辨識中曲", status: "recognizing", statusText: "正在辨識", practiceStatus: undefined, musicXml: null },
   ];
   const library = await renderLibrary({
     handleRequest: async (url) => {
@@ -536,35 +553,125 @@ test("library orders practicing first, dims archived, and filters by practice st
   await settled();
   const loaded = library.rerender();
 
-  const cardTitles = (tree) => {
-    const titles = [];
-    const walk = (node) => {
-      if (!node || typeof node !== "object") return;
-      if (Array.isArray(node)) { node.forEach(walk); return; }
-      if (node.type === "article" && String(node.props?.className ?? "").includes("song-card")) {
-        const title = rowTitle(node);
-        if (title) titles.push({ title, className: node.props.className });
-      }
-      walk(node.props?.children);
-    };
-    walk(tree);
-    return titles;
-  };
-
   assert.deepEqual(
-    cardTitles(loaded).map((item) => item.title),
-    ["練習曲", "待練曲", "不練曲"],
-    "practicing songs appear first and archived songs last",
+    sectionsIn(loaded),
+    [
+      { key: "busy", heading: "處理中 1", titles: ["辨識中曲"] },
+      { key: "practicing", heading: "練習中 1", titles: ["練習曲"] },
+      { key: "todo", heading: "待練 1", titles: ["待練曲"] },
+      { key: "archived", heading: "不練了 1", titles: [] },
+    ],
+    "processing songs first, then practicing, to-practice and archived, with their counts; 不練了 is folded",
   );
-  assert.match(cardTitles(loaded)[2].className, /\bis-archived\b/);
+  const toggle = archivedToggle(loaded);
+  assert.equal(toggle.props["aria-expanded"], false);
+  assert.equal(findElement(loaded, (node) => node.props?.id === "song-section-archived"), null, "a folded group renders no grid");
+  assert.equal(findElements(loaded, (node) => node.type === "h2" && node.props?.className === "song-section-title").length, 4, "each heading is a real h2");
+  assert.equal(findElements(loaded, (node) => node.type === "h3").length, 3, "the row titles are h3");
 
-  const filterBar = findElement(loaded, (node) => node.props?.className === "practice-filter-bar");
-  const practicingFilter = findElement(filterBar, (node) => (
-    node.type === "button" && findByText(node, "練習中")
-  ));
-  practicingFilter.props.onClick();
+  assert.equal(rowChip(rowIn(loaded, "練習曲")), null, "a row in its own group has no chip");
+  assert.equal(rowChip(rowIn(loaded, "待練曲")), null);
+  assert.equal(rowChip(rowIn(loaded, "辨識中曲")).props.children, "處理中", "a song being processed always says so");
+
+  toggle.props.onClick();
+  const opened = library.rerender();
+  assert.equal(archivedToggle(opened).props["aria-expanded"], true);
+  assert.equal(archivedToggle(opened).props["aria-controls"], "song-section-archived");
+  assert.deepEqual(sectionsIn(opened).find((section) => section.key === "archived").titles, ["不練曲"]);
+  assert.match(rowIn(opened, "不練曲").props.className, /\bis-archived\b/);
+  assert.equal(rowChip(rowIn(opened, "不練曲")), null);
+  archivedToggle(opened).props.onClick();
+  assert.deepEqual(sectionsIn(library.rerender()).find((section) => section.key === "archived").titles, [], "the button folds it again");
+
+  const pill = (label) => findElement(
+    findElement(library.rerender(), (node) => node.props?.className === "practice-filter-bar"),
+    (node) => node.type === "button" && findByText(node, label),
+  );
+  const flatTitles = (tree) => findElements(tree, (node) => node.type === "article").map(rowTitle);
+  pill("練習中").props.onClick();
   const filtered = library.rerender();
-  assert.deepEqual(cardTitles(filtered).map((item) => item.title), ["練習曲"]);
+  assert.deepEqual(flatTitles(filtered), ["練習曲"]);
+  assert.deepEqual(sectionsIn(filtered), [], "under a pill the list is one flat grid");
+  assert.equal(findElement(filtered, (node) => node.type === "h2" && node.props?.className === "song-section-title"), null, "with no headings");
+  assert.equal(archivedToggle(filtered), null);
+  assert.equal(rowChip(rowIn(filtered, "練習曲")), null, "a row matching the pill has no chip");
+
+  pill("不練了").props.onClick();
+  const archivedOnly = library.rerender();
+  assert.deepEqual(flatTitles(archivedOnly), ["不練曲"], "the 不練了 pill lists them without folding");
+  assert.equal(rowChip(rowIn(archivedOnly, "不練曲")), null);
+});
+
+test("the 不練了 group opens by itself while a search is typed and when nothing else is listed", async () => {
+  const songs = [
+    { ...reviewedSong, id: "archived-1", title: "不練曲", practiceStatus: "archived" },
+    { ...reviewedSong, id: "todo-1", title: "待練曲", practiceStatus: "todo" },
+  ];
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse({ songs, canWrite: true }) : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const archivedTitles = (tree) => sectionsIn(tree).find((section) => section.key === "archived")?.titles;
+  assert.deepEqual(archivedTitles(library.rerender()), [], "folded at first");
+
+  const search = () => findElement(library.rerender(), (node) => node.type === "input" && node.props.type === "search");
+  search().props.onChange({ currentTarget: { value: "不練" }, nativeEvent: { isComposing: false } });
+  let tree = library.rerender();
+  assert.deepEqual(archivedTitles(tree), ["不練曲"], "a search for an archived title shows it");
+  assert.equal(archivedToggle(tree).props["aria-expanded"], true, "the button stays and shows it open");
+  assert.deepEqual(sectionsIn(tree).map((section) => section.key), ["archived"]);
+
+  findElement(tree, (node) => node.type === "button" && node.props?.className === "search-clear").props.onClick();
+  tree = library.rerender();
+  assert.deepEqual(archivedTitles(tree), [], "clearing the search folds it again");
+  assert.deepEqual(sectionsIn(tree).map((section) => section.key), ["todo", "archived"]);
+});
+
+test("a list of nothing but archived songs shows them without folding", async () => {
+  const songs = [{ ...reviewedSong, id: "archived-1", title: "不練曲", practiceStatus: "archived" }];
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse({ songs, canWrite: true }) : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  assert.deepEqual(sectionsIn(tree), [{ key: "archived", heading: "不練了 1", titles: ["不練曲"] }]);
+  assert.equal(archivedToggle(tree).props["aria-expanded"], true);
+});
+
+test("a song that finishes processing stays in the processing group and shows its practice status as a chip", async () => {
+  let finished = false;
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") {
+        return jsonResponse({
+          songs: [
+            { ...reviewedSong, id: "ready", title: "完成曲" },
+            finished
+              ? { ...reviewedSong, id: "later", title: "後完成的曲", practiceStatus: "practicing" }
+              : { ...reviewedSong, id: "later", title: "後完成的曲", status: "recognizing", statusText: "正在辨識", practiceStatus: "practicing", musicXml: null },
+          ],
+          canWrite: true,
+        });
+      }
+      if (target.endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  let tree = library.rerender();
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["busy", ["後完成的曲"]], ["todo", ["完成曲"]]]);
+
+  // Opening a score and going back lists the library again, now with the second song done.
+  finished = true;
+  openSongButton(rowIn(tree, "完成曲")).props.onClick();
+  await settledAfterPaint();
+  findElement(library.rerender(), (node) => node.type === library.practicePlayerType).props.onBack();
+  await settled();
+  tree = library.rerender();
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["busy", ["後完成的曲"]], ["todo", ["完成曲"]]], "the finished song keeps its place");
+  assert.equal(rowChip(rowIn(tree, "後完成的曲")).props.children, "練習中", "it shows the status the group does not tell");
+  assert.equal(rowChip(rowIn(tree, "完成曲")), null);
 });
 
 test("a practice status save started in the player blocks overlapping card saves after going back", async () => {
@@ -1244,6 +1351,8 @@ test("a practice status change on a card moves and hides no card until the list 
   await settled();
   let tree = library.rerender();
   assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"]);
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["practicing", ["曲 a", "曲 b"]], ["todo", ["曲 c"]]]);
+  assert.equal(rowChip(rowIn(tree, "曲 a")), null, "no chip while the status is the group's");
 
   cardStatusButton(library, "曲 a", "不練了").props.onClick();
   await settled();
@@ -1251,7 +1360,9 @@ test("a practice status change on a card moves and hides no card until the list 
   assert.equal(statuses.a, "archived");
   assert.equal(sheetNodeIn(tree), null, "choosing a status closes the sheet");
   assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"], "the changed card keeps its place");
-  assert.ok(findByText(rowChip(findElement(tree, (node) => node.type === "article" && rowTitle(node) === "曲 a")), "不練了"), "its chip follows");
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["practicing", ["曲 a", "曲 b"]], ["todo", ["曲 c"]]], "and its group");
+  assert.ok(findByText(rowChip(rowIn(tree, "曲 a")), "不練了"), "its chip shows the new status");
+  assert.equal(rowChip(rowIn(tree, "曲 b")), null);
   assert.equal(cardStatusButton(library, "曲 a", "不練了").props["aria-pressed"], true);
   tree = library.rerender();
   const toast = toastNode(tree);
@@ -1268,10 +1379,16 @@ test("a practice status change on a card moves and hides no card until the list 
   await settled();
   tree = library.rerender();
   assert.deepEqual(cardTitlesIn(tree), ["曲 b"], "still shown although it no longer matches");
+  assert.ok(findByText(rowChip(rowIn(tree, "曲 b")), "待練"), "with the status it has now as its chip");
 
   pill(tree, "全部").props.onClick();
   tree = library.rerender();
-  assert.deepEqual(cardTitlesIn(tree), ["曲 b", "曲 c", "曲 a"], "a new filter sorts again");
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["todo", ["曲 b", "曲 c"]], ["archived", []]], "a new filter sorts again; 不練了 is folded");
+  assert.equal(rowChip(rowIn(tree, "曲 b")), null, "a row in its own group has no chip again");
+  archivedToggle(tree).props.onClick();
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["曲 b", "曲 c", "曲 a"]);
+  assert.equal(rowChip(rowIn(tree, "曲 a")), null);
 });
 
 test("folders: the remembered folder is restored, the folder buttons count every song and the search waits for the IME", async () => {
@@ -1294,6 +1411,9 @@ test("folders: the remembered folder is restored, the folder buttons count every
   assert.ok(findByText(folderChip(tree, "全部"), 3));
   assert.ok(findByText(folderChip(tree, "獨奏"), 1));
   assert.ok(findByText(folderChip(tree, "未分類"), 0));
+  assert.ok(findElement(tree, (node) => node.props?.className === "folder-bar"), "with folders the folder row is there");
+  assert.ok(findElement(tree, (node) => node.type === "button" && node.props.className === "manage-folders-button"), "with its own 管理資料夾");
+  assert.equal(findElement(tree, (node) => node.props?.className === "manage-folders-quiet"), null, "so the filter row has none");
 
   const search = () => findElement(library.rerender(), (node) => node.type === "input" && node.props.type === "search");
   search().props.onCompositionStart();
@@ -1318,7 +1438,7 @@ test("folders: the remembered folder is restored, the folder buttons count every
   assert.equal(storage.values["library-folder"], "all", "choosing a folder is remembered");
 });
 
-test("folders: a remembered folder that is gone falls back to 全部; no folders means no folder menus", async () => {
+test("folders: a remembered folder that is gone falls back to 全部; no folders means no folder row and no folder menus", async () => {
   const library = await renderLibrary({
     storage: memoryStorage({ "library-folder": "cccccccccccccccc" }),
     handleRequest: async (url) => (String(url) === "/api/songs"
@@ -1327,11 +1447,33 @@ test("folders: a remembered folder that is gone falls back to 全部; no folders
   });
   await settled();
   const tree = library.rerender();
-  assert.equal(folderChip(tree, "全部").props["aria-pressed"], true);
-  assert.equal(folderChip(tree, "未分類"), null, "未分類 appears once a folder exists");
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"], "the gone folder shows every song");
+  assert.equal(findElement(tree, (node) => node.props?.className === "folder-bar"), null, "no folders: no folder row, so no lone 全部 beside the pills");
+  assert.equal(folderChip(tree, "全部"), null);
+  assert.equal(findByText(tree, "練習狀態"), null, "the pills carry no label of their own");
+  assert.equal(findElement(tree, (node) => node.props?.["aria-label"] === "依練習狀態篩選曲目").props.role, "group", "but the group keeps its name");
   assert.equal(findElement(openSheetByTitle(library, "曲一"), (node) => node.type === "select"), null, "no folders: the sheet has no folder field");
   assert.equal(findElement(tree, (node) => node.props?.className === "song-row-meta" && String(node.props.children).includes("未分類")), null, "and the row names no folder");
-  assert.ok(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"));
+  const filterRow = findElement(tree, (node) => String(node.props?.className ?? "").startsWith("filter-row"));
+  const manage = findElement(filterRow, (node) => node.type === "button" && node.props.children === "管理資料夾");
+  assert.ok(manage, "管理資料夾 stays reachable, in the filter row");
+  assert.equal(manage.props.className, "manage-folders-quiet");
+  assert.notEqual(manage.props.disabled, true);
+  manage.props.onClick();
+  assert.ok(findElement(library.rerender(), (node) => node.props?.className === "manage-folders-modal"), "and opens the folder dialog");
+});
+
+test("folders: with no folders a read-only device has neither a folder row nor 管理資料夾", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: false })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  assert.equal(findElement(tree, (node) => node.props?.className === "folder-bar"), null);
+  assert.equal(findElement(tree, (node) => node.type === "button" && node.props.children === "管理資料夾"), null);
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
 });
 
 test("folders: a card's folder menu moves the song through the API and the card stays put", async () => {
@@ -1454,7 +1596,7 @@ test("a row says something about its song only while it is processing, failed or
   const chipText = (title) => rowChip(row(title)).props.children;
 
   assert.equal(notes("完成曲").length, 0, "a ready song says nothing besides its title and small line");
-  assert.equal(chipText("完成曲"), "待練");
+  assert.equal(rowChip(row("完成曲")), null, "and has no chip: its status is its group's");
   assert.equal(findElement(row("完成曲"), (node) => node.props?.className === "processing-line"), null);
 
   assert.equal(chipText("辨識中的曲"), "處理中");

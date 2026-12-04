@@ -1,12 +1,14 @@
 import type { Page } from "@playwright/test";
 import {
-  backToLibrary, expect, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, openSongMenu, scratchSong,
-  serverSong, songCard, songMenuButton, statusChip, test, type FixtureSong,
+  backToLibrary, expect, expectKnownIssue, isTouchProject, openArchivedSection, openDrawerTab, openLibrary, openSong, openSongMenu,
+  scratchSong, serverSong, songCard, songMenuButton, songSection, statusChip, test, type FixtureSong,
 } from "./fixtures";
 
 // Changing a song's practice status writes to the server. Each test uses the
 // scratch song of its own project (see scratchSong), so projects can run in parallel.
-// Every scratch song starts as "practicing" (練習中).
+// Every scratch song starts as "practicing" (練習中). Under 全部 the list is groups by status and a row has a chip
+// only when its status is not its group's: a row just changed stays where it is (BUG-4) and shows the new status as its
+// chip; after a reload it is sorted into the group of its status and has no chip.
 
 const sheetStatusButton = (page: Page, song: FixtureSong, label: string) => (
   page.getByRole("dialog", { name: song.title, exact: true }).getByRole("group", { name: `${song.title} 練習狀態`, exact: true }).getByRole("button", { name: label, exact: true })
@@ -16,9 +18,13 @@ const filterButton = (page: Page, label: string) => (
   page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).getByRole("button", { name: new RegExp(`^${label}`) })
 );
 
-/** The row's chip and, in the ⋯ sheet, the pressed button both show the status; the sheet is closed again afterwards. */
-async function expectCardStatus(page: Page, song: FixtureSong, label: string): Promise<void> {
-  await expect(statusChip(page, song), "the row's chip").toHaveText(label);
+/**
+ * The ⋯ sheet's pressed button shows the status; the sheet is closed again afterwards. The row's chip says the status
+ * when `chip` is true (the row sits in another status's group), and there is none when it is false.
+ */
+async function expectCardStatus(page: Page, song: FixtureSong, label: string, chip: boolean): Promise<void> {
+  if (chip) await expect(statusChip(page, song), "the row's chip").toHaveText(label);
+  else await expect(statusChip(page, song), "the row has no chip").toHaveCount(0);
   await openSongMenu(page, song);
   for (const other of ["練習中", "待練", "不練了"]) {
     await expect(sheetStatusButton(page, song, other), `${other} in the sheet`).toHaveAttribute("aria-pressed", other === label ? "true" : "false");
@@ -39,16 +45,23 @@ test("practice status changed in a song's ⋯ sheet is saved and filters follow 
   expectKnownIssue(testInfo, "card-practice-status");
   const song = scratchSong(testInfo, "status-card");
   await openLibrary(page);
-  await expectCardStatus(page, song, "練習中");
+  await expect(songSection(page, "practicing").locator(songCard(page, song))).toBeVisible();
+  await expectCardStatus(page, song, "練習中", false);
 
   await openSongMenu(page, song);
   await sheetStatusButton(page, song, "不練了").click();
   await expect(page.getByRole("dialog", { name: song.title, exact: true }), "choosing closes the sheet").toBeHidden();
-  await expectCardStatus(page, song, "不練了");
+  // The row stays in its group and says what it is now.
+  await expect(songSection(page, "practicing").locator(songCard(page, song))).toBeVisible();
+  await expectCardStatus(page, song, "不練了", true);
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus, { message: "status on the server" }).toBe("archived");
 
+  // After a reload it is sorted into 不練了, which starts folded; opened, the row has no chip.
   await reloadLibrary(page);
-  await expectCardStatus(page, song, "不練了");
+  await expect(songCard(page, song)).toHaveCount(0);
+  await openArchivedSection(page);
+  await expect(songSection(page, "archived").locator(songCard(page, song))).toBeVisible();
+  await expectCardStatus(page, song, "不練了", false);
 
   // The filter row: the card is listed under its new status only.
   await filterButton(page, "不練了").click();
@@ -59,7 +72,8 @@ test("practice status changed in a song's ⋯ sheet is saved and filters follow 
   await filterButton(page, "待練").click();
   await expect(songCard(page, song)).toBeHidden();
   await filterButton(page, "全部").click();
-  await expect(songCard(page, song)).toBeVisible();
+  await openArchivedSection(page);
+  await expect(songSection(page, "archived").locator(songCard(page, song))).toBeVisible();
 });
 
 /**
@@ -77,11 +91,14 @@ async function changeStatusInPlayer(page: Page, song: FixtureSong, reachSwitch: 
   await expect(group.getByRole("button", { name: "練習中", exact: true })).toHaveAttribute("aria-pressed", "false");
 
   await backToLibrary(page);
-  await expectCardStatus(page, song, "待練");
+  // The library came up with the song in 練習中 and holds still: it stays there, with its new status as a chip.
+  await expect(songSection(page, "practicing").locator(songCard(page, song))).toBeVisible();
+  await expectCardStatus(page, song, "待練", true);
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus, { message: "status on the server" }).toBe("todo");
 
   await reloadLibrary(page);
-  await expectCardStatus(page, song, "待練");
+  await expect(songSection(page, "todo").locator(songCard(page, song))).toBeVisible();
+  await expectCardStatus(page, song, "待練", false);
 }
 
 test("practice status changed in the player is saved and shown on the library card", async ({ page }, testInfo) => {

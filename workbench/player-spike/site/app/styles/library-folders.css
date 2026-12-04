@@ -41,6 +41,17 @@
 }
 .practice-filter-wrap { display: flex; align-items: center; gap: 10px; }
 .filter-row .practice-filter-bar { margin-bottom: 0; }
+/* With no folder row, 管理資料夾 is a quiet text button at the right end of this row; the search keeps the left, the pills sit beside the button. */
+.filter-row-end { display: flex; align-items: center; gap: 10px; }
+.filter-row.has-manage .filter-row-end { margin-left: auto; }
+.manage-folders-quiet {
+  flex: none; min-height: 40px; padding: 8px 6px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--teal-dark); font-size: 13px; font-weight: 800; white-space: nowrap;
+}
+.manage-folders-quiet:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+@media (hover: hover) {
+  .manage-folders-quiet:not(:disabled):hover { text-decoration: underline; }
+}
 
 /* The ⋯ sheet of a song: a small dialog, rising from the bottom edge on the phone. */
 .song-sheet {
@@ -173,6 +184,12 @@
 }
 .library-app[data-layout="mobile"] .filter-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 16px; }
 .library-app[data-layout="mobile"] .search-box { flex: none; width: 100%; min-width: 0; }
+.library-app[data-layout="mobile"] .filter-row-end { display: contents; }
+/* With 管理資料夾 in this row it shares the search's line, and the pills take the line below. */
+.library-app[data-layout="mobile"] .filter-row.has-manage { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+.library-app[data-layout="mobile"] .filter-row.has-manage .search-box { grid-column: 1; grid-row: 1; }
+.library-app[data-layout="mobile"] .filter-row.has-manage .manage-folders-quiet { grid-column: 2; grid-row: 1; }
+.library-app[data-layout="mobile"] .filter-row.has-manage .practice-filter-wrap { grid-column: 1 / -1; grid-row: 2; }
 .library-app[data-layout="mobile"] .practice-filter-bar { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 6px; }
 .library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px 9px; gap: 5px; justify-content: center; }
 .library-app[data-layout="mobile"] .practice-filter-pill b { min-width: 18px; padding: 1px 5px; }

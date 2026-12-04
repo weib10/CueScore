@@ -1,7 +1,8 @@
 import type { Page } from "@playwright/test";
 import {
-  expect, expectKnownIssue, fixtureFolder, folderButton, openLibrary, openSongMenu, practicePill, scratchSong, serverSong, songCard,
-  songMenuButton, songWithPages, statusChip, test, type FixtureSong,
+  expect, expectKnownIssue, fixtureFolder, folderButton, horizontalScrollers, isTouchProject, openArchivedSection, openLibrary, openSongMenu,
+  practicePill, rewriteSongsResponse, scratchSong, serverSong, songCard, songMenuButton, songSection, songWithPages, statusChip, test,
+  type FixtureSong,
 } from "./fixtures";
 
 // The folder row, the search and BUG-4, in every project. Nothing here changes folders.json:
@@ -149,13 +150,16 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   await openLibrary(page);
   await folderButton(page, "合奏 A").click();
   await expect(songCard(page, song)).toBeVisible();
+  await expect(songSection(page, "practicing").locator(songCard(page, song)), "the song starts in the 練習中 group").toBeVisible();
+  await expect(statusChip(page, song), "and has no chip there").toHaveCount(0);
   // Scroll the card to the middle of the screen, the way a finger reaches it.
   await songCard(page, song).evaluate((card) => window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3));
   await songMenuButton(page, song).scrollIntoViewIfNeeded();
   const before = await layoutSnapshot(page);
 
   await chooseStatus(page, song, "不練了");
-  await expect(statusChip(page, song)).toHaveText("不練了");
+  await expect(statusChip(page, song), "the new status shows as the chip").toHaveText("不練了");
+  await expect(songSection(page, "practicing").locator(songCard(page, song)), "in the group it was sorted into").toBeVisible();
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   // The toast: floating, letting taps through, and gone by itself.
   const toast = page.locator(".library-toast");
@@ -171,21 +175,75 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   // Under a pill, a card that no longer matches stays until the filter changes.
   await practicePill(page, "不練了").click();
   await expect(songCard(page, song)).toBeVisible();
+  await expect(statusChip(page, song), "it is what the pill shows: no chip").toHaveCount(0);
   await songMenuButton(page, song).scrollIntoViewIfNeeded();
   const underPill = await layoutSnapshot(page);
   await chooseStatus(page, song, "練習中");
-  await expect(statusChip(page, song)).toHaveText("練習中");
+  await expect(statusChip(page, song), "no longer what the pill shows: a chip").toHaveText("練習中");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("practicing");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
   expect(await layoutSnapshot(page), "the row stays under 不練了 for now").toEqual(underPill);
 
-  // A new filter sorts again: back under 全部 and archived once more, the card follows the practicing etude.
+  // A new filter sorts again: back under 全部 and archived once more, the card moves to 不練了 after the practicing etude.
   await practicePill(page, "全部").click();
+  await expect(songSection(page, "practicing").locator(songCard(page, song)), "sorted again: in the 練習中 group").toBeVisible();
+  await expect(statusChip(page, song)).toHaveCount(0);
   await chooseStatus(page, song, "不練了");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
+  await expect(songSection(page, "practicing").locator(songCard(page, song)), "still in place until the filter changes").toBeVisible();
   await folderButton(page, "全部").click();
   await folderButton(page, "合奏 A").click();
+  await expect(songCard(page, song), "sorted into 不練了, which is folded").toHaveCount(0);
+  await openArchivedSection(page);
+  await expect(songSection(page, "archived").locator(songCard(page, song))).toBeVisible();
+  await expect(statusChip(page, song), "in its own group it has no chip").toHaveCount(0);
   const titles = await cardTitles(page);
   expect(titles.indexOf(song.title), "sorted after the practicing etude").toBeGreaterThan(titles.indexOf(etude.title));
+});
+
+test("with no folders there is no folder row, and 管理資料夾 sits at the right end of the filter row", async ({ page }, testInfo) => {
+  // The library as it is without folders: the real songs, an empty folders object (nothing is written).
+  await rewriteSongsResponse(page, (body) => { body.folders = { schemaVersion: 1, folders: [], assignments: {} }; });
+  await openLibrary(page);
+  await expect(page.locator(".folder-bar")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "依資料夾篩選曲目", exact: true })).toHaveCount(0);
+  await expect(folderButton(page, "全部"), "no lone 全部 chip next to the status pills").toHaveCount(0);
+  // The pills carry no label of their own, but the group keeps its name.
+  await expect(page.locator(".filter-label")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true })).toBeVisible();
+
+  const manage = page.locator(".filter-row").getByRole("button", { name: "管理資料夾", exact: true });
+  await expect(manage).toBeVisible();
+  await expect(page.getByRole("button", { name: "管理資料夾", exact: true }), "the only one").toHaveCount(1);
+  const style = await manage.evaluate((element) => {
+    const computed = getComputedStyle(element);
+    return { border: computed.borderTopWidth, background: computed.backgroundColor };
+  });
+  expect(style, "a quiet text button: no border, no fill").toEqual({ border: "0px", background: "rgba(0, 0, 0, 0)" });
+  const box = (await manage.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.x >= 0 && box.x + box.width <= viewport.width, "管理資料夾 is on screen").toBe(true);
+  if (isTouchProject(testInfo)) expect(box.height, "a 44px tap target on the iPad and phone").toBeGreaterThanOrEqual(44);
+  const pills = (await page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).boundingBox())!;
+  const search = (await page.getByRole("searchbox", { name: "搜尋曲名" }).boundingBox())!;
+  if (testInfo.project.name.endsWith("-phone")) {
+    // The phone: the search and the button share a line, the pills take the next.
+    expect(Math.abs(box.y + box.height / 2 - (search.y + search.height / 2)), "on the search's line").toBeLessThanOrEqual(8);
+    expect(pills.y, "the pills below").toBeGreaterThan(search.y + search.height - 1);
+  } else {
+    expect(box.x, "right of the pills").toBeGreaterThanOrEqual(pills.x + pills.width - 1);
+    expect(box.x + box.width, "at the right end of the row").toBeGreaterThan(search.x + search.width);
+  }
+  expect(await horizontalScrollers(page), "the library").toEqual([]);
+
+  // It opens the dialog; opening and closing it writes nothing.
+  const writes: string[] = [];
+  page.on("request", (request) => { if (request.method() !== "GET") writes.push(request.url()); });
+  await manage.click();
+  const dialog = page.getByRole("dialog", { name: "我的資料夾" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes, "requests that change anything").toEqual([]);
 });

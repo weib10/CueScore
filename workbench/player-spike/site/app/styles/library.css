@@ -28,19 +28,33 @@
 .practice-filter-pill.active { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
 .practice-filter-pill.active b { background: var(--teal); color: var(--on-accent); }
 /* The song list: one compact row per song (a stretched title button opens it, the chip tells the practice status, ⋯ opens the sheet). */
-.song-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 10px 14px; }
+.song-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 14px; }
 .song-grid > .empty-card { grid-column: 1 / -1; }
-.song-card { position: relative; border: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); background: var(--dark-panel, rgba(255, 254, 251, .96)); }
+/* Under 全部 the list is groups, each a small muted heading with its count and its own grid. The first heading sits
+   under the filter row's own margin; 不練了's heading is a button that folds its group. */
+.song-section { margin-top: 22px; }
+.song-section:first-child { margin-top: 0; }
+.song-section-title { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 13px; font-weight: 750; line-height: 1.4; }
+.song-section-count { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.song-section-toggle {
+  display: inline-flex; align-items: center; gap: 6px; margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; font: inherit; text-align: left;
+}
+.song-section-chevron { width: 12px; height: 12px; flex: none; }
+.song-section-toggle[aria-expanded="true"] .song-section-chevron { transform: rotate(90deg); }
+.song-section-toggle:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+/* The resting border is transparent: the row is told apart by its fill, and the 1px box stays so the hover border moves nothing. */
+.song-card { position: relative; border: 1px solid transparent; background: var(--dark-panel, rgba(255, 254, 251, .96)); }
 .song-card.is-archived {
   background: var(--dark-archived-surface, #f1f4f1);
-  border-color: var(--dark-border, rgba(24, 52, 61, .16));
   box-shadow: 0 3px 12px rgba(38, 59, 54, .04);
 }
 .song-row {
   display: grid; grid-template-columns: minmax(0, 1fr) 72px auto; align-items: center; column-gap: 8px;
   min-height: 64px; padding: 10px 6px 10px 16px; border-radius: 16px; box-shadow: 0 3px 12px rgba(38, 59, 54, .07);
 }
-.song-row-body { min-width: 0; display: grid; gap: 2px; }
+/* Body, chip and ⋯ each have their own column: a row without a chip (the usual one) keeps ⋯ in the last. */
+.song-row-body { grid-column: 1; grid-row: 1; min-width: 0; display: grid; gap: 2px; }
 .song-row-title { margin: 0; font-size: 16px; line-height: 1.3; }
 /* The padding gives the title a 44px tap area; the negative margin gives it back, so a one-line title does not make the row taller. */
 .song-row-open {
@@ -65,14 +79,14 @@
 .song-row .processing-line { margin-top: 3px; }
 .song-status { flex-shrink: 0; white-space: nowrap; padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; }
 /* A fixed width, so a status that changes (待練 to 練習中) never re-wraps the title: the rows hold still (BUG-4). */
-.song-row .song-status { width: 72px; padding: 5px 0; text-align: center; }
+.song-row .song-status { grid-column: 2; grid-row: 1; width: 72px; padding: 5px 0; text-align: center; }
 .song-status.practicing { color: var(--dark-success-text, #28653d); background: var(--dark-success-surface, #e2f3e6); }
 .song-status.todo { color: var(--dark-warning-text, #9a4e1f); background: var(--dark-warning-surface, #fff1df); }
 .song-status.archived { color: var(--muted); background: var(--dark-control, #e6ece9); }
 .song-status.busy { color: var(--dark-busy-text, #27656b); background: var(--dark-busy-surface, #e1f2f3); }
 .song-status.error { color: var(--dark-error-text, #943b31); background: var(--dark-error-surface, #fde7e4); }
 .song-row-more {
-  position: relative; z-index: 1; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 12px;
+  grid-column: 3; grid-row: 1; position: relative; z-index: 1; width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 12px;
   background: transparent; color: var(--ink); font-size: 22px; font-weight: 900; line-height: 1;
 }
 .song-row-more[aria-expanded="true"] { background: var(--dark-control, #e8eeea); }

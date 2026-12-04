@@ -1,13 +1,23 @@
 import type { LibraryFolder } from "../site/app/apiClient";
 import { BUSY_SONG_STATUSES } from "../site/app/libraryFilter";
-import { normalizePracticeStatus, practiceStatusLabel } from "../site/app/practiceStatus";
+import { normalizePracticeStatus, practiceStatusLabel, type PracticeStatus } from "../site/app/practiceStatus";
 import type { SongManifest } from "./songParser";
 
-function rowStatusChip(song: SongManifest, opening: boolean): { tone: string; label: string } {
+/**
+ * The chip a row carries, or null for none: what the row is doing (opening, failed, processing)
+ * always shows; the practice status shows only when it is not the one the row's position in the
+ * list already tells (`impliedStatus`: its group's status, or the selected pill's).
+ */
+function rowStatusChip(
+  song: SongManifest,
+  opening: boolean,
+  impliedStatus: PracticeStatus | null,
+): { tone: string; label: string } | null {
   if (opening) return { tone: "busy", label: "開啟中…" };
   if (song.status === "error" || song.status === "cancelled") return { tone: "error", label: "需要處理" };
   if (BUSY_SONG_STATUSES.has(song.status)) return { tone: "busy", label: "處理中" };
   const practiceStatus = normalizePracticeStatus(song.practiceStatus);
+  if (practiceStatus === impliedStatus) return null;
   return { tone: practiceStatus, label: practiceStatusLabel(practiceStatus) };
 }
 
@@ -22,6 +32,12 @@ type LibrarySongCardProps = {
   /** The busy message, given only when the running task is this row's. */
   busyMessage: string | null;
   opening: boolean;
+  /**
+   * The practice status the row's place in the list already tells: its group's under 全部, the selected
+   * pill's otherwise; null where the place says none (the group of songs being processed). A row whose
+   * status differs shows it as a chip.
+   */
+  impliedStatus: PracticeStatus | null;
   /** Every folder, in order; with none the row shows no folder name. */
   folders: readonly LibraryFolder[];
   /** The folder this song is in, or null for 未分類. */
@@ -34,9 +50,10 @@ type LibrarySongCardProps = {
 
 /**
  * One song in the library: a compact row. The title opens the song (the whole row is its tap
- * area); the practice status shows as one chip; ⋯ opens the song's sheet (LibrarySongSheet) with
- * everything else. A line of text appears only while the song is processing, failed or waits for
- * a choice. Holds no state.
+ * area); a chip appears only when the song is opening, processing or failed, or when its practice
+ * status is not the one its place in the list tells; ⋯ opens the song's sheet (LibrarySongSheet)
+ * with everything else. A line of text appears only while the song is processing, failed or waits
+ * for a choice. Holds no state.
  */
 export function LibrarySongCard({
   song,
@@ -44,6 +61,7 @@ export function LibrarySongCard({
   locked,
   busyMessage,
   opening,
+  impliedStatus,
   folders,
   folderId,
   menuOpen,
@@ -53,7 +71,7 @@ export function LibrarySongCard({
   const busy = BUSY_SONG_STATUSES.has(song.status);
   const failed = song.status === "error" || song.status === "cancelled";
   const practiceStatus = normalizePracticeStatus(song.practiceStatus);
-  const chip = rowStatusChip(song, opening);
+  const chip = rowStatusChip(song, opening, impliedStatus);
   const folderName = folders.find((folder) => folder.id === folderId)?.name ?? "未分類";
   const pageCount = song.pageUrls?.length ?? 0;
   const metaParts = [
@@ -83,7 +101,7 @@ export function LibrarySongCard({
         {needsPart && <p className="song-row-note is-warning">請在「⋯」選單選出總譜裡的 Clarinet 3 聲部</p>}
         {busy && <div className="processing-line"><span /></div>}
       </div>
-      <span className={`song-status ${chip.tone}`}>{chip.label}</span>
+      {chip && <span className={`song-status ${chip.tone}`}>{chip.label}</span>}
       {hasMenu && (
         <button
           type="button"

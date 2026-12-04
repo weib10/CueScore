@@ -12,6 +12,13 @@ type LibraryFilterBarProps = {
   /** Songs in the current folder that match the search, split by practice status. */
   practiceCounts: Record<PracticeFilter, number>;
   onPracticeFilter: (filter: PracticeFilter) => void;
+  /**
+   * Given only while there is no folder row (no folders yet) and the device may write: 管理資料夾 then
+   * sits at the right end of this row, so folders can still be made.
+   */
+  onManageFolders?: () => void;
+  /** A blocking task is running: 管理資料夾 is disabled. */
+  busy?: boolean;
 };
 
 function SearchIcon() {
@@ -23,7 +30,10 @@ function SearchIcon() {
   );
 }
 
-/** The title search and the practice-status pills, each pill with its count. Holds no state. */
+/**
+ * The title search and the practice-status pills, each pill with its count, and (with no folder row)
+ * the quiet 管理資料夾 button. Holds no state.
+ */
 export function LibraryFilterBar({
   searchText,
   onSearchInput,
@@ -33,9 +43,11 @@ export function LibraryFilterBar({
   practiceFilter,
   practiceCounts,
   onPracticeFilter,
+  onManageFolders,
+  busy = false,
 }: LibraryFilterBarProps) {
   return (
-    <div className="filter-row">
+    <div className={`filter-row${onManageFolders ? " has-manage" : ""}`}>
       <div className="search-box" role="search">
         <SearchIcon />
         <input
@@ -53,25 +65,27 @@ export function LibraryFilterBar({
         />
         {searchText && <button type="button" className="search-clear" aria-label="清除搜尋" onClick={onClearSearch}>✕</button>}
       </div>
-      <div className="practice-filter-wrap">
-        <span className="filter-label" aria-hidden="true">練習狀態</span>
-        <div className="practice-filter-bar" role="group" aria-label="依練習狀態篩選曲目">
-          {([
-            { value: "all" as const, label: "全部" },
-            ...PRACTICE_STATUS_OPTIONS,
-          ]).map((option) => (
-            <button
-              type="button"
-              key={option.value}
-              className={`practice-filter-pill${practiceFilter === option.value ? " active" : ""}`}
-              aria-pressed={practiceFilter === option.value}
-              onClick={() => onPracticeFilter(option.value)}
-            >
-              <span>{option.label}</span>
-              <b>{practiceCounts[option.value]}</b>
-            </button>
-          ))}
+      <div className="filter-row-end">
+        <div className="practice-filter-wrap">
+          <div className="practice-filter-bar" role="group" aria-label="依練習狀態篩選曲目">
+            {([
+              { value: "all" as const, label: "全部" },
+              ...PRACTICE_STATUS_OPTIONS,
+            ]).map((option) => (
+              <button
+                type="button"
+                key={option.value}
+                className={`practice-filter-pill${practiceFilter === option.value ? " active" : ""}`}
+                aria-pressed={practiceFilter === option.value}
+                onClick={() => onPracticeFilter(option.value)}
+              >
+                <span>{option.label}</span>
+                <b>{practiceCounts[option.value]}</b>
+              </button>
+            ))}
+          </div>
         </div>
+        {onManageFolders && <button type="button" className="manage-folders-quiet" disabled={busy} onClick={onManageFolders}>管理資料夾</button>}
       </div>
     </div>
   );
