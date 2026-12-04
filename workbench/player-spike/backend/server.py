@@ -2130,11 +2130,17 @@ def expand_multirest_measures(
     measures follow it.  The bar length comes from the meter and divisions in
     force at the marker; when either was never stated, or the bar is not a
     whole number of divisions, nothing is invented and the marker is left as
-    it is.  A marker that already holds a note is not touched.
+    it is.
 
-    Returns the ``id`` of every inserted measure.  They carry no ``width``
-    (the caller must not give them one) so that they fold into the marker's
-    printed rectangle.
+    homr 0.7.1 also writes the run already expanded: the marker holds a
+    whole-bar rest and N - 1 plain rest bars follow.  Those bars are printed
+    inside the marker's slot too, so they are reported like inserted ones, but
+    only when exactly N - 1 plain rest bars follow (a bar with attributes,
+    a barline or a direction is printed on its own).
+
+    Returns the ``id`` of every hidden measure (inserted or already there).
+    They carry no ``width`` (the caller must not give them one) so that they
+    fold into the marker's printed rectangle.
     """
     inserted: set[int] = set()
     # 0 means "not stated yet": read_measure_signature would invent 4/4.
@@ -2146,8 +2152,16 @@ def expand_multirest_measures(
                 measure = system[index]
                 signature = read_measure_signature(measure, signature)
                 count = _measure_multirest_count(measure)
-                if count < 2 or any(_local_name(item) == "note" for item in measure):
+                if count < 2:
                     index += 1
+                    continue
+                if any(_local_name(item) == "note" for item in measure):
+                    following = system[index + 1:index + count]
+                    if len(following) == count - 1 and all(_is_plain_rest_bar(item) for item in following):
+                        inserted.update(id(item) for item in following)
+                        index += count
+                    else:
+                        index += 1
                     continue
                 divisions, beats, beat_type = signature
                 bar = 0
@@ -2174,6 +2188,14 @@ def expand_multirest_measures(
                     system[index + count - 1].append(item)
                 index += count
     return inserted
+
+
+def _is_plain_rest_bar(measure: ET.Element) -> bool:
+    """One rest note and nothing printed of its own (no attributes, barline or direction)."""
+    notes = [item for item in measure if _local_name(item) == "note"]
+    if len(notes) != 1 or not any(_local_name(item) == "rest" for item in notes[0]):
+        return False
+    return all(_local_name(item) in {"note", "print"} for item in measure)
 
 
 def _whole_bar_rest(duration: int) -> ET.Element:

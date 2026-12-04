@@ -317,6 +317,17 @@ def multirest_marker(number: int, value: int) -> str:
     )
 
 
+def expanded_multirest(number: int, value: int, duration: int) -> str:
+    """homr 0.7.1's other multi-measure-rest export: the marker holds a
+    whole-bar rest and the other value - 1 bars follow as plain rest bars."""
+    rest = f'<note><rest measure="yes" /><duration>{duration}</duration><voice>1</voice><staff>1</staff></note>'
+    marker = (
+        f'<measure number="{number}"><attributes><measure-style>'
+        f"<multiple-rest>{value}</multiple-rest></measure-style></attributes>{rest}</measure>"
+    )
+    return marker + "".join(f'<measure number="{number + k}">{rest}</measure>' for k in range(1, value))
+
+
 class MergeMeterGuardTests(unittest.TestCase):
     """Guards in the deployed merge that keep correct bars and meters intact.
 
@@ -621,7 +632,33 @@ class MultirestExpansionTests(unittest.TestCase):
             [server._local_name(item) for item in measures[3]], ["note", "barline"]
         )
 
+    def test_homr_s_already_expanded_multirest_keeps_one_visible_bar(self) -> None:
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(1, 4))
+            + expanded_multirest(2, 3, 4)
+            + full_bar(5, 4)
+        )
+
+        self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3", "4", "5"])
+        self.assertEqual(["width" in m.attrib for m in measures], [True, True, False, False, True])
+
+    def test_rest_bars_that_do_not_fill_the_marker_s_count_stay_visible(self) -> None:
+        # The marker says 3 bars but only one plain rest bar follows it.
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(1, 4))
+            + expanded_multirest(2, 2, 4).replace("<multiple-rest>2<", "<multiple-rest>3<")
+            + note_measure(4, "G")
+        )
+
+        self.assertEqual(["width" in m.attrib for m in measures], [True, True, True, True])
+
     def test_the_bars_of_a_multirest_share_one_rectangle_in_the_measure_map(self) -> None:
+        # Both forms homr writes: a note-less marker, and the already expanded run.
+        for rest_xml in (multirest_marker(2, 3), expanded_multirest(2, 3, 8)):
+            with self.subTest(rest_xml=rest_xml[:60]):
+                self._assert_one_rectangle_for_the_multirest(rest_xml)
+
+    def _assert_one_rectangle_for_the_multirest(self, rest_xml: str) -> None:
         def pitched_bar(number: int, step: str, attributes: str = "") -> str:
             return (
                 f'<measure number="{number}">{attributes}<note><pitch><step>{step}</step>'
@@ -633,8 +670,8 @@ class MultirestExpansionTests(unittest.TestCase):
             page = work / "page-1.musicxml"
             page.write_bytes(homr_page_xml(
                 pitched_bar(1, "C", meter_attributes(2, 2))
-                + multirest_marker(2, 3)
-                + pitched_bar(3, "G")
+                + rest_xml
+                + pitched_bar(5, "G")
             ))
             _merged, pages = server.merge_homr_pages([page], work / "merged.musicxml")
 
