@@ -489,60 +489,167 @@ class MeterProtectionTests(unittest.TestCase):
         self.assertIn("off-meter-measures", [item["code"] for item in report["warnings"]])
 
 
-@unittest.skipUnless(hasattr(server, "expand_multirest_measures"), "Feature is not part of this deployed core version")
 class MultirestExpansionTests(unittest.TestCase):
-    def test_a_printed_multirest_becomes_its_sounding_bars(self) -> None:
+    """homr writes a printed multi-measure rest as one note-less measure.
+
+    The convention of the score format is N measures: the first keeps the
+    marker and its width, the other N - 1 are hidden whole-bar rests without
+    a width, and measures are numbered continuously.
+    """
+
+    def merge(self, *page_bodies: str) -> tuple[list[ET.Element], list[list[list[ET.Element]]]]:
         with tempfile.TemporaryDirectory(prefix="clarinet-homr-multirest-") as directory:
+            work = Path(directory)
+            paths = []
+            for index, body in enumerate(page_bodies):
+                path = work / f"page-{index + 1}.musicxml"
+                path.write_bytes(homr_page_xml(body))
+                paths.append(path)
+            merged, pages = server.merge_homr_pages(paths, work / "merged.musicxml")
+        part = next(item for item in merged if server._local_name(item) == "part")
+        return [item for item in part if server._local_name(item) == "measure"], pages
+
+    def test_a_note_less_multirest_marker_is_not_folded_into_the_next_measure(self) -> None:
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(2, 2))
+            + multirest_marker(2, 3)
+            + note_measure(3, "G")
+        )
+
+        marked = [m for m in measures if m.find(".//multiple-rest") is not None]
+        pitched = [m for m in measures if m.find(".//pitch") is not None]
+        self.assertEqual(len(marked), 1)
+        self.assertEqual(len(pitched), 1)
+        self.assertIsNot(marked[0], pitched[0])
+        self.assertEqual(marked[0].find(".//multiple-rest").text, "3")
+
+    def test_the_marker_is_expanded_into_its_sounding_bars(self) -> None:
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(2, 2))
+            + multirest_marker(2, 3)
+            + full_bar(3, 4)
+        )
+
+        # 1 bar + the marker + 2 inserted bars + 1 bar, numbered 1..5.
+        self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3", "4", "5"])
+        # The marker keeps its printed meaning; with the 2 inserted bars it
+        # makes three whole-bar rests of 4 units (2/4 at 2 divisions).
+        self.assertEqual(measures[1].find(".//multiple-rest").text, "3")
+        for measure in measures[1:4]:
+            self.assertEqual(
+                [int(node.text) for node in measure.iter() if server._local_name(node) == "duration"],
+                [4],
+            )
+            self.assertEqual(len(measure.findall("note/rest[@measure='yes']")), 1)
+        self.assertEqual(len(measures[2].findall(".//multiple-rest")), 0)
+        self.assertEqual(len(measures[3].findall(".//multiple-rest")), 0)
+
+    def test_hidden_bars_have_no_width_and_take_no_share_of_the_system(self) -> None:
+        two_notes = (
+            '<measure number="1">' + meter_attributes(2, 2)
+            + '<note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration></note>'
+            + '<note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration></note>'
+            + '</measure>'
+        )
+        measures, _pages = self.merge(two_notes + multirest_marker(2, 3) + full_bar(3, 4))
+
+        # The three printed bars weigh 2 : 1 : 1 (events per bar) and share
+        # 3 * 200 units; the two hidden bars add nothing to either side.
+        widths = [m.attrib.get("width") for m in measures]
+        self.assertEqual(widths, ["300.00", "150.00", None, None, "150.00"])
+
+    def test_an_unknown_bar_length_leaves_the_marker_as_it_is(self) -> None:
+        cases = {
+            "no time signature": meter_attributes(divisions=2),
+            "no divisions": meter_attributes(beats=2),
+            "bar is not a whole number of divisions": meter_attributes(1, 3, 8),
+        }
+        for label, attributes in cases.items():
+            with self.subTest(label):
+                measures, _pages = self.merge(
+                    full_bar(1, 4, attributes) + multirest_marker(2, 3) + note_measure(3, "G")
+                )
+
+                # Nothing invented: three measures, the marker still there
+                # and still alone, the bar after it still its own measure.
+                self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3"])
+                self.assertEqual(measures[1].find(".//multiple-rest").text, "3")
+                self.assertEqual(measures[1].findall("note"), [])
+                self.assertIsNotNone(measures[2].find(".//pitch"))
+
+    def test_the_bar_length_carries_over_from_an_earlier_page(self) -> None:
+        # homr restates the meter on a page only when it is printed there.
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(2, 2)),
+            multirest_marker(1, 2) + note_measure(2, "G"),
+        )
+
+        self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3", "4"])
+        for measure in measures[1:3]:
+            self.assertEqual(
+                [int(node.text) for node in measure.iter() if server._local_name(node) == "duration"],
+                [4],
+            )
+
+    def test_a_closing_barline_moves_to_the_last_bar_of_the_rest(self) -> None:
+        marker = (
+            '<measure number="2"><attributes><measure-style><multiple-rest>3</multiple-rest>'
+            '</measure-style></attributes><barline location="right">'
+            '<repeat direction="backward"/></barline></measure>'
+        )
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(2, 2)) + marker + full_bar(3, 4)
+        )
+
+        has_repeat = [m.find("barline/repeat") is not None for m in measures]
+        self.assertEqual(has_repeat, [False, False, False, True, False])
+        # The barline closes the measure, so it comes after the rest note.
+        self.assertEqual(
+            [server._local_name(item) for item in measures[3]], ["note", "barline"]
+        )
+
+    def test_the_bars_of_a_multirest_share_one_rectangle_in_the_measure_map(self) -> None:
+        def pitched_bar(number: int, step: str, attributes: str = "") -> str:
+            return (
+                f'<measure number="{number}">{attributes}<note><pitch><step>{step}</step>'
+                f'<octave>4</octave></pitch><duration>4</duration></note></measure>'
+            )
+
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-multirest-map-") as directory:
             work = Path(directory)
             page = work / "page-1.musicxml"
             page.write_bytes(homr_page_xml(
-                full_bar(1, 4, meter_attributes(2, 2))
+                pitched_bar(1, "C", meter_attributes(2, 2))
                 + multirest_marker(2, 3)
-                + full_bar(3, 4)
+                + pitched_bar(3, "G")
             ))
+            _merged, pages = server.merge_homr_pages([page], work / "merged.musicxml")
 
-            merged, pages, report = server.merge_homr_pages([page], work / "merged.musicxml")
-
-            part = next(item for item in merged if server._local_name(item) == "part")
-            measures = [item for item in part if server._local_name(item) == "measure"]
-            # 1 bar + the marker + 2 inserted bars + 1 bar, numbered 1..5.
-            self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3", "4", "5"])
-            # The marker keeps its printed meaning and gains a whole-bar rest;
-            # the inserted bars are whole-bar rests of the same length.
-            self.assertIsNotNone(server._multirest_value(measures[1]))
-            for measure in measures[1:4]:
-                durations = [
-                    int(node.text) for node in measure.iter()
-                    if server._local_name(node) == "duration"
-                ]
-                self.assertEqual(durations, [4])
-            self.assertEqual(report["multirestExpansions"], [{"page": 1, "value": 3, "expanded": 3}])
-            self.assertEqual(len(report["clonedMeasureIds"]), 2)
-            self.assertIn("multirest-expanded", [item["code"] for item in report["warnings"]])
-            self.assertEqual(report["meterAudit"]["offMeter"], [])
-
-            # The printed page shows a single wide rest, so every inserted bar
-            # shares the marker's rectangle in the measure map.
-            map_name = server.build_homr_measure_map(
-                pages,
-                [[{"left": 0.1, "right": 0.9, "top": 0.2, "bottom": 0.3}]],
-                [(1000, 1400)],
-                work / "measure-map.json",
-                cloned_measure_ids=report["clonedMeasureIds"],
-                multirest_expanded=True,
+            # The printed page shows three slots: a bar, one wide rest, a bar.
+            page_png = work / "page-001.png"
+            BuildHomrMeasureMapTests._draw_synthetic_score_png(self, page_png, barlines=[320, 780])  # type: ignore[arg-type]
+            staff_box_pages = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+            output_path = work / "measure-map.json"
+            server.build_homr_measure_map(
+                pages, staff_box_pages, [(1200, 400)], output_path, page_files=[page_png]
             )
-            payload = json.loads((work / map_name).read_text())
-            self.assertEqual(payload["source"], "homr-staff-boxes+multirest-expanded")
-            rects = [entry["rect"] for entry in payload["measures"]]
-            self.assertEqual(len(rects), 5)
-            self.assertEqual(rects[1], rects[2])
-            self.assertEqual(rects[1], rects[3])
-            self.assertNotEqual(rects[0], rects[1])
-            self.assertNotEqual(rects[3], rects[4])
-            # The three printed bars still tile the system's span exactly.
-            self.assertAlmostEqual(
-                rects[0]["width"] + rects[1]["width"] + rects[4]["width"], 0.8, places=6
-            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+
+        # Barline snapping, not the proportional fallback, did the layout.
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rects = [item["rect"] for item in payload["measures"]]
+        self.assertEqual(len(rects), 5)
+        self.assertEqual(rects[1], rects[2])
+        self.assertEqual(rects[1], rects[3])
+        self.assertNotEqual(rects[0], rects[1])
+        self.assertNotEqual(rects[3], rects[4])
+        left = lambda rect: rect["x"] * 1200
+        right = lambda rect: (rect["x"] + rect["width"]) * 1200
+        self.assertLess(abs(right(rects[0]) - 320), 4.0)
+        self.assertLess(abs(left(rects[1]) - 320), 4.0)
+        self.assertLess(abs(right(rects[3]) - 780), 4.0)
+        self.assertLess(abs(left(rects[4]) - 780), 4.0)
+        self.assertLess(abs(right(rects[4]) - 1100), 6.0)
 
 
 def pitched_measure(number: int, *pitches: str, slurs: dict[int, str] | None = None) -> str:
@@ -710,7 +817,7 @@ class PngGrayscaleTests(unittest.TestCase):
                 server._png_grayscale(path)
 
 
-@unittest.skipUnless(hasattr(server, "expand_multirest_measures"), "Feature is not part of this deployed core version")
+@unittest.skipUnless(hasattr(server, "read_printed_multirest_values"), "Feature is not part of this deployed core version")
 class MultirestHintTests(unittest.TestCase):
     def merge_with_hints(self, hints):
         with tempfile.TemporaryDirectory(prefix="clarinet-homr-hint-") as directory:

@@ -1972,6 +1972,12 @@ def coalesce_nonmusical_measures(
                 if any(_local_name(item) == "note" for item in measure):
                     index += 1
                     continue
+                if _measure_multirest_count(measure) > 1:
+                    # A printed multi-measure rest: homr writes it as one
+                    # note-less measure, but it stands for real bars of
+                    # silence, so it is not a phantom.
+                    index += 1
+                    continue
                 if index + 1 < len(system):
                     target = system[index + 1]
                     for child in reversed(list(measure)):
@@ -2112,6 +2118,70 @@ def repair_split_measures(
     return repaired
 
 
+def expand_multirest_measures(
+    pages: list[list[list[ET.Element]]],
+) -> set[int]:
+    """Write each note-less multi-measure rest as the N measures it stands for.
+
+    homr exports a printed multi-measure rest as a single measure holding only
+    ``<multiple-rest>N</multiple-rest>``.  The player counts measures, so the
+    marker measure gets a whole-bar rest and N - 1 hidden whole-bar rest
+    measures follow it.  The bar length comes from the meter and divisions in
+    force at the marker; when either was never stated, or the bar is not a
+    whole number of divisions, nothing is invented and the marker is left as
+    it is.  A marker that already holds a note is not touched.
+
+    Returns the ``id`` of every inserted measure.  They carry no ``width``
+    (the caller must not give them one) so that they fold into the marker's
+    printed rectangle.
+    """
+    inserted: set[int] = set()
+    # 0 means "not stated yet": read_measure_signature would invent 4/4.
+    signature = (0, 0, 0)
+    for systems in pages:
+        for system in systems:
+            index = 0
+            while index < len(system):
+                measure = system[index]
+                signature = read_measure_signature(measure, signature)
+                count = _measure_multirest_count(measure)
+                if count < 2 or any(_local_name(item) == "note" for item in measure):
+                    index += 1
+                    continue
+                divisions, beats, beat_type = signature
+                bar = 0
+                if min(signature) > 0 and divisions * 4 * beats % beat_type == 0:
+                    bar = divisions * 4 * beats // beat_type
+                if bar <= 0:
+                    index += 1
+                    continue
+                closing = [
+                    item for item in measure
+                    if _local_name(item) == "barline" and item.attrib.get("location", "right") != "left"
+                ]
+                # The rest note goes before a closing barline; the barline
+                # itself ends the last bar of the rest, not the first.
+                measure.insert(list(measure).index(closing[0]) if closing else len(measure), _whole_bar_rest(bar))
+                for item in closing:
+                    measure.remove(item)
+                for offset in range(1, count):
+                    extra = ET.Element("measure")
+                    extra.append(_whole_bar_rest(bar))
+                    system.insert(index + offset, extra)
+                    inserted.add(id(extra))
+                for item in closing:
+                    system[index + count - 1].append(item)
+                index += count
+    return inserted
+
+
+def _whole_bar_rest(duration: int) -> ET.Element:
+    note = ET.Element("note")
+    ET.SubElement(note, "rest", {"measure": "yes"})
+    ET.SubElement(note, "duration").text = str(duration)
+    return note
+
+
 def merge_homr_pages(
     page_xml_paths: list[Path],
     output_path: Path,
@@ -2137,6 +2207,7 @@ def merge_homr_pages(
     coalesce_nonmusical_measures(pages)
     drop_unprinted_page_meters(pages)
     repair_split_measures(pages)
+    hidden = expand_multirest_measures(pages)
     for measure in list(merged_part):
         if _local_name(measure) == "measure":
             merged_part.remove(measure)
@@ -2144,14 +2215,20 @@ def merge_homr_pages(
     number = 0
     for page_index, systems in enumerate(pages):
         for system_index, system in enumerate(systems):
-            weights = [measure_layout_weight(measure) for measure in system]
-            total = sum(weights) or float(len(system) or 1)
+            # A bar hidden inside an expanded multi-measure rest is printed
+            # inside the marker's slot, so it takes no layout share.
+            printed = [measure for measure in system if id(measure) not in hidden]
+            weights = {id(measure): measure_layout_weight(measure) for measure in printed}
+            total = sum(weights.values()) or float(len(printed) or 1)
             for offset, measure in enumerate(system):
                 number += 1
                 measure.set("number", str(number))
                 # songParser only lays out a measure of its own when the
-                # measure carries a width, and homr never writes one.
-                measure.set("width", f"{200 * weights[offset] / total * len(system):.2f}")
+                # measure carries a width, and homr never writes one.  A
+                # hidden bar must stay without one: songParser then folds it
+                # into the marker's rectangle.
+                if id(measure) in weights:
+                    measure.set("width", f"{200 * weights[id(measure)] / total * len(printed):.2f}")
                 if page_index > 0 and system_index == 0 and offset == 0:
                     mark_page_break(measure)
                 merged_part.append(measure)
