@@ -2285,6 +2285,112 @@ class HomrSegmentationAlignmentTests(unittest.TestCase):
         self.assertEqual(set(payload), {"schemaVersion", "source", "pages", "systems", "measures"})
 
 
+_RECON_BOX = {"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}
+
+
+def _recon_measure(num: int, *, notes: int = 0, rest: bool = False) -> ET.Element:
+    """One synthetic measure: ``notes`` pitched quarter-pair notes, or one whole rest, or nothing."""
+    measure = ET.Element("measure", {"number": str(num)})
+    if num == 1:
+        ET.SubElement(ET.SubElement(measure, "attributes"), "divisions").text = "1"
+    for _ in range(notes):
+        note = ET.SubElement(measure, "note")
+        pitch = ET.SubElement(note, "pitch")
+        ET.SubElement(pitch, "step").text = "C"
+        ET.SubElement(pitch, "octave").text = "5"
+        ET.SubElement(note, "duration").text = str(4 // notes)
+    if rest:
+        note = ET.SubElement(measure, "note")
+        ET.SubElement(note, "rest")
+        ET.SubElement(note, "duration").text = "4"
+    return measure
+
+
+def _draw_multirest_bar(path: Path, x0: int, x1: int, *, staff_top: int = 150, sp: int = 14, thick: int = 8) -> None:
+    """Draw the thick bar of a multi-measure rest, centred on the middle staff line (staff_top + 2 sp)."""
+    from PIL import Image, ImageDraw
+
+    img = Image.open(path).convert("L")
+    middle = staff_top + 2 * sp
+    ImageDraw.Draw(img).rectangle([x0, middle - thick // 2, x1, middle + thick // 2 - 1], fill=15)
+    img.save(path)
+
+
+def _recon_rects_px(
+    measures: list[ET.Element],
+    *,
+    barlines: list[int],
+    hbars: list[tuple[int, int]] | None = None,
+    seg_bars: list[int] | None = None,
+    head_xs: list[int] | None = None,
+) -> list[tuple[float, float]]:
+    """Build the measure map of a one-system synthetic page; return each measure's (left, right) in pixels.
+
+    The page is 1200 px wide with the staff at y=150..206 (space 14 px). ``seg_bars`` and ``head_xs`` are
+    homr's boxes: written to the sidecar next to the page only when either is given.
+    """
+    with tempfile.TemporaryDirectory(prefix="clarinet-recon-") as directory:
+        page = Path(directory) / "page-1.png"
+        BuildHomrMeasureMapTests._draw_synthetic_score_png(None, page, barlines=barlines)  # type: ignore[arg-type]
+        for x0, x1 in hbars or []:
+            _draw_multirest_bar(page, x0, x1)
+        if seg_bars is not None or head_xs is not None:
+            seg = _seg(
+                bars=[_seg_bar(x, y=178.0, w=3.0, h=56.0) for x in seg_bars or []],
+                heads=[_seg_head(x, y=178.0) for x in head_xs or []],
+            )
+            server.homr_segmentation_path(page).write_text(json.dumps(seg), encoding="utf-8")
+        output = Path(directory) / "measure-map.json"
+        server.build_homr_measure_map([[measures]], [[_RECON_BOX]], [(1200, 400)], output, page_files=[page])
+        payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["source"] == server.BARLINE_MAP_SOURCE, payload["source"]
+    return [(item["rect"]["x"] * 1200, (item["rect"]["x"] + item["rect"]["width"]) * 1200) for item in payload["measures"]]
+
+
+class ReconcileFoldTests(unittest.TestCase):
+    """Bars 2-4 are whole rests with no multirest marker: only the page can say they print as one slot."""
+
+    @staticmethod
+    def _measures() -> list[ET.Element]:
+        return [
+            _recon_measure(1, notes=1),
+            _recon_measure(2, rest=True),
+            _recon_measure(3, rest=True),
+            _recon_measure(4, rest=True),
+            _recon_measure(5, notes=1),
+        ]
+
+    def _rects(self, *, hbars: list[tuple[int, int]], with_seg: bool = True) -> list[tuple[float, float]]:
+        return _recon_rects_px(
+            self._measures(),
+            barlines=[300, 780],
+            hbars=hbars,
+            seg_bars=[300, 780] if with_seg else None,
+            head_xs=[200, 900] if with_seg else None,
+        )
+
+    def test_a_run_of_whole_rests_with_an_hbar_on_the_page_becomes_one_rectangle(self) -> None:
+        rects = self._rects(hbars=[(340, 740)])
+        self.assertEqual(len(rects), 5)
+        self.assertLess(abs(rects[0][1] - 300), 4.0, f"bar 1 ends at {rects[0][1]}, expected 300")
+        for index in (1, 2, 3):
+            self.assertEqual(rects[index], rects[1], "the three rest bars must share the multirest's rectangle")
+        self.assertLess(abs(rects[1][0] - 300), 4.0)
+        self.assertLess(abs(rects[1][1] - 780), 4.0, f"multirest ends at {rects[1][1]}, expected 780")
+        self.assertLess(abs(rects[4][0] - 780), 4.0)
+        self.assertLess(abs(rects[4][1] - 1100), 6.0)
+
+    def test_the_same_run_without_an_hbar_is_not_folded(self) -> None:
+        rects = self._rects(hbars=[])
+        self.assertEqual(len(set(rects)), 5, f"no image evidence, so every bar keeps its own rectangle: {rects}")
+
+    def test_without_a_segmentation_file_the_hbar_changes_nothing(self) -> None:
+        with_bar = self._rects(hbars=[(340, 740)], with_seg=False)
+        without_bar = self._rects(hbars=[], with_seg=False)
+        self.assertEqual(with_bar, without_bar)
+        self.assertEqual(len(set(with_bar)), 5)
+
+
 class RunHomrSegmentationIntegrationTests(unittest.TestCase):
     STAFF_ROW = "staff 0.4917 0.445 0.85 0.14\n"
 
