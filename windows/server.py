@@ -1829,6 +1829,75 @@ def run_homr_page(png_path: Path, job: ProcessingJob | None, timeout_seconds: in
     return music_xml, staff_txt
 
 
+# Sidecar that runs under homr's own Python: it reuses homr's segmentation
+# (barlines, noteheads, stems) for the barline alignment and never writes
+# MusicXML.  Positions are in the coordinates of the page image handed to it.
+HOMR_SEGMENTATION_SCRIPT = '''\
+import json, sys
+import numpy as np
+from homr.main import load_and_preprocess_predictions, predict_symbols
+from homr.note_detection import combine_noteheads_with_stems
+from homr.bar_line_detection import detect_bar_lines
+png, dst = sys.argv[1], sys.argv[2]
+pred, debug, to_in = load_and_preprocess_predictions(png, False, False, False)
+sym = predict_symbols(debug, pred)
+nws = combine_noteheads_with_stems(sym.noteheads, sym.stems_rest)
+unit = float(np.median([n.notehead.size[1] for n in nws]))
+heads = [n.notehead for n in nws]
+stems = [n.stem for n in nws if n.stem is not None]
+cand = [l for l in sym.bar_lines if not l.is_overlapping_with_any(heads) and not l.is_overlapping_with_any(stems)]
+bars = detect_bar_lines(cand, unit)
+sx = to_in((1.0, 1.0))[0] - to_in((0.0, 0.0))[0]
+def box(b):
+    cx, cy = to_in(b.center)
+    return {"x": cx, "y": cy, "w": b.size[0] * sx, "h": b.size[1] * sx}
+json.dump({"schemaVersion": 1, "unit_px": unit * sx, "bars": [box(b) for b in bars],
+           "heads": [dict(box(n.notehead), stem=n.stem is not None) for n in nws]}, open(dst, "w"))
+'''
+
+
+def homr_python() -> Path:
+    """The Python next to the selected homr (honours CLARINET_HOMR / homr-select.json)."""
+    return HOMR.parent / ("python.exe" if os.name == "nt" else "python")
+
+
+def homr_segmentation_path(page_png: Path) -> Path:
+    return page_png.with_name(f"{page_png.stem}.homr-seg.json")
+
+
+def run_homr_segmentation(page_png: Path, job: ProcessingJob | None, timeout_seconds: int) -> bool:
+    """Write ``<page>.homr-seg.json`` next to a page; False means that page aligns the old way.
+
+    Never raises except ``ProcessingCancelled``.  The sidecar writes to a temp
+    name that is renamed only after a clean exit, so a killed run leaves no
+    half file, and a file left by an earlier recognition is removed first so a
+    failure never leaves stale boxes next to a new page.
+    """
+    seg_path = homr_segmentation_path(page_png)
+    tmp_path = seg_path.with_name(seg_path.name + ".tmp")
+    command = [str(homr_python()), "-c", HOMR_SEGMENTATION_SCRIPT, str(page_png), str(tmp_path)]
+    try:
+        seg_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
+        if job is None:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
+        else:
+            completed = run_managed_process(command, job, timeout_seconds=timeout_seconds)
+        if completed.returncode != 0 or not tmp_path.is_file():
+            return False
+        os.replace(tmp_path, seg_path)
+        return True
+    except ProcessingCancelled:
+        raise
+    except Exception:
+        return False
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def measure_duration(measure: ET.Element) -> int:
     """Total sounding length of a measure, ignoring chord members."""
     total = 0
@@ -2434,6 +2503,7 @@ def _locate_staff_lines(
         sp_hint: float | None = None,
         yt_hint: float | None = None,
         yt_radius: int = 16,
+        min_end_line_cov: float = 0.0,
     ) -> tuple[float, float, float] | None:
         sx0 = max(0, sx0)
         sx1 = min(width - 1, sx1)
@@ -2470,6 +2540,8 @@ def _locate_staff_lines(
                 lo_yt, hi_yt = 0, max_yt
             for yt_i in range(lo_yt, hi_yt + 1):
                 line_sum = 0.0
+                top_peak = 0.0
+                bot_peak = 0.0
                 for line_idx in range(5):
                     cy = int(round(yt_i + line_idx * sp))
                     peak = row_counts[cy]
@@ -2477,7 +2549,13 @@ def _locate_staff_lines(
                         peak = row_counts[cy - 1]
                     if cy < span_y and row_counts[cy + 1] > peak:
                         peak = row_counts[cy + 1]
+                    if line_idx == 0:
+                        top_peak = peak
+                    elif line_idx == 4:
+                        bot_peak = peak
                     line_sum += peak
+                if min_end_line_cov > 0.0 and (top_peak < min_end_line_cov or bot_peak < min_end_line_cov):
+                    continue
                 space_sum = 0.0
                 for space_idx in range(4):
                     cy = int(round(yt_i + (space_idx + 0.5) * sp))
@@ -2520,10 +2598,11 @@ def _locate_staff_lines(
             sp_vals.append(seg_res[1])
     sp = sorted(sp_vals)[len(sp_vals) // 2]
 
-    # Reject interior single-segment 1-staff-line jumps caused by dense ledger
-    # beams below or above a staff: require a 3-of-4 consensus line (ranked by
-    # count then geometric fit) and only override an outlier bracketed by clean
-    # inliers on both sides (interpolation only, never extrapolating outward).
+    # Reject single-segment 1-staff-line jumps caused by dense ledger beams
+    # below or above a staff: require a 3-of-4 consensus line (ranked by count
+    # then geometric fit). Interior outliers re-lock directly; outer/endpoint
+    # outliers only re-lock when the remaining 3 segments form a tight linear
+    # consensus and the re-locked position confirms all five lines at y_pred.
     if len(raw_segs) >= 4:
         inlier_tol = max(3.5, 0.28 * sp)
         kink_thresh = max(6.0, 0.55 * sp)
@@ -2555,12 +2634,91 @@ def _locate_staff_lines(
                     best_inlier_xs = (min(inlier_xs), max(inlier_xs)) if inlier_xs else (0.0, 0.0)
         if best_line is not None and best_key[0] >= 3:
             xa, ya, xb, yb = best_line
+            slope = (yb - ya) / (xb - xa)
             min_ix, max_ix = best_inlier_xs
+            outer_linear = (-best_key[1]) <= 0.25 * sp
             tight_radius = max(3, int(round(inlier_tol)))
+
+            def outer_line_half_covs(y_start: float, line_slope: float, line_idx: int) -> tuple[float, float]:
+                mid_x = (sx0 + sx1) // 2
+                covs: list[float] = []
+                for hx0, hx1 in ((sx0, mid_x), (mid_x, sx1)):
+                    hw = max(1, hx1 - hx0 + 1)
+                    hits = 0
+                    for xx in range(hx0, hx1 + 1):
+                        cy_line = int(round(y_start + line_slope * (xx - sx0) + line_idx * sp))
+                        for dy in (-1, 0, 1):
+                            yy = cy_line + dy
+                            if 0 <= yy < height and pixels[yy * width + xx] < ink_threshold:
+                                hits += 1
+                                break
+                    covs.append(hits / hw)
+                return covs[0], covs[1]
+
+            def accept_outer_relock(
+                idx_seg: int,
+                cx_seg: float,
+                cy_seg: float,
+                relocked_y: float,
+            ) -> bool:
+                y_pred_sx0 = ya + slope * (sx0 - xa)
+                gained_idx = 0 if cy_seg > relocked_y else 4
+                lost_idx = 4 if cy_seg > relocked_y else 0
+                gained_l, gained_r = outer_line_half_covs(y_pred_sx0, slope, gained_idx)
+                if min(gained_l, gained_r) < 0.50:
+                    return False
+
+                # Moving this anchor bends the staff all the way to its
+                # neighbouring anchors (and past the box edge for an endpoint),
+                # so barline preservation is checked over that whole span, not
+                # only inside this segment's slice.
+                edge_margin = max(35, int(0.035 * width))
+                check_x0 = int(raw_segs[idx_seg - 1][0]) if idx_seg > 0 else max(0, x0 - edge_margin)
+                check_x1 = (
+                    int(math.ceil(raw_segs[idx_seg + 1][0]))
+                    if idx_seg + 1 < len(raw_segs)
+                    else min(width - 1, x1 + edge_margin)
+                )
+                orig_anchors = tuple((ax, ay) for ax, ay, *_ in raw_segs)
+                pred_anchors = tuple(
+                    (ax, relocked_y) if k == idx_seg else (ax, ay)
+                    for k, (ax, ay, *_) in enumerate(raw_segs)
+                )
+                orig_cands = [
+                    cand
+                    for cand in _detect_barline_candidates(
+                        page,
+                        _StaffGeometry(orig_anchors, sp, check_x0, check_x1, ink_threshold),
+                    )
+                    if cand.score >= 1.2
+                ]
+                pred_cands = [
+                    cand
+                    for cand in _detect_barline_candidates(
+                        page,
+                        _StaffGeometry(pred_anchors, sp, check_x0, check_x1, ink_threshold),
+                    )
+                    if cand.score >= 1.2
+                ]
+                pos_tol = max(4.0, 0.35 * sp)
+                if not all(
+                    any(abs(pc.x - oc.x) <= pos_tol for pc in pred_cands)
+                    for oc in orig_cands
+                ):
+                    return False
+                if any(
+                    all(abs(pc.x - oc.x) > pos_tol for oc in orig_cands)
+                    for pc in pred_cands
+                ):
+                    return True
+                lost_l, lost_r = outer_line_half_covs(cy_seg, 0.0, lost_idx)
+                return min(lost_l, lost_r) < 0.70
+
             refined_segs: list[tuple[float, float, float, float, int, int]] = []
-            for cx, cy, seg_sp, sc, sx0, sx1 in raw_segs:
-                y_pred = ya + (yb - ya) * (cx - xa) / (xb - xa)
-                if not (min_ix < cx < max_ix) or abs(cy - y_pred) < kink_thresh:
+            for idx_seg, (cx, cy, seg_sp, sc, sx0, sx1) in enumerate(raw_segs):
+                y_pred = ya + slope * (cx - xa)
+                is_interior = min_ix < cx < max_ix
+                if abs(cy - y_pred) < kink_thresh or (not is_interior and not outer_linear):
                     refined_segs.append((cx, cy, seg_sp, sc, sx0, sx1))
                 else:
                     relocked = detect_slice(
@@ -2569,11 +2727,14 @@ def _locate_staff_lines(
                         sp_hint=sp,
                         yt_hint=y_pred,
                         yt_radius=tight_radius,
+                        min_end_line_cov=0.0 if is_interior else 0.20,
                     )
+                    min_score_ratio = 0.55 if is_interior else 0.75
                     if (
                         relocked is not None
                         and abs(relocked[0] - y_pred) <= inlier_tol
-                        and relocked[2] >= 0.55 * sc
+                        and relocked[2] >= min_score_ratio * sc
+                        and (is_interior or accept_outer_relock(idx_seg, cx, cy, relocked[0]))
                     ):
                         refined_segs.append((cx, relocked[0], relocked[1], relocked[2], sx0, sx1))
                     else:
@@ -2986,6 +3147,8 @@ def _detect_barline_candidates(
     candidates: list[_BarlineCandidate] = []
     check_w = max(4, int(round(0.75 * sp)))
     gap_px = max(2, int(round(0.18 * sp)))
+    near_w = max(2, int(round(0.30 * sp)))
+    detached_blob_cap = 0.45
     for cluster in clusters:
         cx = cluster["x"]
         yt = staff.top_y(cx)
@@ -3007,6 +3170,19 @@ def _detect_barline_candidates(
                 blob_pen += 0.45
             if avg_side > 0.28:
                 blob_pen += 0.40
+            if blob_pen > detached_blob_cap:
+                # A stem's notehead is fused to it; a barline is followed by the
+                # next bar's notes only after clear whitespace. When the strips
+                # touching both sides of the stroke are clean, the side ink is a
+                # neighbouring note, not this stroke's head.
+                _, near_left = _interline_ink_profile(
+                    page, yt, sp, thresh, cluster["x_left"] - 1 - near_w, cluster["x_left"] - 1
+                )
+                _, near_right = _interline_ink_profile(
+                    page, yt, sp, thresh, cluster["x_right"] + 1, cluster["x_right"] + 1 + near_w
+                )
+                if max(near_left, near_right) <= 0.15:
+                    blob_pen = detached_blob_cap
         elif min(left_max, right_max) > 0.55:
             # A genuine double/repeat barline always has at least one clean outer side.
             blob_pen += 0.60
@@ -3283,6 +3459,128 @@ def _align_system_dp(
     return [(bounds[idx], bounds[idx + 1]) for idx in range(k_slots)], matched_real, n_bounds
 
 
+_HOMR_SEG_STAFF_MARGIN_SP = 1.0
+_HOMR_SEG_BAR_MATCH_SP = 0.6
+_HOMR_SEG_VETO_EDGE_SP = 0.35
+_HOMR_SEG_BOOST_SCORE = 3.0
+_HOMR_SEG_NEW_SCORE = 1.5
+_HOMR_SEG_END_MIN_SP = 1.5
+_HOMR_SEG_END_MAX_SP = 8.0
+_HOMR_SEG_END_HEAD_SP = 0.3
+_HOMR_SEG_END_KEEP_SP = 0.6
+_HOMR_SEG_CLOSING_SINGLE_PX = 12.0
+_HOMR_SEG_CLOSING_SINGLE_SP = 1.1
+_HOMR_SEG_CLOSING_DOUBLE_PX = 18.0
+_HOMR_SEG_CLOSING_DOUBLE_SP = 2.2
+
+
+def _seg_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _seg_boxes_valid(items: Any, *, stems: bool) -> bool:
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        if not all(_seg_number(item.get(key)) for key in ("x", "y", "w", "h")):
+            return False
+        if stems and not isinstance(item.get("stem"), bool):
+            return False
+    return True
+
+
+def _load_homr_segmentation(page_png: Path) -> dict[str, Any] | None:
+    """Read the sidecar's boxes for a page; None when absent or not usable."""
+    try:
+        data = json.loads(homr_segmentation_path(page_png).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if not _seg_boxes_valid(data.get("bars"), stems=False) or not _seg_boxes_valid(data.get("heads"), stems=True):
+        return None
+    return data
+
+
+def _apply_homr_segmentation(
+    candidates: list[_BarlineCandidate],
+    staff: _StaffGeometry,
+    seg: dict[str, Any],
+) -> tuple[list[_BarlineCandidate], int | None]:
+    """Bend the barline candidates toward homr's own segmentation.
+
+    Returns new candidates (the caller's objects are left alone) and, when
+    homr sees the last barline clearly before the staff's printed edge with
+    nothing after it, the right edge the DP should use instead.
+    """
+    sp = staff.staff_space
+
+    def in_staff(box: dict[str, Any]) -> bool:
+        top = staff.top_y(box["x"])
+        return (
+            top - _HOMR_SEG_STAFF_MARGIN_SP * sp
+            <= box["y"]
+            <= top + staff.staff_height + _HOMR_SEG_STAFF_MARGIN_SP * sp
+        )
+
+    bars = [bar for bar in seg["bars"] if in_staff(bar)]
+    all_heads = [head for head in seg["heads"] if in_staff(head)]
+    stemmed = [head for head in all_heads if head["stem"]]
+
+    # A candidate on the edge of a stemmed notehead is a stem, unless homr also
+    # sees a bar there or it is a double barline.
+    cands: list[_BarlineCandidate] = []
+    for cand in candidates:
+        near_bar = any(abs(bar["x"] - cand.x) <= _HOMR_SEG_BAR_MATCH_SP * sp for bar in bars)
+        on_stem_edge = any(
+            min(abs(cand.x - (head["x"] - head["w"] / 2)), abs(cand.x - (head["x"] + head["w"] / 2)))
+            <= _HOMR_SEG_VETO_EDGE_SP * sp
+            for head in stemmed
+        )
+        if on_stem_edge and not near_bar and not cand.is_double:
+            continue
+        cands.append(_BarlineCandidate(cand.x, cand.x_left, cand.x_right, cand.score, cand.is_double))
+
+    # Every homr bar lifts the candidates it matches, or becomes one.
+    for bar in bars:
+        near = [cand for cand in cands if abs(cand.x - bar["x"]) <= _HOMR_SEG_BAR_MATCH_SP * sp]
+        if near:
+            for cand in near:
+                cand.score = max(cand.score, _HOMR_SEG_BOOST_SCORE)
+        else:
+            cands.append(_BarlineCandidate(
+                bar["x"], int(bar["x"] - bar["w"] / 2), int(bar["x"] + bar["w"] / 2),
+                _HOMR_SEG_NEW_SCORE, False,
+            ))
+    cands.sort(key=lambda cand: cand.x)
+
+    staff_right = staff.staff_right
+    ends = [
+        bar for bar in bars
+        if _HOMR_SEG_END_MIN_SP * sp < staff_right - bar["x"] < _HOMR_SEG_END_MAX_SP * sp
+        and not any(head["x"] > bar["x"] + _HOMR_SEG_END_HEAD_SP * sp for head in all_heads)
+    ]
+    closing_at_edge = any(staff_right - bar["x"] <= _HOMR_SEG_END_MIN_SP * sp for bar in bars) or any(
+        abs(cand.x_right - staff_right) <= (
+            max(_HOMR_SEG_CLOSING_DOUBLE_PX, _HOMR_SEG_CLOSING_DOUBLE_SP * sp) if cand.is_double
+            else max(_HOMR_SEG_CLOSING_SINGLE_PX, _HOMR_SEG_CLOSING_SINGLE_SP * sp)
+        )
+        for cand in cands
+    )
+    if ends and not closing_at_edge:
+        last = max(ends, key=lambda bar: bar["x"])
+        kept = [cand for cand in cands if cand.x <= last["x"] + _HOMR_SEG_END_KEEP_SP * sp]
+        return kept, int(round(last["x"] + last["w"] / 2))
+    return cands, None
+
+
 def _rect_run_lengths(rects: list[dict[str, float]]) -> list[int]:
     """Return consecutive identical-rect group sizes matching songParser's 1e-6 rule."""
     tol = 1e-6
@@ -3352,6 +3650,7 @@ def align_measure_map_to_barlines(
         else:
             pw, ph = (1, 1)
         page_entries.append({"pageIndex": page_index, "width": pw, "height": ph})
+        seg = _load_homr_segmentation(page_path) if gray is not None and page_path is not None else None
 
         for sys_index, (system, box) in enumerate(zip(systems, boxes)):
             if job is not None and job.cancelled.is_set():
@@ -3387,8 +3686,15 @@ def align_measure_map_to_barlines(
             sys_aligned = False
             if gray is not None and staff is not None:
                 candidates = _detect_barline_candidates(gray, staff)
+                dp_staff = staff
+                if seg is not None:
+                    candidates, seg_right = _apply_homr_segmentation(candidates, staff, seg)
+                    if seg_right is not None:
+                        dp_staff = _StaffGeometry(
+                            staff.anchors, staff.staff_space, staff.staff_left, seg_right, staff.ink_threshold
+                        )
                 slot_xs, matched, needed = _align_system_dp(
-                    gray, staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
+                    gray, dp_staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
                 )
                 sys_aligned = needed == 0 or matched * 2 >= needed
 
@@ -3617,7 +3923,11 @@ def run_homr(
             parse_staff_boxes(staff_txt.read_text(encoding="utf-8")) if staff_txt.is_file() else []
         )
         page_sizes.append(png_size(target))
-        log_lines.append(f"page {index + 1}: {music_xml.name}")
+        # Beside the original page, where build_homr_measure_map looks for it.
+        segmented = run_homr_segmentation(page_file, job, timeout_seconds)
+        log_lines.append(
+            f"page {index + 1}: {music_xml.name}; segmentation: {'ok' if segmented else 'skipped'}"
+        )
 
     output_xml_name = f"{stem}.musicxml"
     _, pages = merge_homr_pages(page_xml_paths, project / output_xml_name)
