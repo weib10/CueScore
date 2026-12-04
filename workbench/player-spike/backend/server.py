@@ -2206,8 +2206,10 @@ def merge_homr_pages(
     pages: list[list[list[ET.Element]]] = [homr_page_systems(root) for root in roots]
     coalesce_nonmusical_measures(pages)
     drop_unprinted_page_meters(pages)
-    repair_split_measures(pages)
+    # Expand after the meter repair (the bar length depends on it) and before
+    # the split repair, which needs full bars on both sides of a pair.
     hidden = expand_multirest_measures(pages)
+    repair_split_measures(pages)
     for measure in list(merged_part):
         if _local_name(measure) == "measure":
             merged_part.remove(measure)

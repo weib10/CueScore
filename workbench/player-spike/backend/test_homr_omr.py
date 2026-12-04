@@ -591,6 +591,19 @@ class MultirestExpansionTests(unittest.TestCase):
                 [4],
             )
 
+    def test_a_split_bar_next_to_a_multirest_is_still_joined(self) -> None:
+        # 4/4 at divisions 1: full bar, a bar split 1 + 3, then a 2-bar rest.
+        # The rest is two full bars, so the split pair is corroborated.
+        measures, _pages = self.merge(
+            full_bar(1, 4, meter_attributes(1, 4))
+            + full_bar(2, 1)
+            + full_bar(3, 3)
+            + multirest_marker(4, 2)
+        )
+
+        # 1 bar + the joined bar + 2 rest bars.
+        self.assertEqual([m.attrib.get("number") for m in measures], ["1", "2", "3", "4"])
+
     def test_a_closing_barline_moves_to_the_last_bar_of_the_rest(self) -> None:
         marker = (
             '<measure number="2"><attributes><measure-style><multiple-rest>3</multiple-rest>'
