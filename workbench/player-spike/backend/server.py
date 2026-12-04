@@ -3683,7 +3683,7 @@ _RECON_KEY_EXTRA_SQRT = 0.9
 _RECON_CLEF_EXTRA_SQRT = 1.0
 _RECON_MULTIREST_BARS_SQRT = 0.35
 # Tie-break between hypotheses with the same score: the less drastic reading wins.
-_RECON_TIER_RANK = {"fold": 0}
+_RECON_TIER_RANK = {"fold": 0, "drop": 1}
 
 
 def _detect_multirest_bars(page: _GrayscalePage, staff: _StaffGeometry) -> list[tuple[float, float]]:
@@ -3932,7 +3932,8 @@ def _recon_make_slots(
         for unit_index in group["units"]:
             unit = units[unit_index]
             members += unit["lead"] + [unit["i"]] + unit["trail"]
-            quarters += info[unit["i"]]["quarters"]
+            if not (group["kind"] == "note" and unit["kind"] != "note" and len(group["units"]) > 1):
+                quarters += info[unit["i"]]["quarters"]
         first = members[0] if members else None
         extra = info[first]["extra"] if (group_index > 0 and first is not None) else 0.0
         multi = group["kind"] == "mr" or (
@@ -4026,6 +4027,29 @@ def _recon_judge(
         return (99, 99), {}
     open_ends = virtual + clusters
     return (open_ends + _RECON_CONTENT_WEIGHT * content, open_ends), {"virtual": virtual, "unused": clusters}
+
+
+def _recon_drop_hypotheses(groups: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Readings where one rest-only slot is not printed on this line and shares a neighbouring note slot.
+
+    The earlier neighbour is tried before the later one, and only the first neighbour that holds notes is used.
+    """
+    hypotheses: list[list[dict[str, Any]]] = []
+    for index, group in enumerate(groups):
+        if group["kind"] not in ("rest", "mr"):
+            continue
+        for neighbour in (index - 1, index + 1):
+            if 0 <= neighbour < len(groups) and groups[neighbour]["kind"] == "note":
+                new = [dict(g, units=list(g["units"])) for g in groups]
+                if neighbour < index:
+                    new[neighbour]["units"] = new[neighbour]["units"] + new[index]["units"]
+                else:
+                    new[neighbour]["units"] = new[index]["units"] + new[neighbour]["units"]
+                new[neighbour]["absorbed"] = True
+                del new[index]
+                hypotheses.append(new)
+                break
+    return hypotheses
 
 
 def _reconcile_system_slots(
@@ -4162,11 +4186,22 @@ def _reconcile_system_slots(
                 group["kind"] == "mr" and len(group["units"]) > 1 and frozenset(members) not in base_folds
             )
         score, stats = _recon_judge(result, alt_cands, [g["kind"] for g in groups], evidence, need_bar)
+        if tag == "drop" and len(result[0]) == len(groups):
+            # The dropped rest must not be printed here: no H-bar may sit in the slot that absorbed it.
+            for (x0, x1), group in zip(result[0], groups):
+                if group.get("absorbed") and any(x0 < 0.5 * (a + b) <= x1 for a, b in evidence.bars):
+                    score = (99, 99)
         rank = _RECON_TIER_RANK[tag]
         tried.append(((score[0], rank, score[1]), len(tried), tag, groups, new_slots, new_weights, result, stats))
 
     for groups in _recon_fold_hypotheses(system, units):
         try_hypothesis(groups, "fold")
+    if tried and min(tried)[0][0] != 0:
+        best_fold = min(tried)
+        # Fewer barlines than measures: some rest-only XML slot is not printed on this line.
+        if best_fold[7].get("virtual", 0) >= 1:
+            for groups in _recon_drop_hypotheses(best_fold[3]):
+                try_hypothesis(groups, "drop")
     if not tried:
         return base, slots, weights
     best = min(tried)

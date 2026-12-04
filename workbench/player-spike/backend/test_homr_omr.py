@@ -2382,13 +2382,40 @@ class ReconcileFoldTests(unittest.TestCase):
 
     def test_the_same_run_without_an_hbar_is_not_folded(self) -> None:
         rects = self._rects(hbars=[])
-        self.assertEqual(len(set(rects)), 5, f"no image evidence, so every bar keeps its own rectangle: {rects}")
+        self.assertGreater(len({rects[1], rects[2], rects[3]}), 1, f"no image evidence, so no fold: {rects}")
 
     def test_without_a_segmentation_file_the_hbar_changes_nothing(self) -> None:
         with_bar = self._rects(hbars=[(340, 740)], with_seg=False)
         without_bar = self._rects(hbars=[], with_seg=False)
         self.assertEqual(with_bar, without_bar)
         self.assertEqual(len(set(with_bar)), 5)
+
+
+class ReconcileDropTests(unittest.TestCase):
+    """Bar 3 is a rest the XML has but this line does not print: the line has one barline fewer than measures."""
+
+    def _rects(self, *, hbars: list[tuple[int, int]]) -> list[tuple[float, float]]:
+        return _recon_rects_px(
+            [_recon_measure(1, notes=1), _recon_measure(2, notes=1), _recon_measure(3, rest=True)],
+            barlines=[560],
+            hbars=hbars,
+            seg_bars=[560],
+            head_xs=[300, 800],
+        )
+
+    def test_a_rest_with_no_printed_slot_shares_its_neighbours_rectangle(self) -> None:
+        rects = self._rects(hbars=[])
+        self.assertEqual(len(rects), 3)
+        self.assertLess(abs(rects[0][1] - 560), 4.0, f"bar 1 ends at {rects[0][1]}, expected 560")
+        self.assertEqual(rects[2], rects[1], "the unprinted rest rides on the bar before it")
+        self.assertLess(abs(rects[1][0] - 560), 4.0)
+        self.assertLess(abs(rects[1][1] - 1100), 6.0)
+
+    def test_it_does_not_ride_on_a_slot_that_holds_a_multirest_bar(self) -> None:
+        # An H-bar after bar 2's notes means a rest is printed there: bar 3 must keep a rectangle of its own.
+        rects = self._rects(hbars=[(880, 1040)])
+        self.assertEqual(len(rects), 3)
+        self.assertNotEqual(rects[2], rects[1])
 
 
 class RunHomrSegmentationIntegrationTests(unittest.TestCase):
