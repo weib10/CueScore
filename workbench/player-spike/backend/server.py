@@ -3683,7 +3683,7 @@ _RECON_KEY_EXTRA_SQRT = 0.9
 _RECON_CLEF_EXTRA_SQRT = 1.0
 _RECON_MULTIREST_BARS_SQRT = 0.35
 # Tie-break between hypotheses with the same score: the less drastic reading wins.
-_RECON_TIER_RANK = {"fold": 0, "drop": 1}
+_RECON_TIER_RANK = {"fold": 0, "drop": 1, "gap": 2}
 
 
 def _detect_multirest_bars(page: _GrayscalePage, staff: _StaffGeometry) -> list[tuple[float, float]]:
@@ -3920,6 +3920,16 @@ def _recon_measure_info(
     return info
 
 
+def _recon_group_members(units: list[dict[str, Any]], group: dict[str, Any]) -> list[int]:
+    """The XML measure indices a hypothesis group covers, in order, with the empty measures riding on it."""
+    members: list[int] = []
+    for position, unit_index in enumerate(group["units"]):
+        unit = units[unit_index]
+        lead = [] if (position == 0 and group.get("skip_lead")) else unit["lead"]
+        members += lead + [unit["i"]] + unit["trail"]
+    return members + group.get("extra_members", [])
+
+
 def _recon_make_slots(
     units: list[dict[str, Any]], groups: list[dict[str, Any]], info: list[dict[str, Any]]
 ) -> tuple[list[_PrintedSlot], list[float]]:
@@ -3927,16 +3937,15 @@ def _recon_make_slots(
     slots: list[_PrintedSlot] = []
     values: list[float] = []
     for group_index, group in enumerate(groups):
-        members: list[int] = []
+        members = _recon_group_members(units, group)
         quarters: list[float] = []
         for unit_index in group["units"]:
             unit = units[unit_index]
-            members += unit["lead"] + [unit["i"]] + unit["trail"]
             if not (group["kind"] == "note" and unit["kind"] != "note" and len(group["units"]) > 1):
                 quarters += info[unit["i"]]["quarters"]
         first = members[0] if members else None
         extra = info[first]["extra"] if (group_index > 0 and first is not None) else 0.0
-        multi = group["kind"] == "mr" or (
+        multi = group["kind"] in ("mr", "gap") or (
             group["kind"] == "rest" and any(info[units[ui]["i"]]["mr"] > 1 for ui in group["units"])
         )
         if multi:
@@ -4015,8 +4024,10 @@ def _recon_judge(
         bar_inside = any(x0 < 0.5 * (a + b) <= x1 for a, b in evidence.bars)
         # Only contradictions that are hard to get by accident count: two or more noteheads inside a rest,
         # or an H-bar inside something that is not a multirest.
-        if kind == "mr":
+        if kind in ("mr", "gap"):
             content += 1 if heads >= 2 else 0
+            if kind == "gap" and (heads or not bar_inside):
+                allowed = False  # a printed multirest without an XML measure: bare bar, nothing else
             if need_bar is not None and need_bar[index] and not bar_inside:
                 allowed = False  # a fold the XML markers did not give needs its H-bar on the page
         elif kind == "rest":
@@ -4049,6 +4060,25 @@ def _recon_drop_hypotheses(groups: list[dict[str, Any]]) -> list[list[dict[str, 
                 del new[index]
                 hypotheses.append(new)
                 break
+    return hypotheses
+
+
+def _recon_gap_hypotheses(
+    units: list[dict[str, Any]], groups: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    """Readings with one printed multirest slot that has no XML measure, inserted at every position.
+
+    The slot owns no measures (so it gets no rectangle) except the empty ones that rode on the group after it.
+    """
+    hypotheses: list[list[dict[str, Any]]] = []
+    for position in range(len(groups) + 1):
+        new = [dict(g, units=list(g["units"])) for g in groups]
+        gap: dict[str, Any] = {"units": [], "kind": "gap", "extra_members": []}
+        if position < len(new) and units[new[position]["units"][0]]["lead"]:
+            gap["extra_members"] = list(units[new[position]["units"][0]]["lead"])
+            new[position]["skip_lead"] = True
+        new.insert(position, gap)
+        hypotheses.append(new)
     return hypotheses
 
 
@@ -4176,15 +4206,12 @@ def _reconcile_system_slots(
         result = _align_system_dp(
             page, staff, alt_cands, new_slots, new_weights, fifths, has_time, job=job
         )
-        need_bar = []
-        for group in groups:
-            members: set[int] = set()
-            for unit_index in group["units"]:
-                unit = units[unit_index]
-                members.update(unit["lead"] + [unit["i"]] + unit["trail"])
-            need_bar.append(
-                group["kind"] == "mr" and len(group["units"]) > 1 and frozenset(members) not in base_folds
-            )
+        need_bar = [
+            group["kind"] == "mr"
+            and len(group["units"]) > 1
+            and frozenset(_recon_group_members(units, group)) not in base_folds
+            for group in groups
+        ]
         score, stats = _recon_judge(result, alt_cands, [g["kind"] for g in groups], evidence, need_bar)
         if tag == "drop" and len(result[0]) == len(groups):
             # The dropped rest must not be printed here: no H-bar may sit in the slot that absorbed it.
@@ -4202,6 +4229,10 @@ def _reconcile_system_slots(
         if best_fold[7].get("virtual", 0) >= 1:
             for groups in _recon_drop_hypotheses(best_fold[3]):
                 try_hypothesis(groups, "drop")
+        # More confirmed barlines than measures: a printed multirest has no XML measure.
+        if bars and best_fold[7].get("unused", 0) >= 1:
+            for groups in _recon_gap_hypotheses(units, best_fold[3]):
+                try_hypothesis(groups, "gap")
     if not tried:
         return base, slots, weights
     best = min(tried)
@@ -4375,7 +4406,7 @@ def align_measure_map_to_barlines(
                     if preserve_rects_by_system
                     else None
                 )
-                expected_runs = [slot.member_count for slot in slots]
+                expected_runs = [slot.member_count for slot in slots if slot.member_count]
                 if preserved is not None and _rect_run_lengths(preserved) == expected_runs:
                     aligned_systems += 1
                     for rect in preserved:

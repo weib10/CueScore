@@ -2418,6 +2418,34 @@ class ReconcileDropTests(unittest.TestCase):
         self.assertNotEqual(rects[2], rects[1])
 
 
+class ReconcileGapTests(unittest.TestCase):
+    """The page prints a multirest between bars 1 and 2 that the XML has no measure for."""
+
+    def _rects(self, *, head_in_gap: bool = False) -> list[tuple[float, float]]:
+        return _recon_rects_px(
+            [_recon_measure(1, notes=1), _recon_measure(2, notes=1), _recon_measure(3, notes=1)],
+            barlines=[300, 560, 860],
+            hbars=[(340, 520)],
+            seg_bars=[300, 560, 860],
+            head_xs=[200, 700, 980] + ([330] if head_in_gap else []),
+        )
+
+    def test_a_printed_multirest_with_no_measure_is_skipped_and_the_next_bars_land_on_their_barlines(self) -> None:
+        rects = self._rects()
+        self.assertEqual(len(rects), 3)
+        self.assertLess(abs(rects[0][1] - 300), 4.0, f"bar 1 ends at {rects[0][1]}, expected 300")
+        self.assertLess(abs(rects[1][0] - 560), 4.0, f"bar 2 starts at {rects[1][0]}, expected 560")
+        self.assertLess(abs(rects[1][1] - 860), 4.0, f"bar 2 ends at {rects[1][1]}, expected 860")
+        self.assertLess(abs(rects[2][0] - 860), 4.0)
+        self.assertLess(abs(rects[2][1] - 1100), 6.0)
+
+    def test_a_notehead_in_the_slot_means_it_is_not_a_bare_multirest(self) -> None:
+        rects = self._rects(head_in_gap=True)
+        self.assertEqual(len(rects), 3)
+        # Nothing is skipped: bar 1 does not end at the first confirmed barline, as it would after a skip.
+        self.assertGreater(abs(rects[0][1] - 300), 4.0, f"bar 1 ends at {rects[0][1]}")
+
+
 class RunHomrSegmentationIntegrationTests(unittest.TestCase):
     STAFF_ROW = "staff 0.4917 0.445 0.85 0.14\n"
 
