@@ -1829,6 +1829,75 @@ def run_homr_page(png_path: Path, job: ProcessingJob | None, timeout_seconds: in
     return music_xml, staff_txt
 
 
+# Sidecar that runs under homr's own Python: it reuses homr's segmentation
+# (barlines, noteheads, stems) for the barline alignment and never writes
+# MusicXML.  Positions are in the coordinates of the page image handed to it.
+HOMR_SEGMENTATION_SCRIPT = '''\
+import json, sys
+import numpy as np
+from homr.main import load_and_preprocess_predictions, predict_symbols
+from homr.note_detection import combine_noteheads_with_stems
+from homr.bar_line_detection import detect_bar_lines
+png, dst = sys.argv[1], sys.argv[2]
+pred, debug, to_in = load_and_preprocess_predictions(png, False, False, False)
+sym = predict_symbols(debug, pred)
+nws = combine_noteheads_with_stems(sym.noteheads, sym.stems_rest)
+unit = float(np.median([n.notehead.size[1] for n in nws]))
+heads = [n.notehead for n in nws]
+stems = [n.stem for n in nws if n.stem is not None]
+cand = [l for l in sym.bar_lines if not l.is_overlapping_with_any(heads) and not l.is_overlapping_with_any(stems)]
+bars = detect_bar_lines(cand, unit)
+sx = to_in((1.0, 1.0))[0] - to_in((0.0, 0.0))[0]
+def box(b):
+    cx, cy = to_in(b.center)
+    return {"x": cx, "y": cy, "w": b.size[0] * sx, "h": b.size[1] * sx}
+json.dump({"schemaVersion": 1, "unit_px": unit * sx, "bars": [box(b) for b in bars],
+           "heads": [dict(box(n.notehead), stem=n.stem is not None) for n in nws]}, open(dst, "w"))
+'''
+
+
+def homr_python() -> Path:
+    """The Python next to the selected homr (honours CLARINET_HOMR / homr-select.json)."""
+    return HOMR.parent / ("python.exe" if os.name == "nt" else "python")
+
+
+def homr_segmentation_path(page_png: Path) -> Path:
+    return page_png.with_name(f"{page_png.stem}.homr-seg.json")
+
+
+def run_homr_segmentation(page_png: Path, job: ProcessingJob | None, timeout_seconds: int) -> bool:
+    """Write ``<page>.homr-seg.json`` next to a page; False means that page aligns the old way.
+
+    Never raises except ``ProcessingCancelled``.  The sidecar writes to a temp
+    name that is renamed only after a clean exit, so a killed run leaves no
+    half file, and a file left by an earlier recognition is removed first so a
+    failure never leaves stale boxes next to a new page.
+    """
+    seg_path = homr_segmentation_path(page_png)
+    tmp_path = seg_path.with_name(seg_path.name + ".tmp")
+    command = [str(homr_python()), "-c", HOMR_SEGMENTATION_SCRIPT, str(page_png), str(tmp_path)]
+    try:
+        seg_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
+        if job is None:
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
+        else:
+            completed = run_managed_process(command, job, timeout_seconds=timeout_seconds)
+        if completed.returncode != 0 or not tmp_path.is_file():
+            return False
+        os.replace(tmp_path, seg_path)
+        return True
+    except ProcessingCancelled:
+        raise
+    except Exception:
+        return False
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def measure_duration(measure: ET.Element) -> int:
     """Total sounding length of a measure, ignoring chord members."""
     total = 0
@@ -3390,6 +3459,128 @@ def _align_system_dp(
     return [(bounds[idx], bounds[idx + 1]) for idx in range(k_slots)], matched_real, n_bounds
 
 
+_HOMR_SEG_STAFF_MARGIN_SP = 1.0
+_HOMR_SEG_BAR_MATCH_SP = 0.6
+_HOMR_SEG_VETO_EDGE_SP = 0.35
+_HOMR_SEG_BOOST_SCORE = 3.0
+_HOMR_SEG_NEW_SCORE = 1.5
+_HOMR_SEG_END_MIN_SP = 1.5
+_HOMR_SEG_END_MAX_SP = 8.0
+_HOMR_SEG_END_HEAD_SP = 0.3
+_HOMR_SEG_END_KEEP_SP = 0.6
+_HOMR_SEG_CLOSING_SINGLE_PX = 12.0
+_HOMR_SEG_CLOSING_SINGLE_SP = 1.1
+_HOMR_SEG_CLOSING_DOUBLE_PX = 18.0
+_HOMR_SEG_CLOSING_DOUBLE_SP = 2.2
+
+
+def _seg_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _seg_boxes_valid(items: Any, *, stems: bool) -> bool:
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        if not all(_seg_number(item.get(key)) for key in ("x", "y", "w", "h")):
+            return False
+        if stems and not isinstance(item.get("stem"), bool):
+            return False
+    return True
+
+
+def _load_homr_segmentation(page_png: Path) -> dict[str, Any] | None:
+    """Read the sidecar's boxes for a page; None when absent or not usable."""
+    try:
+        data = json.loads(homr_segmentation_path(page_png).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if not _seg_boxes_valid(data.get("bars"), stems=False) or not _seg_boxes_valid(data.get("heads"), stems=True):
+        return None
+    return data
+
+
+def _apply_homr_segmentation(
+    candidates: list[_BarlineCandidate],
+    staff: _StaffGeometry,
+    seg: dict[str, Any],
+) -> tuple[list[_BarlineCandidate], int | None]:
+    """Bend the barline candidates toward homr's own segmentation.
+
+    Returns new candidates (the caller's objects are left alone) and, when
+    homr sees the last barline clearly before the staff's printed edge with
+    nothing after it, the right edge the DP should use instead.
+    """
+    sp = staff.staff_space
+
+    def in_staff(box: dict[str, Any]) -> bool:
+        top = staff.top_y(box["x"])
+        return (
+            top - _HOMR_SEG_STAFF_MARGIN_SP * sp
+            <= box["y"]
+            <= top + staff.staff_height + _HOMR_SEG_STAFF_MARGIN_SP * sp
+        )
+
+    bars = [bar for bar in seg["bars"] if in_staff(bar)]
+    all_heads = [head for head in seg["heads"] if in_staff(head)]
+    stemmed = [head for head in all_heads if head["stem"]]
+
+    # A candidate on the edge of a stemmed notehead is a stem, unless homr also
+    # sees a bar there or it is a double barline.
+    cands: list[_BarlineCandidate] = []
+    for cand in candidates:
+        near_bar = any(abs(bar["x"] - cand.x) <= _HOMR_SEG_BAR_MATCH_SP * sp for bar in bars)
+        on_stem_edge = any(
+            min(abs(cand.x - (head["x"] - head["w"] / 2)), abs(cand.x - (head["x"] + head["w"] / 2)))
+            <= _HOMR_SEG_VETO_EDGE_SP * sp
+            for head in stemmed
+        )
+        if on_stem_edge and not near_bar and not cand.is_double:
+            continue
+        cands.append(_BarlineCandidate(cand.x, cand.x_left, cand.x_right, cand.score, cand.is_double))
+
+    # Every homr bar lifts the candidates it matches, or becomes one.
+    for bar in bars:
+        near = [cand for cand in cands if abs(cand.x - bar["x"]) <= _HOMR_SEG_BAR_MATCH_SP * sp]
+        if near:
+            for cand in near:
+                cand.score = max(cand.score, _HOMR_SEG_BOOST_SCORE)
+        else:
+            cands.append(_BarlineCandidate(
+                bar["x"], int(bar["x"] - bar["w"] / 2), int(bar["x"] + bar["w"] / 2),
+                _HOMR_SEG_NEW_SCORE, False,
+            ))
+    cands.sort(key=lambda cand: cand.x)
+
+    staff_right = staff.staff_right
+    ends = [
+        bar for bar in bars
+        if _HOMR_SEG_END_MIN_SP * sp < staff_right - bar["x"] < _HOMR_SEG_END_MAX_SP * sp
+        and not any(head["x"] > bar["x"] + _HOMR_SEG_END_HEAD_SP * sp for head in all_heads)
+    ]
+    closing_at_edge = any(staff_right - bar["x"] <= _HOMR_SEG_END_MIN_SP * sp for bar in bars) or any(
+        abs(cand.x_right - staff_right) <= (
+            max(_HOMR_SEG_CLOSING_DOUBLE_PX, _HOMR_SEG_CLOSING_DOUBLE_SP * sp) if cand.is_double
+            else max(_HOMR_SEG_CLOSING_SINGLE_PX, _HOMR_SEG_CLOSING_SINGLE_SP * sp)
+        )
+        for cand in cands
+    )
+    if ends and not closing_at_edge:
+        last = max(ends, key=lambda bar: bar["x"])
+        kept = [cand for cand in cands if cand.x <= last["x"] + _HOMR_SEG_END_KEEP_SP * sp]
+        return kept, int(round(last["x"] + last["w"] / 2))
+    return cands, None
+
+
 def _rect_run_lengths(rects: list[dict[str, float]]) -> list[int]:
     """Return consecutive identical-rect group sizes matching songParser's 1e-6 rule."""
     tol = 1e-6
@@ -3459,6 +3650,7 @@ def align_measure_map_to_barlines(
         else:
             pw, ph = (1, 1)
         page_entries.append({"pageIndex": page_index, "width": pw, "height": ph})
+        seg = _load_homr_segmentation(page_path) if gray is not None and page_path is not None else None
 
         for sys_index, (system, box) in enumerate(zip(systems, boxes)):
             if job is not None and job.cancelled.is_set():
@@ -3494,8 +3686,15 @@ def align_measure_map_to_barlines(
             sys_aligned = False
             if gray is not None and staff is not None:
                 candidates = _detect_barline_candidates(gray, staff)
+                dp_staff = staff
+                if seg is not None:
+                    candidates, seg_right = _apply_homr_segmentation(candidates, staff, seg)
+                    if seg_right is not None:
+                        dp_staff = _StaffGeometry(
+                            staff.anchors, staff.staff_space, staff.staff_left, seg_right, staff.ink_threshold
+                        )
                 slot_xs, matched, needed = _align_system_dp(
-                    gray, staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
+                    gray, dp_staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
                 )
                 sys_aligned = needed == 0 or matched * 2 >= needed
 
@@ -3724,7 +3923,11 @@ def run_homr(
             parse_staff_boxes(staff_txt.read_text(encoding="utf-8")) if staff_txt.is_file() else []
         )
         page_sizes.append(png_size(target))
-        log_lines.append(f"page {index + 1}: {music_xml.name}")
+        # Beside the original page, where build_homr_measure_map looks for it.
+        segmented = run_homr_segmentation(page_file, job, timeout_seconds)
+        log_lines.append(
+            f"page {index + 1}: {music_xml.name}; segmentation: {'ok' if segmented else 'skipped'}"
+        )
 
     output_xml_name = f"{stem}.musicxml"
     _, pages = merge_homr_pages(page_xml_paths, project / output_xml_name)

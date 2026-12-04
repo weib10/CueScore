@@ -1756,6 +1756,486 @@ class BuildHomrMeasureMapTests(unittest.TestCase):
             )
 
 
+def _seg_bar(x: float, *, y: float = 120.0, w: float = 2.0, h: float = 40.0) -> dict:
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def _seg_head(x: float, *, y: float = 120.0, w: float = 12.0, h: float = 10.0, stem: bool = True) -> dict:
+    return {"x": x, "y": y, "w": w, "h": h, "stem": stem}
+
+
+def _seg(bars: list[dict] | None = None, heads: list[dict] | None = None) -> dict:
+    return {"schemaVersion": 1, "unit_px": 10.0, "bars": bars or [], "heads": heads or []}
+
+
+def _unit_staff(right: int = 1000) -> "server._StaffGeometry":
+    # One anchor: top line at y=100, staff space 10 -> lines at 100..140.
+    return server._StaffGeometry(((0.0, 100.0),), 10.0, 50, right, 128)
+
+
+def _cand(x: float, *, score: float = 1.0, double: bool = False, half: int = 1) -> "server._BarlineCandidate":
+    return server._BarlineCandidate(x, int(x - half), int(x + half), score, double)
+
+
+class HomrSegmentationPathsTests(unittest.TestCase):
+    def test_python_is_the_interpreter_next_to_the_selected_homr(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            fake_homr = Path(directory) / "Scripts" / "homr.exe"
+            with mock.patch.object(server, "HOMR", fake_homr):
+                python = server.homr_python()
+        expected = "python.exe" if os.name == "nt" else "python"
+        self.assertEqual(python, fake_homr.parent / expected)
+
+    def test_segmentation_file_sits_next_to_the_page(self) -> None:
+        page = Path("somewhere") / "pages" / "page-1.png"
+        self.assertEqual(
+            server.homr_segmentation_path(page), Path("somewhere") / "pages" / "page-1.homr-seg.json"
+        )
+
+    def test_sidecar_script_compiles_and_never_writes_musicxml(self) -> None:
+        compile(server.HOMR_SEGMENTATION_SCRIPT, "homr-segmentation-sidecar", "exec")
+        lowered = server.HOMR_SEGMENTATION_SCRIPT.lower()
+        self.assertIn("schemaversion", lowered)
+        self.assertNotIn("musicxml", lowered)
+        self.assertNotIn("write_staff", lowered)
+
+
+class LoadHomrSegmentationTests(unittest.TestCase):
+    def _load(self, text: str | None) -> dict | None:
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            page = Path(directory) / "page-1.png"
+            if text is not None:
+                server.homr_segmentation_path(page).write_text(text, encoding="utf-8")
+            return server._load_homr_segmentation(page)
+
+    def test_reads_a_valid_file_and_ignores_extra_keys(self) -> None:
+        seg = _seg([_seg_bar(100.0)], [_seg_head(200.0)])
+        seg["all_vertical"] = [{"x": 1}]
+        seg["paired_stems"] = 3
+        loaded = self._load(json.dumps(seg))
+        assert loaded is not None
+        self.assertEqual(loaded["bars"], [_seg_bar(100.0)])
+        self.assertEqual(loaded["heads"], [_seg_head(200.0)])
+
+    def test_accepts_empty_lists(self) -> None:
+        self.assertEqual(self._load(json.dumps(_seg()))["bars"], [])  # type: ignore[index]
+
+    def test_missing_file_is_none(self) -> None:
+        self.assertIsNone(self._load(None))
+
+    def test_unreadable_or_non_json_is_none(self) -> None:
+        self.assertIsNone(self._load("{not json"))
+        self.assertIsNone(self._load(""))
+        self.assertIsNone(self._load("[1, 2]"))
+
+    def test_bars_or_heads_missing_or_not_lists_is_none(self) -> None:
+        self.assertIsNone(self._load(json.dumps({"heads": []})))
+        self.assertIsNone(self._load(json.dumps({"bars": []})))
+        self.assertIsNone(self._load(json.dumps({"bars": {}, "heads": []})))
+        self.assertIsNone(self._load(json.dumps({"bars": [], "heads": "x"})))
+
+    def test_entries_must_be_dicts_with_numeric_fields(self) -> None:
+        self.assertIsNone(self._load(json.dumps(_seg([5]))))
+        self.assertIsNone(self._load(json.dumps(_seg([{"x": 1, "y": 2, "w": 3}]))))
+        self.assertIsNone(self._load(json.dumps(_seg([{"x": "1", "y": 2, "w": 3, "h": 4}]))))
+        self.assertIsNone(self._load(json.dumps(_seg([{"x": None, "y": 2, "w": 3, "h": 4}]))))
+        self.assertIsNone(self._load(json.dumps(_seg([{"x": True, "y": 2, "w": 3, "h": 4}]))))
+
+    def test_non_finite_numbers_are_rejected(self) -> None:
+        for bad in ("NaN", "Infinity", "-Infinity"):
+            text = '{"bars": [{"x": %s, "y": 1, "w": 2, "h": 3}], "heads": []}' % bad
+            self.assertIsNone(self._load(text), bad)
+            text = (
+                '{"bars": [], "heads": [{"x": 1, "y": 2, "w": %s, "h": 3, "stem": true}]}' % bad
+            )
+            self.assertIsNone(self._load(text), bad)
+
+    def test_heads_need_a_boolean_stem(self) -> None:
+        head = _seg_head(200.0)
+        del head["stem"]
+        self.assertIsNone(self._load(json.dumps(_seg(heads=[head]))))
+        head["stem"] = 1
+        self.assertIsNone(self._load(json.dumps(_seg(heads=[head]))))
+        head["stem"] = "yes"
+        self.assertIsNone(self._load(json.dumps(_seg(heads=[head]))))
+
+
+class RunHomrSegmentationTests(unittest.TestCase):
+    def _page(self, directory: str) -> Path:
+        page = Path(directory) / "page-1.png"
+        page.write_bytes(b"png")
+        return page
+
+    @staticmethod
+    def _writer(payload: str = '{"bars": [], "heads": []}', returncode: int = 0):
+        def run(command, *args, **kwargs):
+            if returncode == 0 and payload is not None:
+                Path(command[-1]).write_text(payload, encoding="utf-8")
+            return server.subprocess.CompletedProcess(command, returncode, "", "boom")
+        return run
+
+    def test_runs_the_sidecar_under_homr_python_and_publishes_the_file_atomically(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            page = self._page(directory)
+            calls: list[list[str]] = []
+
+            def run(command, *args, **kwargs):
+                calls.append(list(command))
+                self.assertFalse(server.homr_segmentation_path(page).exists())
+                return self._writer()(command, *args, **kwargs)
+
+            with mock.patch.object(server.subprocess, "run", side_effect=run):
+                self.assertTrue(server.run_homr_segmentation(page, None, 30))
+
+            self.assertTrue(server.homr_segmentation_path(page).is_file())
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["page-1.homr-seg.json", "page-1.png"])
+        command = calls[0]
+        self.assertEqual(command[0], str(server.homr_python()))
+        self.assertEqual(command[1], "-c")
+        self.assertEqual(command[2], server.HOMR_SEGMENTATION_SCRIPT)
+        self.assertEqual(command[3], str(page))
+        self.assertNotEqual(command[4], str(server.homr_segmentation_path(page)))
+
+    def test_failures_return_false_and_leave_no_file(self) -> None:
+        cases = {
+            "non-zero exit": dict(side_effect=self._writer(returncode=1)),
+            "no output file": dict(side_effect=self._writer(payload=None)),  # type: ignore[arg-type]
+            "timeout": dict(side_effect=server.subprocess.TimeoutExpired(["x"], 1)),
+            "os error": dict(side_effect=FileNotFoundError("no python")),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+                page = self._page(directory)
+                with mock.patch.object(server.subprocess, "run", **kwargs):
+                    self.assertFalse(server.run_homr_segmentation(page, None, 30))
+                self.assertEqual([p.name for p in Path(directory).iterdir()], ["page-1.png"])
+
+    def test_a_failed_run_removes_a_stale_file_from_an_earlier_recognition(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            page = self._page(directory)
+            server.homr_segmentation_path(page).write_text("{}", encoding="utf-8")
+            with mock.patch.object(server.subprocess, "run", side_effect=self._writer(returncode=1)):
+                self.assertFalse(server.run_homr_segmentation(page, None, 30))
+            self.assertFalse(server.homr_segmentation_path(page).exists())
+
+    def test_with_a_job_it_goes_through_the_managed_process(self) -> None:
+        job = server.ProcessingJob("song")
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            page = self._page(directory)
+            with (
+                mock.patch.object(server, "run_managed_process", side_effect=self._writer()) as managed,
+                mock.patch.object(server.subprocess, "run", side_effect=AssertionError("must not bypass the job")),
+            ):
+                self.assertTrue(server.run_homr_segmentation(page, job, 42))
+        self.assertIs(managed.call_args.args[1], job)
+        self.assertEqual(managed.call_args.kwargs["timeout_seconds"], 42)
+
+    def test_cancellation_propagates_and_other_managed_failures_do_not(self) -> None:
+        job = server.ProcessingJob("song")
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-") as directory:
+            page = self._page(directory)
+            with mock.patch.object(server, "run_managed_process", side_effect=server.ProcessingCancelled("x")):
+                with self.assertRaises(server.ProcessingCancelled):
+                    server.run_homr_segmentation(page, job, 30)
+            self.assertEqual([p.name for p in Path(directory).iterdir()], ["page-1.png"])
+            with mock.patch.object(
+                server, "run_managed_process", side_effect=server.subprocess.TimeoutExpired(["x"], 1)
+            ):
+                self.assertFalse(server.run_homr_segmentation(page, job, 30))
+
+
+class ApplyHomrSegmentationTests(unittest.TestCase):
+    def _apply(self, candidates, seg, staff=None):
+        return server._apply_homr_segmentation(candidates, staff or _unit_staff(), seg)
+
+    def test_constants_match_the_measured_prototype(self) -> None:
+        self.assertEqual(server._HOMR_SEG_BAR_MATCH_SP, 0.6)
+        self.assertEqual(server._HOMR_SEG_VETO_EDGE_SP, 0.35)
+        self.assertEqual(server._HOMR_SEG_BOOST_SCORE, 3.0)
+        self.assertEqual(server._HOMR_SEG_NEW_SCORE, 1.5)
+
+    # --- veto -----------------------------------------------------------------
+    def test_veto_drops_a_candidate_on_a_stemmed_head_edge(self) -> None:
+        # Head centre 306, width 12 -> left edge 300, right edge 312.
+        keep = _cand(500.0)
+        for x in (300.0, 303.4, 312.0, 315.4):
+            with self.subTest(x=x):
+                out, edge = self._apply([_cand(x), keep], _seg(heads=[_seg_head(306.0)]))
+                self.assertEqual([c.x for c in out], [500.0])
+                self.assertIsNone(edge)
+
+    def test_veto_tolerance_is_035_staff_spaces(self) -> None:
+        out, _ = self._apply([_cand(296.4)], _seg(heads=[_seg_head(306.0)]))  # 3.6 from the edge
+        self.assertEqual([c.x for c in out], [296.4])
+
+    def test_no_veto_when_a_homr_bar_is_close_to_the_candidate(self) -> None:
+        out, _ = self._apply(
+            [_cand(300.0)], _seg(bars=[_seg_bar(305.5)], heads=[_seg_head(306.0)])
+        )
+        self.assertEqual([c.x for c in out], [300.0])
+
+    def test_no_veto_for_double_barlines(self) -> None:
+        out, _ = self._apply([_cand(300.0, double=True)], _seg(heads=[_seg_head(306.0)]))
+        self.assertEqual([c.x for c in out], [300.0])
+
+    def test_heads_without_stem_or_outside_the_staff_never_veto(self) -> None:
+        for head in (_seg_head(306.0, stem=False), _seg_head(306.0, y=300.0), _seg_head(306.0, y=80.0)):
+            with self.subTest(head=head):
+                out, _ = self._apply([_cand(300.0)], _seg(heads=[head]))
+                self.assertEqual([c.x for c in out], [300.0])
+
+    # --- boost / insertion -----------------------------------------------------
+    def test_a_bar_boosts_every_candidate_within_06_staff_spaces(self) -> None:
+        near_a, near_b, far, strong = _cand(400.0), _cand(405.9), _cand(409.0), _cand(401.0, score=4.0)
+        out, _ = self._apply([near_a, near_b, far, strong], _seg(bars=[_seg_bar(402.0)]))
+        by_x = {c.x: c.score for c in out}
+        self.assertEqual(by_x, {400.0: 3.0, 405.9: 3.0, 409.0: 1.0, 401.0: 4.0})
+
+    def test_callers_candidates_are_not_mutated(self) -> None:
+        original = _cand(400.0)
+        out, _ = self._apply([original], _seg(bars=[_seg_bar(400.0)]))
+        self.assertEqual(original.score, 1.0)
+        self.assertEqual(out[0].score, 3.0)
+        self.assertIsNot(out[0], original)
+
+    def test_a_homr_only_bar_is_inserted_with_score_15_and_the_list_stays_sorted(self) -> None:
+        out, _ = self._apply([_cand(200.0), _cand(800.0)], _seg(bars=[_seg_bar(500.7, w=3.0)]))
+        self.assertEqual([c.x for c in out], [200.0, 500.7, 800.0])
+        new = out[1]
+        self.assertEqual((new.x_left, new.x_right, new.score, new.is_double), (499, 502, 1.5, False))
+
+    def test_a_bar_outside_the_staff_is_ignored(self) -> None:
+        for y in (50.0, 200.0):
+            with self.subTest(y=y):
+                out, _ = self._apply([_cand(200.0)], _seg(bars=[_seg_bar(500.0, y=y)]))
+                self.assertEqual([c.x for c in out], [200.0])
+
+    def test_the_staff_band_follows_a_tilted_staff(self) -> None:
+        # Top line slopes from y=100 at x=0 to y=200 at x=1000.
+        staff = server._StaffGeometry(((0.0, 100.0), (1000.0, 200.0)), 10.0, 50, 1000, 128)
+        on_staff = _seg_bar(900.0, y=220.0)   # staff spans 190..230 there, band 180..240
+        off_staff = _seg_bar(100.0, y=220.0)  # staff spans 110..150 there, band 100..160
+        out, _ = self._apply([], _seg(bars=[on_staff, off_staff]), staff)
+        self.assertEqual([c.x for c in out], [900.0])
+
+    def test_an_empty_segmentation_adds_nothing_and_keeps_candidates_sorted_by_x(self) -> None:
+        out, edge = self._apply([_cand(300.0), _cand(100.0)], _seg())
+        self.assertEqual([(c.x, c.score) for c in out], [(100.0, 1.0), (300.0, 1.0)])
+        self.assertIsNone(edge)
+
+    # --- terminal --------------------------------------------------------------
+    def test_a_homr_bar_before_trailing_clutter_gives_a_new_right_edge(self) -> None:
+        cands = [_cand(300.0), _cand(960.0), _cand(985.0)]
+        out, edge = self._apply(cands, _seg(bars=[_seg_bar(960.0, w=2.0)]))
+        self.assertEqual(edge, 961)
+        self.assertEqual([c.x for c in out], [300.0, 960.0])  # the clutter past the bar is dropped
+
+    def test_the_rightmost_qualifying_bar_wins(self) -> None:
+        out, edge = self._apply(
+            [], _seg(bars=[_seg_bar(700.0), _seg_bar(930.0, w=4.0), _seg_bar(500.0)])
+        )
+        self.assertEqual(edge, 932)
+        self.assertEqual([c.x for c in out], [500.0, 700.0, 930.0])
+
+    def test_no_terminal_edge_when_a_head_lies_right_of_the_bar(self) -> None:
+        for head_x in (963.5, 980.0):
+            with self.subTest(head_x=head_x):
+                _, edge = self._apply(
+                    [], _seg(bars=[_seg_bar(960.0)], heads=[_seg_head(head_x, stem=False)])
+                )
+                self.assertIsNone(edge)
+        _, edge = self._apply([], _seg(bars=[_seg_bar(960.0)], heads=[_seg_head(962.0)]))
+        self.assertEqual(edge, 961)  # head centre 2 px right is within 0.3 sp: it belongs to the bar's own measure
+        _, edge = self._apply([], _seg(bars=[_seg_bar(960.0)], heads=[_seg_head(500.0, y=300.0)]))
+        self.assertEqual(edge, 961)  # a head outside the staff band does not count
+
+    def test_bars_too_close_to_or_too_far_from_the_staff_edge_are_not_ends(self) -> None:
+        # right - x must lie strictly between 1.5 sp (15) and 8 sp (80).
+        for x in (985.0, 920.0, 910.0):
+            with self.subTest(x=x):
+                _, edge = self._apply([], _seg(bars=[_seg_bar(x)]))
+                self.assertIsNone(edge)
+        _, edge = self._apply([], _seg(bars=[_seg_bar(984.0)]))
+        self.assertEqual(edge, 985)
+
+    def test_no_terminal_edge_when_a_closing_barline_sits_at_the_staff_edge(self) -> None:
+        _, edge = self._apply([], _seg(bars=[_seg_bar(960.0), _seg_bar(990.0)]))  # homr bar within 1.5 sp of the edge
+        self.assertIsNone(edge)
+        _, edge = self._apply([_cand(995.0)], _seg(bars=[_seg_bar(960.0)]))  # a detected candidate at the edge
+        self.assertIsNone(edge)
+
+    def test_closing_candidate_tolerance_differs_for_single_and_double_lines(self) -> None:
+        # Single: x_right within max(12, 1.1 sp) = 12 of the staff edge.
+        single_far = server._BarlineCandidate(985.0, 984, 987, 1.0, False)   # 13 away
+        single_near = server._BarlineCandidate(985.0, 984, 988, 1.0, False)  # 12 away
+        # Double: within max(18, 2.2 sp) = 22.
+        double_far = server._BarlineCandidate(975.0, 974, 977, 1.0, True)    # 23 away
+        double_near = server._BarlineCandidate(975.0, 974, 978, 1.0, True)   # 22 away
+        bar = _seg(bars=[_seg_bar(930.0)])
+        self.assertEqual(self._apply([single_far], bar)[1], 931)
+        self.assertIsNone(self._apply([single_near], bar)[1])
+        self.assertEqual(self._apply([double_far], bar)[1], 931)
+        self.assertIsNone(self._apply([double_near], bar)[1])
+
+    def test_closing_check_sees_the_candidate_inserted_for_a_wide_homr_bar(self) -> None:
+        # The bar is 16 px from the edge (a genuine end), but its box reaches x=988, 12 px from the edge,
+        # so the candidate inserted for it counts as a closing barline.
+        out, edge = self._apply([], _seg(bars=[_seg_bar(984.0, w=8.0)]))
+        self.assertIsNone(edge)
+        self.assertEqual([c.x for c in out], [984.0])
+
+
+class HomrSegmentationAlignmentTests(unittest.TestCase):
+    """End to end through build_homr_measure_map with a synthetic page."""
+
+    def _draw(self, path: Path) -> None:
+        # Two real barlines; with no help the DP prefers the one nearer the middle.
+        BuildHomrMeasureMapTests._draw_synthetic_score_png(self, path, barlines=[540, 720])  # type: ignore[arg-type]
+
+    @staticmethod
+    def _two_measures() -> list[list[list[ET.Element]]]:
+        def bar(num: int) -> ET.Element:
+            measure = ET.Element("measure", {"number": str(num), "width": "200"})
+            if num == 1:
+                attrs = ET.SubElement(measure, "attributes")
+                ET.SubElement(attrs, "divisions").text = "1"
+            for _ in range(4):
+                note = ET.SubElement(measure, "note")
+                pitch = ET.SubElement(note, "pitch")
+                ET.SubElement(pitch, "step").text = "C"
+                ET.SubElement(pitch, "octave").text = "5"
+                ET.SubElement(note, "duration").text = "1"
+            return measure
+
+        return [[[bar(1), bar(2)]]]
+
+    def _boundary_px(self, seg: dict | None) -> float:
+        boxes = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-e2e-") as directory:
+            page = Path(directory) / "page-1.png"
+            self._draw(page)
+            if seg is not None:
+                server.homr_segmentation_path(page).write_text(json.dumps(seg), encoding="utf-8")
+            output = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                self._two_measures(), boxes, [(1200, 400)], output, page_files=[page]
+            )
+            payload = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(payload["source"], server.BARLINE_MAP_SOURCE)
+        rects = [item["rect"] for item in payload["measures"]]
+        self.assertEqual(len(rects), 2)
+        return (rects[0]["x"] + rects[0]["width"]) * 1200
+
+    def test_a_segmentation_file_moves_the_boundary_and_no_file_keeps_the_old_result(self) -> None:
+        seg = _seg(bars=[_seg_bar(720.0, y=178.0, w=3.0, h=56.0)])
+        without = self._boundary_px(None)
+        with_seg = self._boundary_px(seg)
+        self.assertLess(abs(without - 540.0), 4.0, f"unexpected old boundary {without}")
+        self.assertLess(abs(with_seg - 720.0), 4.0, f"boundary {with_seg} did not follow the homr bar")
+
+    def test_a_corrupt_segmentation_file_is_the_same_as_none(self) -> None:
+        boxes = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-e2e-") as directory:
+            page = Path(directory) / "page-1.png"
+            self._draw(page)
+            server.homr_segmentation_path(page).write_text("{broken", encoding="utf-8")
+            output = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                self._two_measures(), boxes, [(1200, 400)], output, page_files=[page]
+            )
+            corrupt = json.loads(output.read_text(encoding="utf-8"))
+        self.assertAlmostEqual(
+            (corrupt["measures"][0]["rect"]["x"] + corrupt["measures"][0]["rect"]["width"]) * 1200,
+            self._boundary_px(None),
+        )
+
+    def test_the_payload_has_no_new_keys(self) -> None:
+        boxes = [[{"left": 80 / 1200, "right": 1100 / 1200, "top": 150 / 400, "bottom": 206 / 400}]]
+        with tempfile.TemporaryDirectory(prefix="clarinet-homr-seg-e2e-") as directory:
+            page = Path(directory) / "page-1.png"
+            self._draw(page)
+            server.homr_segmentation_path(page).write_text(
+                json.dumps(_seg(bars=[_seg_bar(720.0, y=178.0, w=3.0, h=56.0)])), encoding="utf-8"
+            )
+            output = Path(directory) / "measure-map.json"
+            server.build_homr_measure_map(
+                self._two_measures(), boxes, [(1200, 400)], output, page_files=[page]
+            )
+            payload = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(set(payload), {"schemaVersion", "source", "pages", "systems", "measures"})
+
+
+class RunHomrSegmentationIntegrationTests(unittest.TestCase):
+    STAFF_ROW = "staff 0.4917 0.445 0.85 0.14\n"
+
+    def _run(self, sidecar) -> tuple[str, str | None, Path]:
+        """Run run_homr with homr itself and the sidecar replaced by fakes."""
+        directory = tempfile.TemporaryDirectory(prefix="clarinet-homr-run-")
+        self.addCleanup(directory.cleanup)
+        project = Path(directory.name) / "song"
+        pages = project / "pages"
+        pages.mkdir(parents=True)
+        page = pages / "page-1.png"
+        BuildHomrMeasureMapTests._draw_synthetic_score_png(self, page, barlines=[540, 720])  # type: ignore[arg-type]
+        homr = Path(directory.name) / "Scripts" / "homr.exe"
+        homr.parent.mkdir()
+        homr.write_bytes(b"")
+
+        measures = "".join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else "")
+            + "".join('<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration></note>' for _ in range(4))
+            + "</measure>"
+            for n in (1, 2)
+        )
+
+        def fake_page(png_path, job, timeout_seconds):
+            xml = png_path.with_suffix(".musicxml")
+            xml.write_bytes(homr_page_xml(measures))
+            txt = png_path.with_suffix(".txt")
+            txt.write_text(self.STAFF_ROW, encoding="utf-8")
+            return xml, txt
+
+        with (
+            mock.patch.object(server, "ensure_homr_ready"),
+            mock.patch.object(server, "HOMR", homr),
+            mock.patch.object(server, "run_homr_page", side_effect=fake_page),
+            mock.patch.object(server.subprocess, "run", side_effect=sidecar),
+        ):
+            xml_name, map_name = server.run_homr(project, [page], "clarinet3")
+        return xml_name, map_name, project
+
+    @staticmethod
+    def _boundary_px(project: Path) -> float:
+        payload = json.loads((project / "measure-map.json").read_text(encoding="utf-8"))
+        rect = payload["measures"][0]["rect"]
+        return (rect["x"] + rect["width"]) * 1200
+
+    def test_a_failing_sidecar_still_builds_the_map_the_old_way(self) -> None:
+        xml_name, map_name, project = self._run(FileNotFoundError("no python"))
+        self.assertEqual(xml_name, "clarinet3.musicxml")
+        self.assertEqual(map_name, "measure-map.json")
+        self.assertFalse(list((project / "pages").glob("*.homr-seg.json")))
+        self.assertLess(abs(self._boundary_px(project) - 540.0), 4.0)
+        self.assertIn("segmentation: skipped", (project / "clarinet3-homr.log").read_text(encoding="utf-8"))
+
+    def test_a_working_sidecar_feeds_the_alignment_of_the_original_page(self) -> None:
+        seg = _seg(bars=[_seg_bar(720.0, y=178.0, w=3.0, h=56.0)])
+        seen: list[list[str]] = []
+
+        def sidecar(command, **kwargs):
+            seen.append(list(command))
+            Path(command[-1]).write_text(json.dumps(seg), encoding="utf-8")
+            return server.subprocess.CompletedProcess(command, 0, "", "")
+
+        _, map_name, project = self._run(sidecar)
+        self.assertEqual(map_name, "measure-map.json")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][3], str(project / "pages" / "page-1.png"))  # the original page, not the work copy
+        self.assertTrue((project / "pages" / "page-1.homr-seg.json").is_file())
+        self.assertLess(abs(self._boundary_px(project) - 720.0), 4.0)
+        self.assertIn("segmentation: ok", (project / "clarinet3-homr.log").read_text(encoding="utf-8"))
+
+
 class PngSizeTests(unittest.TestCase):
     def _write_png(self, path: Path, width: int, height: int) -> None:
         # Only the signature plus the first 8 bytes of the IHDR chunk's
