@@ -224,6 +224,43 @@ def run_homr_page(png_path: Path, job, timeout_seconds: int) -> tuple[Path, Path
 server.run_homr_page = run_homr_page
 
 
+_run_homr_segmentation_original = server.run_homr_segmentation
+
+
+def run_homr_segmentation(png_path: Path, job, timeout_seconds: int) -> bool:
+    # Same OpenCV limitation as run_homr_page: the sidecar loads the page with
+    # homr's imread, so it runs on an ASCII-staged copy and only the finished
+    # JSON comes back, next to the original page. Never raises except for a
+    # cancelled job; any failure means that page aligns without segmentation.
+    if job is not None and job.cancelled.is_set():
+        raise server.ProcessingCancelled('辨識已取消')
+    target = server.homr_segmentation_path(png_path)
+    partial = target.with_name(target.name + '.tmp')
+    try:
+        target.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(prefix='seg-', dir=homr_work_root()) as directory:
+            staged = Path(directory) / 'page.png'
+            shutil.copyfile(png_path, staged)
+            if not _run_homr_segmentation_original(staged, job, timeout_seconds):
+                return False
+            shutil.copyfile(server.homr_segmentation_path(staged), partial)
+            os.replace(partial, target)
+            return True
+    except server.ProcessingCancelled:
+        raise
+    except Exception:
+        return False
+    finally:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+server.run_homr_segmentation = run_homr_segmentation
+
+
 # --- Tailscale (Windows CLI talks to the system service; no socket flag) -----
 
 TAILSCALE_EXE = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Tailscale' / 'tailscale.exe'

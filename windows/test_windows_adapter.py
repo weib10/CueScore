@@ -226,6 +226,76 @@ class WindowsAdapterTests(unittest.TestCase):
                 s.run_homr_page(image, job, 1)
         recognize.assert_not_called()
 
+    def test_segmentation_sidecar_runs_on_an_ascii_staged_page_and_the_json_lands_next_to_the_original(self):
+        image = self.make_image()
+        seg = s.homr_segmentation_path(image)
+        seg.write_text('stale', encoding='utf-8')
+        job = s.ProcessingJob('synthetic')
+        seen = []
+        def sidecar(path, supplied_job, timeout):
+            seen.append(path)
+            self.assertTrue(str(path).isascii())
+            self.assertEqual(path.read_bytes(), image.read_bytes())
+            self.assertIs(supplied_job, job)
+            self.assertEqual(timeout, 41)
+            self.assertFalse(seg.exists())  # the wrapper clears the stale file before the run
+            s.homr_segmentation_path(path).write_text('{"bars": [], "heads": []}', encoding='utf-8')
+            return True
+        with mock.patch.object(adapter, '_run_homr_segmentation_original', side_effect=sidecar):
+            self.assertTrue(s.run_homr_segmentation(image, job, 41))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seg.read_text(encoding='utf-8'), '{"bars": [], "heads": []}')
+        self.assertEqual(sorted(p.name for p in image.parent.iterdir()), ['page-1.homr-seg.json', 'page-1.png'])
+        self.assertEqual(image.read_bytes(), b'synthetic PNG bytes')
+        self.assertEqual(list(adapter.homr_work_root().iterdir()), [])
+
+    def test_failed_segmentation_leaves_no_seg_file_and_no_staged_directory(self):
+        image = self.make_image()
+        seg = s.homr_segmentation_path(image)
+        seg.write_text('stale', encoding='utf-8')
+        with mock.patch.object(adapter, '_run_homr_segmentation_original', return_value=False):
+            self.assertFalse(s.run_homr_segmentation(image, None, 5))
+        self.assertFalse(seg.exists())
+        self.assertEqual(list(adapter.homr_work_root().iterdir()), [])
+
+    def test_segmentation_that_claims_success_without_a_file_is_a_failure(self):
+        image = self.make_image()
+        with mock.patch.object(adapter, '_run_homr_segmentation_original', return_value=True):
+            self.assertFalse(s.run_homr_segmentation(image, None, 5))
+        self.assertFalse(s.homr_segmentation_path(image).exists())
+        self.assertEqual(list(adapter.homr_work_root().iterdir()), [])
+
+    def test_segmentation_never_raises_for_a_missing_page_or_a_copy_error(self):
+        missing = self.directory / '中文譜面' / 'page-9.png'
+        missing.parent.mkdir()
+        with mock.patch.object(adapter, '_run_homr_segmentation_original') as sidecar:
+            self.assertFalse(s.run_homr_segmentation(missing, None, 5))
+        sidecar.assert_not_called()
+        self.assertEqual(list(adapter.homr_work_root().iterdir()), [])
+
+    def test_segmentation_cancellation_propagates_and_cleans_up(self):
+        image = self.make_image()
+        s.homr_segmentation_path(image).write_text('stale', encoding='utf-8')
+        with mock.patch.object(adapter, '_run_homr_segmentation_original', side_effect=s.ProcessingCancelled('cancelled')):
+            with self.assertRaises(s.ProcessingCancelled):
+                s.run_homr_segmentation(image, s.ProcessingJob('synthetic'), 1)
+        self.assertFalse(s.homr_segmentation_path(image).exists())
+        self.assertEqual(list(adapter.homr_work_root().iterdir()), [])
+
+    def test_already_cancelled_job_does_not_start_segmentation(self):
+        image = self.make_image()
+        job = s.ProcessingJob('synthetic')
+        job.cancel()
+        with mock.patch.object(adapter, '_run_homr_segmentation_original') as sidecar:
+            with self.assertRaises(s.ProcessingCancelled):
+                s.run_homr_segmentation(image, job, 1)
+        sidecar.assert_not_called()
+
+    def test_run_homr_finds_the_wrapped_segmentation_function(self):
+        # run_homr looks the function up as a module global, so patching the module attribute is enough.
+        self.assertIs(s.run_homr.__globals__['run_homr_segmentation'], adapter.run_homr_segmentation)
+        self.assertIs(s.run_homr_segmentation, adapter.run_homr_segmentation)
+
     def test_non_ascii_work_override_fails_with_an_actionable_error(self):
         with mock.patch.dict(os.environ, {'CLARINET_HOMR_WORK': str(self.directory / '中文')}):
             with self.assertRaisesRegex(RuntimeError, 'ASCII'):
