@@ -1,10 +1,10 @@
 {
-  "version": "20261204T124027Z-windows-native1",
+  "version": "20261206T182502Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "4ad6ed1f23974e613c8b34d57ca7fe3ab4fc52a0c1357c23451d266fc726035f"
+      "sha256": "b20d8799fe2646fca2a3d728f10f4fd73dcb6b33aad7d4796fdb234bd5f580f8"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,11 +16,11 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "38db85e70d21a1047f1022da0620942500405c4302cadf5b8c02aee767b3101c"
+      "sha256": "12accd3c91c313d43df1f5b863ddca474bf4d0d6ba4b073e9a645b07005189ee"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
-      "sha256": "4f640d7c5d6c26604fd08d205be71c03c6e16d2dac4028d830d4b89ef6ccb119"
+      "sha256": "5e7a6e4d97536ea16427eabbfbecef6feb97189c377135c82c91750eaa46a9d2"
     },
     "install-tray.ps1": {
       "source": "windows/install-tray.ps1",
@@ -49,12 +49,12 @@
   },
   "publicAssets": {
     "public-site/app.css": "415e5c587e570953e768963f7b5e3f00209a80f24f23d5556a97dec6f86fff95",
-    "public-site/app.js": "36d0ebe8d403ebcfd8e0b2b6a1c4f43c45fdec94cd9cce04acbc49f2b8f2098d",
-    "public-site/index.html": "05a700c27d7c68bb5e3a9242c5a623d63682a9c2dfb0b97b2dd1c3f60545e2d8",
+    "public-site/app.js": "a4bcf20494824634113b7886335cb6ec9704618b3ceb3e1b6392c1f48e8621be",
+    "public-site/index.html": "da690929922f0f5fcf10513abeb2ee8b2379c3a5203cd5777abd11d16d248724",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
     "public-site/THIRD_PARTY_NOTICES.md": "24ea9353515b7114771b24cd4742c6b8edd931bd8280abf0bc6e11acf03a7b51",
-    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "2e59816530c81efb920f9a6eefd6f86c469249965e22e6f55b1e91a857b9e1ed",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "add542299c9af3e08b6b9eb9f2527bc470d7ae83285e1f5eb0cc7f563eeada78",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
     "public-site/audio/MS-Basic-LICENSE.md": "c44dd56b95d1b42850ef0eeb94964bc6ea930ff42ac7ce22a33b23d7f3dab13f",
     "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Clarinet Practice Room server.
+"""Local CueScore server.
 
 Serves the iPad UI, stores a shared song library, renders score pages, and
 creates a reviewable MusicXML draft with the locally installed homr.
@@ -23,6 +23,7 @@ import hmac
 import html
 import io
 import ipaddress
+import itertools
 import json
 import math
 import mimetypes
@@ -50,6 +51,8 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 
+APP_NAME = "CueScore"
+APP_HTTP_AGENT = f"{APP_NAME}/1.0"
 ROOT = Path(os.environ.get("CLARINET_ROOT", str(Path(__file__).resolve().parent))).resolve()
 SITE = ROOT / "public-site"
 LIBRARY = ROOT / "library"
@@ -59,7 +62,7 @@ AUDIVERIS = Path(os.environ.get("CLARINET_AUDIVERIS", str(ROOT / "tools" / "Audi
 PRACTICE_STATUSES = ("practicing", "todo", "archived")
 DEFAULT_PRACTICE_STATUS = "todo"
 SONG_STATUSES = ("queued", "rendering", "recognizing", "review", "confirmed", "cancelled", "error")
-COMPLETED_STATUS_TEXT = "辨識完成，可對照原譜與辨識譜試聽"
+COMPLETED_STATUS_TEXT = "辨識完成"
 HOST = os.environ.get("CLARINET_HOST", "0.0.0.0")
 PORT = int(os.environ.get("CLARINET_PORT", "3000"))
 MAX_UPLOAD = 250 * 1024 * 1024
@@ -693,7 +696,7 @@ def _fetch_youtube_oembed_status(video_id: str) -> tuple[str, bool]:
         "url": f"https://www.youtube.com/watch?v={video_id}",
         "format": "json",
     })
-    request = urllib.request.Request(url, headers={"User-Agent": "ClarinetPracticeRoom/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": APP_HTTP_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=6) as response:
             value = json.loads(response.read().decode("utf-8"))
@@ -1699,8 +1702,9 @@ def ensure_homr_ready(
     with HOMR_PREFLIGHT_LOCK:
         if not force and _HOMR_PREFLIGHT_PATH == marker:
             return
+        redeploy_hint = f"請在 PC 重新部署「{APP_NAME}」"
         if not HOMR.is_file() or not os.access(HOMR, os.X_OK):
-            raise RuntimeError("共用辨識引擎未安裝完整；請在 PC 重新部署「單簧管練習室」")
+            raise RuntimeError(f"共用辨識引擎未安裝完整；{redeploy_hint}")
         try:
             completed = subprocess.run(
                 [str(HOMR), "--help"],
@@ -1709,9 +1713,9 @@ def ensure_homr_ready(
                 timeout=timeout_seconds,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError("共用辨識引擎無法啟動；請在 PC 重新部署「單簧管練習室」") from error
+            raise RuntimeError(f"共用辨識引擎無法啟動；{redeploy_hint}") from error
         if completed.returncode != 0:
-            raise RuntimeError("共用辨識引擎安裝損壞；請在 PC 重新部署「單簧管練習室」")
+            raise RuntimeError(f"共用辨識引擎安裝損壞；{redeploy_hint}")
         _HOMR_PREFLIGHT_PATH = marker
 
 
@@ -1972,6 +1976,12 @@ def coalesce_nonmusical_measures(
                 if any(_local_name(item) == "note" for item in measure):
                     index += 1
                     continue
+                if _measure_multirest_count(measure) > 1:
+                    # A printed multi-measure rest: homr writes it as one
+                    # note-less measure, but it stands for real bars of
+                    # silence, so it is not a phantom.
+                    index += 1
+                    continue
                 if index + 1 < len(system):
                     target = system[index + 1]
                     for child in reversed(list(measure)):
@@ -2112,6 +2122,92 @@ def repair_split_measures(
     return repaired
 
 
+def expand_multirest_measures(
+    pages: list[list[list[ET.Element]]],
+) -> set[int]:
+    """Write each note-less multi-measure rest as the N measures it stands for.
+
+    homr exports a printed multi-measure rest as a single measure holding only
+    ``<multiple-rest>N</multiple-rest>``.  The player counts measures, so the
+    marker measure gets a whole-bar rest and N - 1 hidden whole-bar rest
+    measures follow it.  The bar length comes from the meter and divisions in
+    force at the marker; when either was never stated, or the bar is not a
+    whole number of divisions, nothing is invented and the marker is left as
+    it is.
+
+    homr 0.7.1 also writes the run already expanded: the marker holds a
+    whole-bar rest and N - 1 plain rest bars follow.  Those bars are printed
+    inside the marker's slot too, so they are reported like inserted ones, but
+    only when exactly N - 1 plain rest bars follow (a bar with attributes,
+    a barline or a direction is printed on its own).
+
+    Returns the ``id`` of every hidden measure (inserted or already there).
+    They carry no ``width`` (the caller must not give them one) so that they
+    fold into the marker's printed rectangle.
+    """
+    inserted: set[int] = set()
+    # 0 means "not stated yet": read_measure_signature would invent 4/4.
+    signature = (0, 0, 0)
+    for systems in pages:
+        for system in systems:
+            index = 0
+            while index < len(system):
+                measure = system[index]
+                signature = read_measure_signature(measure, signature)
+                count = _measure_multirest_count(measure)
+                if count < 2:
+                    index += 1
+                    continue
+                if any(_local_name(item) == "note" for item in measure):
+                    following = system[index + 1:index + count]
+                    if len(following) == count - 1 and all(_is_plain_rest_bar(item) for item in following):
+                        inserted.update(id(item) for item in following)
+                        index += count
+                    else:
+                        index += 1
+                    continue
+                divisions, beats, beat_type = signature
+                bar = 0
+                if min(signature) > 0 and divisions * 4 * beats % beat_type == 0:
+                    bar = divisions * 4 * beats // beat_type
+                if bar <= 0:
+                    index += 1
+                    continue
+                closing = [
+                    item for item in measure
+                    if _local_name(item) == "barline" and item.attrib.get("location", "right") != "left"
+                ]
+                # The rest note goes before a closing barline; the barline
+                # itself ends the last bar of the rest, not the first.
+                measure.insert(list(measure).index(closing[0]) if closing else len(measure), _whole_bar_rest(bar))
+                for item in closing:
+                    measure.remove(item)
+                for offset in range(1, count):
+                    extra = ET.Element("measure")
+                    extra.append(_whole_bar_rest(bar))
+                    system.insert(index + offset, extra)
+                    inserted.add(id(extra))
+                for item in closing:
+                    system[index + count - 1].append(item)
+                index += count
+    return inserted
+
+
+def _is_plain_rest_bar(measure: ET.Element) -> bool:
+    """One rest note and nothing printed of its own (no attributes, barline or direction)."""
+    notes = [item for item in measure if _local_name(item) == "note"]
+    if len(notes) != 1 or not any(_local_name(item) == "rest" for item in notes[0]):
+        return False
+    return all(_local_name(item) in {"note", "print"} for item in measure)
+
+
+def _whole_bar_rest(duration: int) -> ET.Element:
+    note = ET.Element("note")
+    ET.SubElement(note, "rest", {"measure": "yes"})
+    ET.SubElement(note, "duration").text = str(duration)
+    return note
+
+
 def merge_homr_pages(
     page_xml_paths: list[Path],
     output_path: Path,
@@ -2136,6 +2232,9 @@ def merge_homr_pages(
     pages: list[list[list[ET.Element]]] = [homr_page_systems(root) for root in roots]
     coalesce_nonmusical_measures(pages)
     drop_unprinted_page_meters(pages)
+    # Expand after the meter repair (the bar length depends on it) and before
+    # the split repair, which needs full bars on both sides of a pair.
+    hidden = expand_multirest_measures(pages)
     repair_split_measures(pages)
     for measure in list(merged_part):
         if _local_name(measure) == "measure":
@@ -2144,14 +2243,20 @@ def merge_homr_pages(
     number = 0
     for page_index, systems in enumerate(pages):
         for system_index, system in enumerate(systems):
-            weights = [measure_layout_weight(measure) for measure in system]
-            total = sum(weights) or float(len(system) or 1)
+            # A bar hidden inside an expanded multi-measure rest is printed
+            # inside the marker's slot, so it takes no layout share.
+            printed = [measure for measure in system if id(measure) not in hidden]
+            weights = {id(measure): measure_layout_weight(measure) for measure in printed}
+            total = sum(weights.values()) or float(len(printed) or 1)
             for offset, measure in enumerate(system):
                 number += 1
                 measure.set("number", str(number))
                 # songParser only lays out a measure of its own when the
-                # measure carries a width, and homr never writes one.
-                measure.set("width", f"{200 * weights[offset] / total * len(system):.2f}")
+                # measure carries a width, and homr never writes one.  A
+                # hidden bar must stay without one: songParser then folds it
+                # into the marker's rectangle.
+                if id(measure) in weights:
+                    measure.set("width", f"{200 * weights[id(measure)] / total * len(printed):.2f}")
                 if page_index > 0 and system_index == 0 and offset == 0:
                     mark_page_break(measure)
                 merged_part.append(measure)
@@ -3581,6 +3686,705 @@ def _apply_homr_segmentation(
     return cands, None
 
 
+# Reconciling the XML's measures with the slots printed on one system. Runs only for pages that have a
+# segmentation sidecar; without one the DP's answer stands as it always did.
+_MULTIREST_BAR_THICK_MIN_SP = 0.45
+_MULTIREST_BAR_THICK_MAX_SP = 1.4
+_MULTIREST_BAR_LEN_MIN_SP = 3.0
+_MULTIREST_BAR_MERGE_GAP_SP = 0.5
+_MULTIREST_BAR_CENTRE_TOL_SP = 0.3
+_MULTIREST_BAR_BREAK_COLUMNS = 2
+_RECON_CLUSTER_SP = 2.5
+_RECON_CONTENT_WEIGHT = 2
+_RECON_END_DISTANCE_SP = 5.0
+_RECON_HEADS_WINDOW_SP = 4.0
+_RECON_HEAD_MARGIN_SP = 0.3
+_RECON_MAX_HYPOTHESES = 256
+_RECON_CONFIRMED_TOL_PX = 0.01
+# Placing a barline the DP had to invent, from homr's noteheads (all sizes in staff spaces unless noted).
+_HEAD_BARLINE_GAP_SP = 1.3  # the common engraving distance from a barline to the next notehead's left edge
+_HEAD_BARLINE_AFTER_HEAD_SP = 0.2  # a barline keeps at least this far from the previous head's right edge
+_HEAD_BARLINE_EDGE_PX = 1.0  # and at least this many pixels from the confirmed barlines around it
+# Header width a slot gains from a time / key / clef change, in the same square-root units as the slot
+# weights of group_system_printed_slots.
+_RECON_TIME_EXTRA_SQRT = 1.4
+_RECON_KEY_EXTRA_SQRT = 0.9
+_RECON_CLEF_EXTRA_SQRT = 1.0
+_RECON_MULTIREST_BARS_SQRT = 0.35
+# Tie-break between hypotheses with the same score: the less drastic reading wins.
+_RECON_TIER_RANK = {"fold": 0, "drop": 1, "gap": 2}
+
+
+def _detect_multirest_bars(page: _GrayscalePage, staff: _StaffGeometry) -> list[tuple[float, float]]:
+    """Return the x-ranges of multi-measure-rest bars on a staff.
+
+    A multirest is drawn as a thick horizontal bar centred on the middle staff line and several staff
+    spaces long. A staff line is far thinner, a whole or half rest is as thick but barely over a staff
+    space long, and a beam hangs off a notehead and so is not centred. Gaps under half a staff space
+    (a serif at either end, a speck) join neighbouring pieces.
+    """
+    width, height, pixels = page.width, page.height, page.pixels
+    sp = staff.staff_space
+    threshold = staff.ink_threshold
+    reach = int(round(_MULTIREST_BAR_THICK_MAX_SP * sp)) + 2
+    thickness: list[int] = []
+    for x in range(int(staff.staff_left), int(staff.staff_right) + 1):
+        middle = staff.top_y(x) + 2.0 * sp
+        y_mid = int(round(middle))
+        # Thickness of the dark run through the middle line (the line may sit a pixel or two off).
+        y_ink = None
+        for dy in (0, -1, 1, -2, 2):
+            yy = y_mid + dy
+            if 0 <= yy < height and pixels[yy * width + x] < threshold:
+                y_ink = yy
+                break
+        if y_ink is None:
+            thickness.append(0)
+            continue
+        up = y_ink
+        while up - 1 >= 0 and y_ink - (up - 1) <= reach and pixels[(up - 1) * width + x] < threshold:
+            up -= 1
+        down = y_ink
+        while down + 1 < height and (down + 1) - y_ink <= reach and pixels[(down + 1) * width + x] < threshold:
+            down += 1
+        centred = abs(0.5 * (up + down) - middle) <= _MULTIREST_BAR_CENTRE_TOL_SP * sp
+        thickness.append(down - up + 1 if centred else 0)
+
+    low = _MULTIREST_BAR_THICK_MIN_SP * sp
+    high = _MULTIREST_BAR_THICK_MAX_SP * sp
+    pieces: list[tuple[float, float]] = []
+    start: int | None = None
+    last = 0
+    miss = 0
+    for index, value in enumerate(thickness + [0] * (_MULTIREST_BAR_BREAK_COLUMNS + 2)):
+        if low <= value <= high:
+            if start is None:
+                start = index
+            last = index
+            miss = 0
+        elif start is not None:
+            miss += 1
+            if miss > _MULTIREST_BAR_BREAK_COLUMNS:
+                if last - start + 1 >= _MULTIREST_BAR_LEN_MIN_SP * sp:
+                    pieces.append((staff.staff_left + start, staff.staff_left + last))
+                start = None
+
+    bars: list[tuple[float, float]] = []
+    for left, right in pieces:
+        if bars and left - bars[-1][1] <= _MULTIREST_BAR_MERGE_GAP_SP * sp:
+            bars[-1] = (bars[-1][0], right)
+        else:
+            bars.append((left, right))
+    return bars
+
+
+def _recon_measure_class(measure: ET.Element) -> str:
+    """'note' (has a pitch), 'rest1' (one rest, or a bare multirest marker), 'rests', or 'empty' (no notes)."""
+    notes = [child for child in measure if _local_name(child) == "note"]
+    if not notes:
+        return "rest1" if _measure_multirest_count(measure) > 1 else "empty"
+    if any(_local_name(item) in ("pitch", "unpitched") for note in notes for item in note):
+        return "note"
+    return "rest1" if len(notes) == 1 else "rests"
+
+
+def _recon_attribute_names(measure: ET.Element) -> set[str]:
+    return {_local_name(attr) for child in measure if _local_name(child) == "attributes" for attr in child}
+
+
+def _recon_barline_flags(measure: ET.Element) -> tuple[bool, bool, bool]:
+    """(special barline on the left, special barline on the right, forward repeat)."""
+    left = right = forward = False
+    for child in measure:
+        if _local_name(child) != "barline":
+            continue
+        location = child.attrib.get("location", "right")
+        special = any(_local_name(item) in ("repeat", "ending", "bar-style") for item in child)
+        is_forward = any(
+            _local_name(item) == "repeat" and item.attrib.get("direction") == "forward" for item in child
+        )
+        if is_forward or location == "left":
+            left = left or special
+            forward = forward or is_forward
+        else:
+            right = right or special
+    return left, right, forward
+
+
+def _recon_breaks_before(measure: ET.Element) -> bool:
+    """True when engraving starts a new group here, so a multirest cannot run across this measure's left edge."""
+    left, _, forward = _recon_barline_flags(measure)
+    has_rehearsal = any(
+        _local_name(item) == "rehearsal"
+        for child in measure
+        if _local_name(child) == "direction"
+        for item in child.iter()
+    )
+    return bool(
+        _measure_multirest_count(measure) > 1
+        or _recon_attribute_names(measure) & {"time", "key", "clef"}
+        or has_rehearsal
+        or left
+        or forward
+    )
+
+
+def _recon_breaks_after(measure: ET.Element) -> bool:
+    return _recon_barline_flags(measure)[1]
+
+
+def _recon_build_units(system: list[ET.Element]) -> list[dict[str, Any]]:
+    """Measures with notes, each carrying the empty measures (no <note> at all) that ride on it."""
+    units: list[dict[str, Any]] = []
+    pending: list[int] = []
+    for index, measure in enumerate(system):
+        kind = _recon_measure_class(measure)
+        if kind == "empty":
+            pending.append(index)
+            continue
+        units.append({"i": index, "kind": kind, "lead": pending, "trail": []})
+        pending = []
+    if pending and units:
+        units[-1]["trail"] = pending
+    return units
+
+
+def _recon_rest_subruns(system: list[ET.Element], units: list[dict[str, Any]]) -> list[list[list[int]]]:
+    """Maximal runs of single-whole-rest units, cut into sub-runs wherever engraving starts a new group."""
+    runs: list[list[list[int]]] = []
+    current: list[list[int]] | None = None
+    for unit_index, unit in enumerate(units):
+        if unit["kind"] != "rest1":
+            current = None
+            continue
+        measure = system[unit["i"]]
+        lead_break = any(
+            _recon_breaks_before(system[j]) or _recon_breaks_after(system[j]) for j in unit["lead"]
+        )
+        previous_break = unit_index > 0 and _recon_breaks_after(system[units[unit_index - 1]["i"]])
+        if current is None:
+            current = [[unit_index]]
+            runs.append(current)
+        elif _recon_breaks_before(measure) or lead_break or previous_break:
+            current.append([unit_index])
+        else:
+            current[-1].append(unit_index)
+    return runs
+
+
+def _recon_fold_hypotheses(system: list[ET.Element], units: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Every way to print the runs of whole rests: folded into one multirest, unfolded, or joined across sub-runs.
+
+    The XML's multirest markers are not reliable, so each reading is a hypothesis. Each hypothesis is a
+    list of groups ``{"units": [...], "kind": "mr" | "rest" | "note"}``.
+    """
+    per_run: list[list[list[list[int]]]] = []
+    for run in _recon_rest_subruns(system, units):
+        options: list[list[list[int]]] = []
+        count = len(run)
+        for folds in itertools.product((True, False), repeat=count):
+            if any((not folded) and len(sub) == 1 for folded, sub in zip(folds, run)):
+                continue  # a single measure is the same folded or not
+            for joins in itertools.product((False, True), repeat=max(0, count - 1)):
+                if any(join and not (folds[k] and folds[k + 1]) for k, join in enumerate(joins)):
+                    continue
+                groups: list[list[int]] = []
+                for k, sub in enumerate(run):
+                    if folds[k]:
+                        if k > 0 and joins[k - 1]:
+                            groups[-1].extend(sub)
+                        else:
+                            groups.append(list(sub))
+                    else:
+                        groups.extend([unit] for unit in sub)
+                options.append(groups)
+        per_run.append(options)
+    total = 1
+    for options in per_run:
+        total *= len(options)
+    if total > _RECON_MAX_HYPOTHESES:
+        return []
+
+    hypotheses: list[list[dict[str, Any]]] = []
+    for combo in itertools.product(*per_run) if per_run else [()]:
+        by_first = {group[0]: group for groups in combo for group in groups}
+        covered = {unit for groups in combo for group in groups for unit in group}
+        result: list[dict[str, Any]] = []
+        for unit_index, unit in enumerate(units):
+            if unit_index in by_first:
+                group = by_first[unit_index]
+                marked = _measure_multirest_count(system[units[group[0]]["i"]]) > 1
+                result.append({"units": list(group), "kind": "mr" if (len(group) > 1 or marked) else "rest"})
+            elif unit_index in covered:
+                continue
+            else:
+                result.append({
+                    "units": [unit_index],
+                    "kind": "rest" if unit["kind"] in ("rest1", "rests") else "note",
+                })
+        hypotheses.append(result)
+    return hypotheses
+
+
+def _recon_measure_info(
+    system: list[ET.Element], start_divisions: int, start_fifths: int
+) -> list[dict[str, Any]]:
+    """Per measure: voice-1 quarter lengths (the slot routine's own count), header extra, multirest marker."""
+    info: list[dict[str, Any]] = []
+    divisions, fifths = start_divisions, start_fifths
+    for measure in system:
+        one, _, _, _, divisions_next, fifths_next = group_system_printed_slots([measure], divisions, fifths)
+        names = _recon_attribute_names(measure)
+        extra = (
+            (_RECON_TIME_EXTRA_SQRT if "time" in names else 0.0)
+            + (_RECON_KEY_EXTRA_SQRT if "key" in names else 0.0)
+            + (_RECON_CLEF_EXTRA_SQRT if "clef" in names else 0.0)
+        )
+        info.append({
+            "quarters": one[0].slot_quarters,
+            "extra": extra,
+            "mr": _measure_multirest_count(measure),
+        })
+        divisions, fifths = divisions_next, fifths_next
+    return info
+
+
+def _recon_group_members(units: list[dict[str, Any]], group: dict[str, Any]) -> list[int]:
+    """The XML measure indices a hypothesis group covers, in order, with the empty measures riding on it."""
+    members: list[int] = []
+    for position, unit_index in enumerate(group["units"]):
+        unit = units[unit_index]
+        lead = [] if (position == 0 and group.get("skip_lead")) else unit["lead"]
+        members += lead + [unit["i"]] + unit["trail"]
+    return members + group.get("extra_members", [])
+
+
+def _recon_make_slots(
+    units: list[dict[str, Any]], groups: list[dict[str, Any]], info: list[dict[str, Any]]
+) -> tuple[list[_PrintedSlot], list[float]]:
+    """Printed slots and DP weights for one hypothesis, built the way group_system_printed_slots builds them."""
+    slots: list[_PrintedSlot] = []
+    values: list[float] = []
+    for group_index, group in enumerate(groups):
+        members = _recon_group_members(units, group)
+        quarters: list[float] = []
+        for unit_index in group["units"]:
+            unit = units[unit_index]
+            if not (group["kind"] == "note" and unit["kind"] != "note" and len(group["units"]) > 1):
+                quarters += info[unit["i"]]["quarters"]
+        first = members[0] if members else None
+        extra = info[first]["extra"] if (group_index > 0 and first is not None) else 0.0
+        multi = group["kind"] in ("mr", "gap") or (
+            group["kind"] == "rest" and any(info[units[ui]["i"]]["mr"] > 1 for ui in group["units"])
+        )
+        if multi:
+            bars = max(2, len(group["units"]))
+            value = _MULTIREST_SLOT_SQRT + _RECON_MULTIREST_BARS_SQRT * math.log2(bars) + extra
+        else:
+            value = sum(math.sqrt(min(_MAX_SLOT_QUARTERS, q)) for q in quarters) + extra
+            if value <= 0:
+                value = 1.0
+        slots.append(_PrintedSlot(len(members), quarters, multi, extra))
+        values.append(value)
+    total = sum(values) or 1.0
+    count = max(1, len(slots))
+    return slots, [0.5 / count + 0.5 * value / total for value in values]
+
+
+class _ReconEvidence:
+    """What the page and homr's boxes say about one system."""
+
+    __slots__ = ("sp", "head_xs", "bars", "lead_x", "trail_x")
+
+    def __init__(
+        self,
+        sp: float,
+        head_xs: list[float],
+        bars: list[tuple[float, float]],
+        lead_x: float | None,
+        trail_x: float | None,
+    ) -> None:
+        self.sp = sp
+        self.head_xs = head_xs
+        self.bars = bars
+        self.lead_x = lead_x
+        self.trail_x = trail_x
+
+
+def _recon_judge(
+    result: tuple[list[tuple[float, float]], int, int],
+    cands: list[_BarlineCandidate],
+    kinds: list[str],
+    evidence: _ReconEvidence,
+    need_bar: list[bool] | None = None,
+) -> tuple[tuple[int, int], dict[str, int]]:
+    """Score a DP result against what the page shows; lower is better, (99, 99) is ruled out.
+
+    The first number is virtual boundaries + confirmed barlines left unused + weight * contradictions; the
+    second leaves the contradictions out. A barline the detectors missed is common; an H-bar or two
+    noteheads that are not there are not, hence the weight.
+    """
+    rects, matched, needed = result
+    sp = evidence.sp
+    chosen = [right for _, right in rects[:-1]]
+    left, right = rects[0][0], rects[-1][1]
+    virtual = needed - matched if needed else 0
+    if len(rects) != len(kinds):
+        return (99, 99), {}
+    cluster = _RECON_CLUSTER_SP * sp
+    strong = [
+        c.x for c in cands
+        if c.score >= _HOMR_SEG_BOOST_SCORE and left < c.x < right - cluster
+        and not (evidence.lead_x is not None and c.x <= evidence.lead_x + _RECON_CONFIRMED_TOL_PX)
+        and not (evidence.trail_x is not None and c.x >= evidence.trail_x - _RECON_CONFIRMED_TOL_PX)
+    ]
+    unused = [x for x in strong if not any(abs(x - b) <= cluster for b in chosen)]
+    clusters = 0
+    last: float | None = None
+    for x in sorted(unused):
+        if last is None or x - last > cluster:
+            clusters += 1
+        last = x
+    content = 0
+    allowed = True
+    for index, ((x0, x1), kind) in enumerate(zip(rects, kinds)):
+        margin = _RECON_HEAD_MARGIN_SP * sp
+        heads = sum(1 for x in evidence.head_xs if x0 + margin < x < x1 - margin)
+        bar_inside = any(x0 < 0.5 * (a + b) <= x1 for a, b in evidence.bars)
+        # Only contradictions that are hard to get by accident count: two or more noteheads inside a rest,
+        # or an H-bar inside something that is not a multirest.
+        if kind in ("mr", "gap"):
+            content += 1 if heads >= 2 else 0
+            if kind == "gap" and (heads or not bar_inside):
+                allowed = False  # a printed multirest without an XML measure: bare bar, nothing else
+            if need_bar is not None and need_bar[index] and not bar_inside:
+                allowed = False  # a fold the XML markers did not give needs its H-bar on the page
+        elif kind == "rest":
+            content += (1 if heads >= 2 else 0) + (1 if bar_inside else 0)
+        else:
+            content += 1 if bar_inside else 0
+    if not allowed:
+        return (99, 99), {}
+    open_ends = virtual + clusters
+    return (open_ends + _RECON_CONTENT_WEIGHT * content, open_ends), {"virtual": virtual, "unused": clusters}
+
+
+def _place_missing_barlines_by_heads(
+    result: tuple[list[tuple[float, float]], int, int],
+    cands: list[_BarlineCandidate],
+    slots: list[_PrintedSlot],
+    system: list[ET.Element],
+    seg: dict[str, Any],
+    staff: _StaffGeometry,
+) -> tuple[list[tuple[float, float]], int, int]:
+    """Re-place the boundaries the DP had to invent, using homr's noteheads and the XML's note counts.
+
+    Every notehead of a measure lies between its two barlines, in order. So when the heads between two
+    detected barlines add up to several XML measures, the missing barline sits between the last head of
+    one measure and the first head of the next, about one bar-to-note distance before that first head.
+    The result comes back unchanged when homr's head count and the XML's pitched-note count disagree on
+    the line, or when no way of cutting the slots fits the head counts exactly.
+    """
+    rects, matched, needed = result
+    slot_count = len(rects)
+    if needed == 0 or matched >= needed or slot_count != len(slots):
+        return result
+    sp = staff.staff_space
+    inner = [right for _, right in rects[:-1]]
+    is_real = [any(abs(x - c.x) < _RECON_CONFIRMED_TOL_PX for c in cands) for x in inner]
+    if all(is_real):
+        return result
+    left, right = rects[0][0], rects[-1][1]
+    edges = [left] + [x for x, real in zip(inner, is_real) if real] + [right]
+    interval_count = len(edges) - 1
+    boxes: list[tuple[float, float]] = []
+    for head in seg["heads"]:
+        top = staff.top_y(head["x"])
+        if (
+            top - _RECON_HEADS_WINDOW_SP * sp <= head["y"] <= top + staff.staff_height + _RECON_HEADS_WINDOW_SP * sp
+            and left <= head["x"] <= right
+        ):
+            boxes.append((head["x"], head["w"]))
+    boxes.sort()
+    counts: list[int] = []
+    index = 0
+    for slot in slots:
+        counts.append(sum(
+            1
+            for measure in system[index: index + slot.member_count]
+            for note in measure
+            if _local_name(note) == "note" and any(_local_name(item) in ("pitch", "unpitched") for item in note)
+        ))
+        index += slot.member_count
+    heads_in = [
+        sum(1 for x, _ in boxes if edges[i] < x <= edges[i + 1]) for i in range(interval_count)
+    ]
+    if sum(heads_in) != sum(counts):
+        return result
+
+    # Cut the slots into one consecutive group per interval so that every group's XML note count equals
+    # the heads inside its interval.
+    infinity = 10 ** 9
+    best = [[infinity] * (slot_count + 1) for _ in range(interval_count + 1)]
+    back = [[0] * (slot_count + 1) for _ in range(interval_count + 1)]
+    best[0][0] = 0
+    prefix = [0]
+    for count in counts:
+        prefix.append(prefix[-1] + count)
+    for i in range(1, interval_count + 1):
+        for j in range(i, slot_count + 1):
+            for t in range(i - 1, j):
+                if best[i - 1][t] >= infinity:
+                    continue
+                value = best[i - 1][t] + abs(heads_in[i - 1] - (prefix[j] - prefix[t]))
+                if value < best[i][j]:
+                    best[i][j] = value
+                    back[i][j] = t
+    if best[interval_count][slot_count] != 0:
+        return result
+    cuts: list[tuple[int, int]] = []
+    j = slot_count
+    for i in range(interval_count, 0, -1):
+        cuts.append((back[i][j], j))
+        j = back[i][j]
+    cuts.reverse()
+
+    new_inner: list[float] = []
+    for i, (first_slot, end_slot) in enumerate(cuts):
+        x0, x1 = edges[i], edges[i + 1]
+        heads = [(x, w) for x, w in boxes if x0 < x <= x1]
+        done = 0
+        old_virtual = [x for x, real in zip(inner, is_real) if not real and x0 < x < x1]
+        for slot_index in range(first_slot, end_slot - 1):
+            done += counts[slot_index]
+            if done < len(heads):
+                next_x, next_w = heads[done]
+                x = next_x - next_w / 2 - _HEAD_BARLINE_GAP_SP * sp
+                if done > 0:
+                    previous_x, previous_w = heads[done - 1]
+                    x = max(x, previous_x + previous_w / 2 + _HEAD_BARLINE_AFTER_HEAD_SP * sp)
+                x = min(max(x, x0 + _HEAD_BARLINE_EDGE_PX), x1 - _HEAD_BARLINE_EDGE_PX)
+            else:
+                # Nothing but rests after this boundary: keep the DP's spot, past the last head.
+                x = old_virtual[0] if old_virtual else 0.5 * (x0 + x1)
+                if heads:
+                    x = max(x, heads[-1][0] + heads[-1][1] / 2 + _HEAD_BARLINE_GAP_SP * sp)
+                x = min(x, x1 - _HEAD_BARLINE_EDGE_PX)
+            new_inner.append(x)
+        if i < interval_count - 1:
+            new_inner.append(x1)
+    if len(new_inner) != slot_count - 1 or any(
+        b <= a for a, b in zip([left] + new_inner, new_inner + [right])
+    ):
+        return result
+    bounds = [left] + new_inner + [right]
+    return [(bounds[i], bounds[i + 1]) for i in range(slot_count)], matched, needed
+
+
+def _recon_drop_hypotheses(groups: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Readings where one rest-only slot is not printed on this line and shares a neighbouring note slot.
+
+    The earlier neighbour is tried before the later one, and only the first neighbour that holds notes is used.
+    """
+    hypotheses: list[list[dict[str, Any]]] = []
+    for index, group in enumerate(groups):
+        if group["kind"] not in ("rest", "mr"):
+            continue
+        for neighbour in (index - 1, index + 1):
+            if 0 <= neighbour < len(groups) and groups[neighbour]["kind"] == "note":
+                new = [dict(g, units=list(g["units"])) for g in groups]
+                if neighbour < index:
+                    new[neighbour]["units"] = new[neighbour]["units"] + new[index]["units"]
+                else:
+                    new[neighbour]["units"] = new[index]["units"] + new[neighbour]["units"]
+                new[neighbour]["absorbed"] = True
+                del new[index]
+                hypotheses.append(new)
+                break
+    return hypotheses
+
+
+def _recon_gap_hypotheses(
+    units: list[dict[str, Any]], groups: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    """Readings with one printed multirest slot that has no XML measure, inserted at every position.
+
+    The slot owns no measures (so it gets no rectangle) except the empty ones that rode on the group after it.
+    """
+    hypotheses: list[list[dict[str, Any]]] = []
+    for position in range(len(groups) + 1):
+        new = [dict(g, units=list(g["units"])) for g in groups]
+        gap: dict[str, Any] = {"units": [], "kind": "gap", "extra_members": []}
+        if position < len(new) and units[new[position]["units"][0]]["lead"]:
+            gap["extra_members"] = list(units[new[position]["units"][0]]["lead"])
+            new[position]["skip_lead"] = True
+        new.insert(position, gap)
+        hypotheses.append(new)
+    return hypotheses
+
+
+def _reconcile_system_slots(
+    page: _GrayscalePage,
+    staff: _StaffGeometry,
+    candidates: list[_BarlineCandidate],
+    slots: list[_PrintedSlot],
+    weights: list[float],
+    base: tuple[list[tuple[float, float]], int, int],
+    *,
+    system: list[ET.Element],
+    start_divisions: int,
+    start_fifths: int,
+    fifths: int,
+    has_time: bool,
+    seg: dict[str, Any],
+    job: ProcessingJob | None = None,
+) -> tuple[tuple[list[tuple[float, float]], int, int], list[_PrintedSlot], list[float]]:
+    """Re-read how the system's XML measures sit on its printed slots, using the page and homr's boxes.
+
+    ``base`` is the DP's answer for the slots the XML markers gave. The XML and the print can disagree:
+    a run of whole rests may be printed as one multirest. Each reading is a hypothesis; the unchanged DP
+    runs for it and ``_recon_judge`` scores the result. A reading replaces the base only when its
+    contradiction score drops strictly and the barline mismatch does not rise. Nothing is mutated: the
+    chosen ``(result, slots, weights)`` comes back, the base's own when nothing beats it.
+    """
+    sp = staff.staff_space
+    dp_base = base
+    base = _place_missing_barlines_by_heads(base, candidates, slots, system, seg, staff)
+    units = _recon_build_units(system)
+    if not units:
+        return base, slots, weights
+
+    head_xs: list[float] = []
+    for head in seg["heads"]:
+        top = staff.top_y(head["x"])
+        if (
+            top - _RECON_HEADS_WINDOW_SP * sp <= head["y"] <= top + staff.staff_height + _RECON_HEADS_WINDOW_SP * sp
+            and staff.staff_left <= head["x"] <= staff.staff_right + sp
+        ):
+            head_xs.append(head["x"])
+    head_xs.sort()
+    bars = [
+        (a, b) for a, b in _detect_multirest_bars(page, staff)
+        if not any(a <= x <= b for x in head_xs)
+    ]
+
+    cluster = _RECON_CLUSTER_SP * sp
+    strong_sorted = sorted(c.x for c in candidates if c.score >= _HOMR_SEG_BOOST_SCORE)
+    # A leading start-repeat: a confirmed barline with nothing before it on the line.
+    lead_x: float | None = None
+    first = units[0]
+    first_forward = any(_recon_barline_flags(system[j])[2] for j in first["lead"] + [first["i"]])
+    if strong_sorted:
+        x = strong_sorted[0]
+        nothing_before = not any(h < x for h in head_xs) and not any(a < x for a, _ in bars)
+        first_marked = _measure_multirest_count(system[first["i"]]) > 1
+        if nothing_before and (first["kind"] == "note" or first_forward or first_marked):
+            lead_x = x + cluster  # also covers the second stroke of the repeat sign
+    # A closing barline followed only by a courtesy signature.
+    trail_x: float | None = None
+    if strong_sorted:
+        x = strong_sorted[-1]
+        nothing_after = not any(h > x for h in head_xs) and not any(a > x for a, _ in bars)
+        # A last measure with notes or a multirest would have to show them after x; only a lone whole rest
+        # can hide there, and it needs a measure's width to do so.
+        last_marked = slots[-1].member_count > 1 or _measure_multirest_count(system[units[-1]["i"]]) > 1
+        if nothing_after and x < staff.staff_right - cluster and (
+            units[-1]["kind"] == "note"
+            or last_marked
+            or staff.staff_right - x < _RECON_END_DISTANCE_SP * sp
+        ):
+            trail_x = x - cluster
+    evidence = _ReconEvidence(sp, head_xs, bars, lead_x, trail_x)
+
+    # The kinds of the slots the XML markers gave.
+    base_kinds: list[str] = []
+    index = 0
+    for slot in slots:
+        classes = [_recon_measure_class(m) for m in system[index: index + slot.member_count]]
+        index += slot.member_count
+        if (slot.member_count > 1 and all(c in ("rest1", "rests", "empty") for c in classes)) or (
+            slot.member_count == 1
+            and classes[0] == "rest1"
+            and _measure_multirest_count(system[index - 1]) > 1
+        ):
+            base_kinds.append("mr")
+        elif all(c in ("rest1", "rests") for c in classes):
+            base_kinds.append("rest")
+        elif all(c == "empty" for c in classes):
+            base_kinds.append("empty")
+        else:
+            base_kinds.append("note")
+    has_empty = "empty" in base_kinds
+    base_score, _ = _recon_judge(
+        base, candidates, ["rest" if k == "empty" else k for k in base_kinds], evidence
+    )
+    if base_score[0] == 0 and not has_empty:
+        return base, slots, weights
+    if has_empty:
+        base_score = (base_score[0] + 1, base_score[1] + 1)  # an empty measure owning a slot is itself a mismatch
+
+    # Alternatives may lean on confirmed barlines and on what the base already used, nothing weaker.
+    base_chosen = [right for _, right in dp_base[0][:-1]]
+    alt_cands = [
+        c for c in candidates
+        if not (lead_x is not None and c.x <= lead_x + _RECON_CONFIRMED_TOL_PX)
+        and not (trail_x is not None and c.x >= trail_x - _RECON_CONFIRMED_TOL_PX
+                 and c.x < staff.staff_right - cluster)
+        and (c.score >= _HOMR_SEG_BOOST_SCORE
+             or any(abs(c.x - b) < _RECON_CONFIRMED_TOL_PX for b in base_chosen)
+             or c.x >= staff.staff_right - cluster)
+    ]
+    base_folds: set[frozenset[int]] = set()
+    index = 0
+    for slot in slots:
+        if slot.member_count > 1:
+            base_folds.add(frozenset(range(index, index + slot.member_count)))
+        index += slot.member_count
+
+    info = _recon_measure_info(system, start_divisions, start_fifths)
+    tried: list[tuple[Any, ...]] = []
+
+    def try_hypothesis(groups: list[dict[str, Any]], tag: str) -> None:
+        new_slots, new_weights = _recon_make_slots(units, groups, info)
+        result = _align_system_dp(
+            page, staff, alt_cands, new_slots, new_weights, fifths, has_time, job=job
+        )
+        result = _place_missing_barlines_by_heads(result, alt_cands, new_slots, system, seg, staff)
+        need_bar = [
+            group["kind"] == "mr"
+            and len(group["units"]) > 1
+            and frozenset(_recon_group_members(units, group)) not in base_folds
+            for group in groups
+        ]
+        score, stats = _recon_judge(result, alt_cands, [g["kind"] for g in groups], evidence, need_bar)
+        if tag == "drop" and len(result[0]) == len(groups):
+            # The dropped rest must not be printed here: no H-bar may sit in the slot that absorbed it.
+            for (x0, x1), group in zip(result[0], groups):
+                if group.get("absorbed") and any(x0 < 0.5 * (a + b) <= x1 for a, b in evidence.bars):
+                    score = (99, 99)
+        rank = _RECON_TIER_RANK[tag]
+        tried.append(((score[0], rank, score[1]), len(tried), tag, groups, new_slots, new_weights, result, stats))
+
+    for groups in _recon_fold_hypotheses(system, units):
+        try_hypothesis(groups, "fold")
+    if tried and min(tried)[0][0] != 0:
+        best_fold = min(tried)
+        # Fewer barlines than measures: some rest-only XML slot is not printed on this line.
+        if best_fold[7].get("virtual", 0) >= 1:
+            for groups in _recon_drop_hypotheses(best_fold[3]):
+                try_hypothesis(groups, "drop")
+        # More confirmed barlines than measures: a printed multirest has no XML measure.
+        if bars and best_fold[7].get("unused", 0) >= 1:
+            for groups in _recon_gap_hypotheses(units, best_fold[3]):
+                try_hypothesis(groups, "gap")
+    if not tried:
+        return base, slots, weights
+    best = min(tried)
+    if best[0][0] >= base_score[0] or best[0][2] > base_score[1]:
+        return base, slots, weights
+    return best[6], best[4], best[5]
+
+
 def _rect_run_lengths(rects: list[dict[str, float]]) -> list[int]:
     """Return consecutive identical-rect group sizes matching songParser's 1e-6 rule."""
     tol = 1e-6
@@ -3656,6 +4460,7 @@ def align_measure_map_to_barlines(
             if job is not None and job.cancelled.is_set():
                 raise ProcessingCancelled("辨識已取消")
             total_systems += 1
+            start_divisions, start_fifths = running_divisions, running_fifths
             slots, weights, sys_fifths, sys_has_time, running_divisions, running_fifths = (
                 group_system_printed_slots(system, running_divisions, running_fifths)
             )
@@ -3696,6 +4501,12 @@ def align_measure_map_to_barlines(
                 slot_xs, matched, needed = _align_system_dp(
                     gray, dp_staff, candidates, slots, weights, sys_fifths, sys_has_time, job=job
                 )
+                if seg is not None:
+                    (slot_xs, matched, needed), slots, weights = _reconcile_system_slots(
+                        gray, dp_staff, candidates, slots, weights, (slot_xs, matched, needed),
+                        system=system, start_divisions=start_divisions, start_fifths=start_fifths,
+                        fifths=sys_fifths, has_time=sys_has_time, seg=seg, job=job,
+                    )
                 sys_aligned = needed == 0 or matched * 2 >= needed
 
             if sys_aligned and gray is not None and staff is not None and slot_xs is not None:
@@ -3739,7 +4550,7 @@ def align_measure_map_to_barlines(
                     if preserve_rects_by_system
                     else None
                 )
-                expected_runs = [slot.member_count for slot in slots]
+                expected_runs = [slot.member_count for slot in slots if slot.member_count]
                 if preserved is not None and _rect_run_lengths(preserved) == expected_runs:
                     aligned_systems += 1
                     for rect in preserved:
@@ -4414,7 +5225,7 @@ def gzip_file_handle(handle: Any) -> bytes:
 
 
 class PracticeHandler(SimpleHTTPRequestHandler):
-    server_version = "ClarinetPracticeRoom/1.0"
+    server_version = APP_HTTP_AGENT
     protocol_version = "HTTP/1.1"
     timeout = 30
 
@@ -4629,7 +5440,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             return True
         self.json_response(
             {"error": (
-                "已連到練習室，但 PC 無法驗證這個網址或連線。"
+                f"已連到 {APP_NAME}，但 PC 無法驗證這個網址或連線。"
                 "Tailscale 使用者請確認 PC 的系統服務已登入；"
                 "請確認這台 PC 的 Tailscale Windows 服務正常執行。"
                 "同 Wi-Fi 請使用 PC 顯示的區網 IP 網址。"
@@ -5290,7 +6101,7 @@ def main() -> None:
     ensure_shared_library_permissions()
     recover_interrupted_jobs()
     server = ThreadingHTTPServer((HOST, PORT), PracticeHandler)
-    print(f"單簧管練習室：http://127.0.0.1:{PORT}/", flush=True)
+    print(f"{APP_NAME}：http://127.0.0.1:{PORT}/", flush=True)
     ipad_url = ipad_access_url(PORT)
     if ipad_url:
         print(f"iPad：{ipad_url}", flush=True)
