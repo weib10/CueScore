@@ -740,6 +740,57 @@ test("developer mode shows which build runs on the library and hands it to the p
   assert.equal(normal.playerBuild ?? null, null);
 });
 
+test("developer mode reads the baseline copies next to a song before opening it and hands them to the player", async () => {
+  const mappedSong = { ...reviewedSong, measureMap: "measure-map.json" };
+  const visit = async (search, files) => {
+    const library = await renderLibrary({
+      search,
+      handleRequest: async (url) => {
+        const path = String(url);
+        if (path === "/api/songs") return jsonResponse({ songs: [mappedSong], canWrite: true });
+        if (path === "/api/health") return jsonResponse({ ok: true, appVersion: "v-synthetic" });
+        const name = path.split("/").pop();
+        if (name in files) return files[name];
+        return jsonResponse({}, { ok: false, status: 404 });
+      },
+    });
+    await settled();
+    openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    assert.ok(playerNode, "the player opens");
+    return { library, baseline: JSON.parse(JSON.stringify(playerNode.props.devBaseline ?? null)) };
+  };
+  const current = { "clarinet3.musicxml": textResponse("<score-partwise>now</score-partwise>"), "measure-map.json": textResponse('{"measures":[1]}') };
+  const baselineRequests = (library) => library.requests.map((request) => request.url).filter((url) => url.includes(".before."));
+
+  const both = await visit("?dev=1", {
+    ...current,
+    "clarinet3.before.musicxml": textResponse("<score-partwise>then</score-partwise>"),
+    "measure-map.before.json": textResponse('{"measures":[2]}'),
+  });
+  assert.deepEqual(baselineRequests(both.library).sort(), ["/library/song-1/clarinet3.before.musicxml", "/library/song-1/measure-map.before.json"]);
+  assert.equal(both.baseline.state, "ready");
+  assert.equal(both.baseline.musicXml, "<score-partwise>then</score-partwise>");
+  const parsedBaseline = both.library.parsedCalls.find((call) => call.xmlText.includes("then"));
+  assert.deepEqual(JSON.parse(JSON.stringify(parsedBaseline.options.measureMap)), { measures: [2] }, "the baseline is worked out from its own map");
+
+  // A baseline map alone is laid over the current MusicXML; there is no MusicXML to compare.
+  const mapOnly = await visit("?dev=1", { ...current, "measure-map.before.json": textResponse('{"measures":[3]}') });
+  assert.equal(mapOnly.baseline.state, "ready");
+  assert.equal(mapOnly.baseline.musicXml, null);
+  const parsedMapOnly = mapOnly.library.parsedCalls.find((call) => call.options?.measureMap?.measures?.[0] === 3);
+  assert.equal(parsedMapOnly.xmlText, "<score-partwise>now</score-partwise>");
+
+  assert.deepEqual((await visit("?dev=1", current)).baseline, { state: "none" }, "no copies: no baseline");
+  assert.deepEqual((await visit("?dev=1", { ...current, "measure-map.before.json": jsonResponse({}, { ok: false, status: 500 }) })).baseline,
+    { state: "error" }, "a copy the server cannot give is reported, not taken for no baseline");
+
+  const normal = await visit("", { ...current, "measure-map.before.json": textResponse('{"measures":[2]}') });
+  assert.deepEqual(baselineRequests(normal.library), [], "a normal visit never asks for a baseline");
+  assert.equal(normal.baseline, null);
+});
+
 test("a practice status save started in the player blocks overlapping card saves after going back", async () => {
   let releaseSave;
   let savedStatus = "todo";

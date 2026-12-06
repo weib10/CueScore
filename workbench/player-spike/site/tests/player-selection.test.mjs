@@ -809,6 +809,71 @@ test("developer mode can draw every measure box on the original score; a normal 
   assert.equal(pdfOf(normal.tree, normal.pdfScoreType).props.devBoxes, undefined);
 });
 
+test("developer mode compares the measure boxes and the MusicXML with the baseline the library read", async () => {
+  const rect = (x, y = .1) => ({ x, y, width: .2, height: .05 });
+  const occurrence = (number, index) => ({
+    occurrenceId: `o${number}`, printedMeasureId: `measure-${index}`, printedNumber: number, startBeat: index * 4, endBeat: index * 4 + 4, pass: 1,
+  });
+  const xml = (...bodies) => `<score-partwise><part id="P1">${bodies.map((body, index) => `<measure number="${index + 1}">${body}</measure>`).join("")}</part></score-partwise>`;
+  const scored = {
+    ...soloScore,
+    song: { ...soloScore.song, totalBeats: 16, musicXml: xml("<a/>", "<b/>", "<c/>", "<d/>") },
+    timeline: [1, 2, 3, 4].map(occurrence),
+    measureRects: [
+      { printedMeasureId: "measure-0", printedNumber: 1, pageIndex: 0, rect: rect(.1) },
+      { printedMeasureId: "measure-1", printedNumber: 2, pageIndex: 0, rect: rect(.3) },
+      { printedMeasureId: "measure-2", printedNumber: 3, pageIndex: 1, rect: rect(.1) },
+      { printedMeasureId: "measure-3", printedNumber: 4, pageIndex: 1, rect: rect(.3) },
+    ],
+  };
+  const baseline = {
+    state: "ready",
+    // Measure 2 sat lower; measure 3 shared 2's rectangle on page 1.
+    rects: [
+      { printedMeasureId: "measure-0", printedNumber: 1, pageIndex: 0, rect: rect(.1) },
+      { printedMeasureId: "measure-1", printedMeasureIds: ["measure-1", "measure-2"], printedNumber: 2, pageIndex: 0, rect: rect(.3, .2) },
+      { printedMeasureId: "measure-3", printedNumber: 4, pageIndex: 1, rect: rect(.3) },
+    ],
+    timeline: [1, 2, 3, 4].map(occurrence),
+    musicXml: xml("<a/>", "<b/>", "<c/>", "<x/>"),
+  };
+  const textOf = (node) => (node == null || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join("") : textOf(node.props?.children));
+  const strip = (tree) => findElement(tree, (node) => node.props?.["data-dev-view"] === "compare");
+  const buttonNamed = (tree, name) => findElement(tree, (node) => node.type === "button" && node.props?.children === name);
+  const group = (tree, label) => findElement(tree, (node) => node.props?.role === "group" && node.props?.["aria-label"] === label);
+  const labels = (node) => findElements(node, (child) => child.type === "button").map((button) => button.props.children);
+  const layersOf = (rendered, tree) => Array.from(findElement(tree, (node) => node.type === rendered.pdfScoreType).props.devBoxes ?? [],
+    ({ side, boxes }) => [side, Array.from(boxes, (box) => `${box.label}${box.changed ? "*" : ""}`)]);
+
+  const developer = await renderPracticePlayer({ data: scored, devMode: true, devBaseline: baseline });
+  let tree = developer.tree;
+  assert.ok(strip(tree), "the comparison strip is there from the start");
+  assert.deepEqual(labels(group(tree, "框有變的小節")), ["2–3"], "measures 2 and 3 changed box, listed as one range");
+  assert.match(textOf(group(tree, "框有變的小節")), /框有變 2/);
+  assert.deepEqual(labels(group(tree, "內容有變的小節")), ["4"]);
+  assert.equal(buttonNamed(tree, "改動後").props["aria-pressed"], true);
+
+  buttonNamed(tree, "對照").props.onClick();
+  tree = developer.rerender();
+  assert.deepEqual(layersOf(developer, tree), [["before", ["1", "2–3*", "4"]], ["after", ["1", "2*", "3*", "4"]]],
+    "choosing 對照 turns the boxes on and draws both sets, the changed ones marked");
+  buttonNamed(tree, "改動前").props.onClick();
+  tree = developer.rerender();
+  assert.deepEqual(layersOf(developer, tree), [["before", ["1", "2–3*", "4"]]]);
+
+  buttonNamed(group(tree, "內容有變的小節"), "4").props.onClick();
+  tree = developer.rerender();
+  assert.equal(findElement(tree, (node) => node.type === developer.pdfScoreType).props.currentMeasureId, "measure-3", "choosing a change goes to its measure");
+
+  const without = await renderPracticePlayer({ data: scored, devMode: true, devBaseline: { state: "none" } });
+  assert.match(textOf(strip(without.tree)), /沒有改動前的基準檔/);
+  assert.equal(buttonNamed(without.tree, "對照"), null, "no baseline: nothing to choose");
+
+  const normal = await renderPracticePlayer({ data: scored, devBaseline: baseline });
+  assert.equal(strip(normal.tree), null, "a normal visit never compares");
+});
+
 test("player topbar lets managers switch practice status and surfaces save errors", async () => {
   const changes = [];
   const rendered = await renderPracticePlayer({

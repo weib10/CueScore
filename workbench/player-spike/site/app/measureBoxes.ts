@@ -25,6 +25,13 @@ export type DevBox = { key: string; pageIndex: number; rect: BoxRect; label: str
 /** A set of outlines drawn in one style: the measure rectangles in use ("after") or a baseline copy ("before"). */
 export type DevBoxLayer = { side: "after" | "before"; boxes: DevBox[] };
 
+/** Each measure id's printed number, from the first time the timeline plays it. */
+export function printedNumbers(timeline: Array<{ printedMeasureId: string; printedNumber: number }>): Record<string, number> {
+  const numberOf: Record<string, number> = {};
+  for (const occurrence of timeline) numberOf[occurrence.printedMeasureId] ??= occurrence.printedNumber;
+  return numberOf;
+}
+
 /** "12" for one measure, "12–15" for a range. */
 export const rangeLabel = (first: number, last: number): string => (first === last ? String(first) : `${first}–${last}`);
 

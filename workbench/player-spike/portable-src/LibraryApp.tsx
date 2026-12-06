@@ -44,6 +44,7 @@ import {
   type SongSectionKey,
   type SongSectionMap,
 } from "../site/app/libraryFilter";
+import type { DevBaseline } from "../site/app/measureCompare";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import { useLayoutMode } from "../site/app/useLayoutMode";
 import {
@@ -94,6 +95,8 @@ type ActiveSong = {
   data: PracticeSongData;
   manifest: SongManifest | null;
   videoId: string | null;
+  /** Developer mode only: the baseline copies next to the song's files, read when it was opened. */
+  devBaseline?: DevBaseline | null;
 };
 
 type SongCacheEntry = {
@@ -195,6 +198,41 @@ function readResponseEtag(response: Response | null): string | null {
   const raw = response.headers.get("etag") ?? response.headers.get("ETag");
   const trimmed = typeof raw === "string" ? raw.trim() : "";
   return trimmed || null;
+}
+
+/** "measure-map.json" becomes "measure-map.before.json": where a baseline copy of a song file is kept. */
+const baselinePath = (path: string): string => path.replace(/(\.[^./]*)?$/, ".before$1");
+
+/**
+ * Developer mode only: read the baseline copies saved next to a song's measure map and MusicXML, if there are any,
+ * and work out the baseline's measure rectangles the way the player works out its own (the current file stands in
+ * for a copy that is missing). A copy that is not there (404) means no baseline; any other failure, an unreadable one.
+ */
+async function loadDevBaseline(manifest: SongManifest, signal?: AbortSignal): Promise<DevBaseline> {
+  const read = async (path: string | null | undefined): Promise<string | null> => {
+    if (!path) return null;
+    const response = await fetchSongAsset(resolveSongAssetUrl(manifest.id, path), signal);
+    if (response.status === 404) {
+      cancelResponseBody(response);
+      return null;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.text();
+  };
+  try {
+    const [beforeMap, beforeXml] = await Promise.all([
+      manifest.measureMap ? read(baselinePath(manifest.measureMap)) : null,
+      manifest.musicXml ? read(baselinePath(manifest.musicXml)) : null,
+    ]);
+    if (beforeMap === null && beforeXml === null) return { state: "none" };
+    const [xmlText, mapText] = await Promise.all([beforeXml ?? read(manifest.musicXml), beforeMap ?? read(manifest.measureMap)]);
+    if (!xmlText) return { state: "error" };
+    const measureMap = mapText ? JSON.parse(mapText) as OmrMeasureMap : null;
+    const data = songDataFromMusicXml(xmlText, manifest, { measureMap });
+    return { state: "ready", rects: data.measureRects, timeline: data.timeline, musicXml: beforeXml };
+  } catch {
+    return { state: "error" };
+  }
 }
 
 function cancelResponseBody(response: Response | null): void {
@@ -720,15 +758,20 @@ export function LibraryApp() {
     setOpeningSongId(manifest.id);
     setError("");
     try {
-      const data = await loadSongData(manifest, {
-        signal: controller?.signal,
-        isCurrent: () => openGenerationRef.current === generation,
-      });
+      // Developer mode reads the baseline before the player opens, so its comparison strip never appears late.
+      const [data, devBaseline] = await Promise.all([
+        loadSongData(manifest, {
+          signal: controller?.signal,
+          isCurrent: () => openGenerationRef.current === generation,
+        }),
+        devMode ? loadDevBaseline(manifest, controller?.signal) : null,
+      ]);
       if (!data || openGenerationRef.current !== generation) return;
       setActiveSong({
         data,
         manifest,
         videoId: null,
+        devBaseline,
       });
       const nextHash = `#song=${encodeURIComponent(manifest.id)}`;
       if (typeof window !== "undefined" && window.location && window.location.hash !== nextHash) {
@@ -749,7 +792,7 @@ export function LibraryApp() {
         setOpeningSongId(null);
       }
     }
-  }, [loadSongData]);
+  }, [devMode, loadSongData]);
 
   useEffect(() => {
     if (!libraryLoaded || pairingRequired || initialHashAppliedRef.current) return;
@@ -1280,6 +1323,7 @@ export function LibraryApp() {
         layoutMode={layoutMode}
         devMode={devMode}
         devBuild={devMode ? devBuild : null}
+        devBaseline={devMode ? activeSong.devBaseline ?? null : null}
       />
     </ErrorBoundary>
   );
