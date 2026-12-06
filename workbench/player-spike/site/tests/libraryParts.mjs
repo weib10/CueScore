@@ -43,7 +43,7 @@ async function compile(url, fileName, context, resolve) {
 }
 
 /**
- * Compile site/app/libraryFilter.ts and the split pieces into `context` and add them to
+ * Compile site/app/appBrand.tsx, DevBuildStamp.tsx, libraryFilter.ts and the split pieces into `context` and add them to
  * `modules` under the specifiers LibraryApp imports ("../site/app/libraryFilter",
  * "./LibraryHeader"). `modules` must already hold "../site/app/practiceStatus" and
  * "../site/app/ThemeSwitch" (real or fake); the pieces' own "../site/app/…" imports resolve
@@ -51,10 +51,12 @@ async function compile(url, fileName, context, resolve) {
  * Every exported component goes into `inline`.
  */
 export async function linkLibraryParts(context, modules, inline) {
-  const brand = await compile(appUrl("appBrand.tsx"), "appBrand.tsx", context, (specifier) => modules.get(specifier));
-  modules.set("../site/app/appBrand", brand);
-  for (const value of Object.values(brand.namespace)) {
-    if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
+  for (const name of ["appBrand", "DevBuildStamp"]) {
+    const shared = await compile(appUrl(`${name}.tsx`), `${name}.tsx`, context, (specifier) => modules.get(specifier));
+    modules.set(`../site/app/${name}`, shared);
+    for (const value of Object.values(shared.namespace)) {
+      if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
+    }
   }
   const filter = await compile(appUrl("libraryFilter.ts"), "libraryFilter.ts", context, (specifier) => (
     specifier === "./practiceStatus" ? modules.get("../site/app/practiceStatus") : undefined

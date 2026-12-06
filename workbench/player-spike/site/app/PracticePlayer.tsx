@@ -3,12 +3,20 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
+import { DevBuildStamp } from "./DevBuildStamp";
+import type { DevBuild } from "./DevBuildStamp";
+import { DevComparePanel } from "./DevComparePanel";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { LocalTransportCard } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
+import { measureBoxes, printedNumbers, type DevBoxLayer } from "./measureBoxes";
+import {
+  changeRanges, compareBoxLayers, compareMeasureBoxes, compareMusicXml, jumpTarget,
+  type CompareView, type DevBaseline, type MeasureChange,
+} from "./measureCompare";
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
@@ -96,6 +104,10 @@ type PracticePlayerProps = {
    * never need it, and without this flag there is no score-source switch and the recognized score never shows.
    */
   devMode?: boolean;
+  /** Developer mode only: the build the server runs, shown in a corner. */
+  devBuild?: DevBuild | null;
+  /** Developer mode only: the baseline the measure boxes are compared with, read by the library when it opened the song. */
+  devBaseline?: DevBaseline | null;
 };
 
 /**
@@ -207,6 +219,8 @@ export function PracticePlayer({
   onYouTubeAction,
   layoutMode = "desktop",
   devMode = false,
+  devBuild = null,
+  devBaseline = null,
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
@@ -277,6 +291,9 @@ export function PracticePlayer({
   const [openPopover, setOpenPopover] = useState<"score" | "tempo" | null>(null);
   const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
+  // Developer mode: draw every measure rectangle on the original score.
+  const [devBoxesOn, setDevBoxesOn] = useState(false);
+  const [devCompareView, setDevCompareView] = useState<CompareView>("after");
   const [showTotalScore, setShowTotalScore] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
   const [audioLoading, setAudioLoading] = useState(false);
@@ -359,6 +376,20 @@ export function PracticePlayer({
     ?? { occurrenceId: "none", printedMeasureId: "none", printedNumber: 0, startBeat: 0, endBeat: 1, pass: 1 }
   ), [timeline]);
   const currentOccurrence = occurrenceAt(currentBeat);
+  // Developer mode: the measure boxes in use and how they, and the MusicXML, differ from the baseline (if any).
+  const devCompare = useMemo(() => {
+    if (!devMode) return null;
+    const after = measureBoxes(measureRects, printedNumbers(timeline));
+    const ready = devBaseline?.state === "ready" ? devBaseline : null;
+    const before = ready ? measureBoxes(ready.rects, printedNumbers(ready.timeline)) : null;
+    const boxChanges = before ? compareMeasureBoxes(after, before) : [];
+    const xmlChanges = ready?.musicXml && song.musicXml ? compareMusicXml(song.musicXml, ready.musicXml) : null;
+    return { after, before, boxChanges, xmlChanges, boxRanges: changeRanges(boxChanges), xmlRanges: xmlChanges && changeRanges(xmlChanges) };
+  }, [devBaseline, devMode, measureRects, song.musicXml, timeline]);
+  const devBoxLayers = useMemo<DevBoxLayer[] | undefined>(() => (
+    devCompare && devBoxesOn ? compareBoxLayers(devCompare.after, devCompare.before, devCompare.boxChanges, devCompareView) : undefined
+  ), [devBoxesOn, devCompare, devCompareView]);
+  const measureBoxesProps = devMode ? { measureBoxes: devBoxesOn, onMeasureBoxesChange: setDevBoxesOn } : {};
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const currentRect = measureRects.find((measure) => (
@@ -1110,6 +1141,18 @@ export function PracticePlayer({
     />
   ) : null;
 
+  // Choosing which boxes to compare, or a changed measure, also turns the boxes on.
+  const chooseCompareView = (view: CompareView) => {
+    setDevCompareView(view);
+    setDevBoxesOn(true);
+  };
+  const jumpToChange = (change: MeasureChange) => {
+    if (!devCompare) return;
+    setDevBoxesOn(true);
+    const measureId = jumpTarget(change, devCompare.after, devCompare.before);
+    if (measureId) onMeasureClick(measureId);
+  };
+
   // Every piece below is a stateless component: the state lives here, and the element
   // tree has the same shape whatever the screen size, so nothing remounts on a resize.
   return (
@@ -1190,6 +1233,7 @@ export function PracticePlayer({
                 onDisplayModeChange={changeDisplayMode}
                 onZoomChange={changeScoreZoom}
                 onClose={closePopover}
+                {...measureBoxesProps}
               />
             )}
           </ScoreHeader>
@@ -1207,8 +1251,21 @@ export function PracticePlayer({
             onShowTotalScore={() => setShowTotalScore(true)}
             onScoreViewChange={setScoreView}
             onDisplayModeChange={changeDisplayMode}
+            {...measureBoxesProps}
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
+          {devCompare && devBaseline && (
+            <DevComparePanel
+              baseline={devBaseline}
+              view={devCompareView}
+              boxRanges={devCompare.boxRanges}
+              boxCount={devCompare.boxChanges.length}
+              xmlRanges={devCompare.xmlRanges}
+              xmlCount={devCompare.xmlChanges?.length ?? 0}
+              onViewChange={chooseCompareView}
+              onJump={jumpToChange}
+            />
+          )}
           <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
             {scoreView === "recognized" && hasRecognizedScore && song.musicXml ? (
               <RecognizedScore
@@ -1229,10 +1286,12 @@ export function PracticePlayer({
                 zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
                 onPageCount={setPdfPageCount}
+                devBoxes={devBoxLayers}
               />
             )}
           </div>
           {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
+          {devMode && <DevBuildStamp build={devBuild} />}
         </div>
 
         {/* Bottom sheets (iPad portrait, phone) dim the score behind them; a tap there closes the drawer. */}
@@ -1387,6 +1446,7 @@ export function PracticePlayer({
               onShowTotalScore={() => setShowTotalScore(true)}
               onScoreViewChange={setScoreView}
               onDisplayModeChange={changeDisplayMode}
+              {...measureBoxesProps}
             />
           </div>
 

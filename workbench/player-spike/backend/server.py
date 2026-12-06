@@ -151,6 +151,16 @@ def app_version() -> str:
         return "unknown"
 
 
+def app_commit() -> str | None:
+    """The source commit the running build was made from ("abc1234" or "abc1234+dirty"), if it recorded one."""
+    try:
+        value = json.loads(BUILD_INFO_FILE.read_text(encoding="utf-8"))
+        commit = str(value.get("commit") or "").strip()
+        return commit[:64] or None
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+
+
 def atomic_json(path: Path, value: dict[str, Any]) -> None:
     with ATOMIC_WRITE_LOCK:
         _atomic_json_once(path, value)
@@ -1747,6 +1757,7 @@ def health_payload(
     return {
         "ok": True,
         "appVersion": app_version(),
+        "appCommit": app_commit(),
         "authorized": authorized,
         "pairingRequired": is_private_network_client(client_address) and not authorized,
         "pairingCode": PAIRING_CODE if is_this_host_client(client_address) else None,

@@ -1,0 +1,61 @@
+import type { ChangeRange, CompareView, DevBaseline, MeasureChange } from "./measureCompare";
+
+type DevComparePanelProps = {
+  baseline: DevBaseline;
+  view: CompareView;
+  boxRanges: ChangeRange[];
+  boxCount: number;
+  /** null when the baseline has no MusicXML copy. */
+  xmlRanges: ChangeRange[] | null;
+  xmlCount: number;
+  onViewChange: (view: CompareView) => void;
+  onJump: (change: MeasureChange) => void;
+};
+
+const VIEWS: Array<[CompareView, string]> = [["after", "改動後"], ["before", "改動前"], ["both", "對照"]];
+
+/** One list of changed measures: its count, then one button per range that jumps to the range's first measure. */
+function changeList(name: string, noun: string, ranges: ChangeRange[], count: number, onJump: (change: MeasureChange) => void) {
+  return (
+    <div className="dev-change-list" role="group" aria-label={name}>
+      <span className="dev-change-count">{`${noun} ${count}`}</span>
+      {ranges.map((range) => (
+        <button type="button" key={range.first.key} className="quiet-button dev-change" onClick={() => onJump(range.first)}>{range.label}</button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Developer mode's comparison with the baseline, a strip above the score. With a baseline: which boxes to draw
+ * (改動後, solid; 改動前, dashed; 對照, both) with a legend, the measures whose box changed and, when the baseline
+ * has its MusicXML too, the measures whose MusicXML changed. Without one: a line saying so. The library reads the
+ * baseline before the player opens, so the strip has its final height from the start. Holds no state.
+ */
+export function DevComparePanel({ baseline, view, boxRanges, boxCount, xmlRanges, xmlCount, onViewChange, onJump }: DevComparePanelProps) {
+  if (baseline.state !== "ready") {
+    return (
+      <div className="dev-compare is-note" data-dev-view="compare">
+        <p className="dev-compare-note">
+          {baseline.state === "none" ? "沒有改動前的基準檔，只畫目前的小節框。" : "基準檔讀不到，只畫目前的小節框。"}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="dev-compare" data-dev-view="compare">
+      <div className="segmented dev-compare-views" role="group" aria-label="小節框比對">
+        {VIEWS.map(([value, label]) => (
+          <button type="button" key={value} className={view === value ? "active" : ""} aria-pressed={view === value} onClick={() => onViewChange(value)}>{label}</button>
+        ))}
+      </div>
+      <p className="dev-compare-legend">
+        <span><i className="dev-swatch is-after" aria-hidden="true" />改動後</span>
+        <span><i className="dev-swatch is-before" aria-hidden="true" />改動前</span>
+        <span><i className="dev-swatch is-changed" aria-hidden="true" />有變</span>
+      </p>
+      {changeList("框有變的小節", "框有變", boxRanges, boxCount, onJump)}
+      {xmlRanges && changeList("內容有變的小節", "內容有變", xmlRanges, xmlCount, onJump)}
+    </div>
+  );
+}

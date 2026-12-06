@@ -1,0 +1,62 @@
+import type { MeasureRect } from "./testSong";
+
+/** A rectangle in page fractions (0–1), as measure-map.json stores it. */
+export type BoxRect = { x: number; y: number; width: number; height: number };
+
+/**
+ * One rectangle the player uses for its highlight and tap target, as developer mode draws it: the measures it
+ * covers (several when they share it, e.g. a multi-measure rest), their printed numbers and a label.
+ * `keys` name the measures across two versions of a score: the printed number, with "#2", "#3"… added
+ * when the same number is printed again.
+ */
+export type MeasureBox = {
+  key: string;
+  ids: string[];
+  numbers: number[];
+  keys: string[];
+  label: string;
+  pageIndex: number;
+  rect: BoxRect;
+};
+
+/** One outline PdfScore draws over a page in developer mode. Not a control: taps go through to the measure underneath. */
+export type DevBox = { key: string; pageIndex: number; rect: BoxRect; label: string; changed?: boolean };
+
+/** A set of outlines drawn in one style: the measure rectangles in use ("after") or a baseline copy ("before"). */
+export type DevBoxLayer = { side: "after" | "before"; boxes: DevBox[] };
+
+/** Each measure id's printed number, from the first time the timeline plays it. */
+export function printedNumbers(timeline: Array<{ printedMeasureId: string; printedNumber: number }>): Record<string, number> {
+  const numberOf: Record<string, number> = {};
+  for (const occurrence of timeline) numberOf[occurrence.printedMeasureId] ??= occurrence.printedNumber;
+  return numberOf;
+}
+
+/** "12" for one measure, "12–15" for a range. */
+export const rangeLabel = (first: number, last: number): string => (first === last ? String(first) : `${first}–${last}`);
+
+/**
+ * The boxes for the player's measure rectangles. `numberOf` gives each measure id its printed number (from the
+ * timeline); a measure missing from it counts on from its box's first number.
+ */
+export function measureBoxes(rects: MeasureRect[], numberOf: Record<string, number> = {}): MeasureBox[] {
+  const seen = new Map<number, number>();
+  return rects.map((measure) => {
+    const ids = measure.printedMeasureIds?.length ? measure.printedMeasureIds : [measure.printedMeasureId];
+    const numbers = ids.map((id, index) => numberOf[id] ?? measure.printedNumber + index);
+    const keys = numbers.map((number) => {
+      const count = (seen.get(number) ?? 0) + 1;
+      seen.set(number, count);
+      return count === 1 ? String(number) : `${number}#${count}`;
+    });
+    return {
+      key: keys[0],
+      ids,
+      numbers,
+      keys,
+      label: rangeLabel(numbers[0], numbers[numbers.length - 1]),
+      pageIndex: measure.pageIndex,
+      rect: measure.rect,
+    };
+  });
+}

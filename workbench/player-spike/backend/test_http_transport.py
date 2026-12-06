@@ -212,6 +212,32 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(cache_headers)
         self.assertEqual(len(cache_headers), 1, f"expected single Cache-Control header, got {cache_headers!r}")
 
+    def test_baseline_copies_next_to_a_song_are_served_like_its_other_files(self) -> None:
+        # Developer mode compares a song with measure-map.before.json and clarinet3.before.musicxml saved
+        # beside its files; the library route serves any file under the song folder, these included.
+        song_dir = self.fixture.library / "synth-song-01"
+        before_map = json.dumps({"version": 1, "measures": []}).encode("utf-8")
+        (song_dir / "measure-map.before.json").write_bytes(before_map)
+        (song_dir / "clarinet3.before.musicxml").write_bytes(self.part_xml[:400])
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
+        for path, body in (
+            ("/library/synth-song-01/measure-map.before.json", before_map),
+            ("/library/synth-song-01/clarinet3.before.musicxml", self.part_xml[:400]),
+        ):
+            with self.subTest(path=path):
+                conn.request("GET", path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), body)
+                self.assertEqual(response.getheader("Cache-Control"), "private, no-cache")
+        # A song without a baseline answers 404, which the player reads as "no baseline".
+        (song_dir / "measure-map.before.json").unlink()
+        conn.request("GET", "/library/synth-song-01/measure-map.before.json")
+        missing = conn.getresponse()
+        missing.read()
+        self.assertEqual(missing.status, 404)
+
     def test_keep_alive_reuses_single_tcp_connection_across_mixed_statuses(self) -> None:
         conn = self.fixture.connection()
         self.addCleanup(conn.close)

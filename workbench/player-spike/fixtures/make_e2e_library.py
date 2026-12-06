@@ -36,13 +36,15 @@ class FixtureSong:
     # Playwright project (see SCRATCH_FLOWS).
     flow: str | None = None
     project: str | None = None
+    # Write baseline copies next to the song's files, with the differences in BASELINE_* below.
+    baseline: bool = False
 
 
 # A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
 # test that plays briefly and then turns the page always starts from page 1.
 READ_ONLY_SONGS = (
     FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60,
-                created_at="2026-01-02T00:00:00+00:00"),
+                created_at="2026-01-02T00:00:00+00:00", baseline=True),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
                 created_at="2026-01-01T00:00:00+00:00"),
 )
@@ -170,7 +172,9 @@ def draw_page(song: FixtureSong, page_index: int) -> Image.Image:
     return image
 
 
-def music_xml(song: FixtureSong, measures: int) -> str:
+def music_xml(song: FixtureSong, measures: int, *, renumber: dict[int, int] | None = None,
+              raised: frozenset[int] = frozenset()) -> str:
+    """`renumber` writes other numbers on some bars; in the `raised` bars the first note is an octave higher."""
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<score-partwise version="3.1">',
@@ -180,7 +184,7 @@ def music_xml(song: FixtureSong, measures: int) -> str:
         '<part id="P1">',
     ]
     for number in range(1, measures + 1):
-        lines.append(f'<measure number="{number}" width="200">')
+        lines.append(f'<measure number="{(renumber or {}).get(number, number)}" width="200">')
         if number == 1:
             lines.append(
                 '<attributes><divisions>1</divisions><key><fifths>0</fifths></key>'
@@ -191,8 +195,9 @@ def music_xml(song: FixtureSong, measures: int) -> str:
             )
         for beat in range(4):
             step = STEPS[(number + beat) % len(STEPS)]
+            octave = 5 if beat == 0 and number in raised else 4
             lines.append(
-                f'<note><pitch><step>{step}</step><octave>4</octave></pitch>'
+                f'<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>'
                 '<duration>1</duration><voice>1</voice><type>quarter</type></note>'
             )
         lines.append('</measure>')
@@ -226,6 +231,31 @@ def measure_map(song: FixtureSong) -> dict:
     }
 
 
+# Developer mode compares a song with baseline copies saved next to its files (measure-map.before.json,
+# clarinet3.before.musicxml). The baseline written for a song with `baseline` differs from the song in
+# known ways, which e2e/dev-mode.spec.ts checks. Measures are counted from 1.
+# MusicXML: bars 5 and 7 have another first note, and the last bar is numbered 25 instead of 24.
+BASELINE_RAISED = frozenset({5, 7})
+# Measure map: bar 3 sits 2% of the page width further right, bars 10 and 11 1% of the page height lower,
+# bar 13 is on page 3, bar 18 shares bar 17's rectangle, and bar 20 moved by less than the tolerance.
+BASELINE_SHIFTS = {3: ("x", .02), 10: ("y", .01), 11: ("y", .01), 20: ("x", .001)}
+BASELINE_PAGE = {13: 2}
+BASELINE_SHARED = {18: 17}
+
+
+def baseline_files(song: FixtureSong, measures: int) -> tuple[str, dict]:
+    xml = music_xml(song, measures, renumber={measures: measures + 1}, raised=BASELINE_RAISED)
+    mapping = measure_map(song)
+    entries = mapping["measures"]
+    for number, (axis, amount) in BASELINE_SHIFTS.items():
+        entries[number - 1]["rect"][axis] = round(entries[number - 1]["rect"][axis] + amount, 6)
+    for number, page_index in BASELINE_PAGE.items():
+        entries[number - 1]["pageIndex"] = page_index
+    for number, other in BASELINE_SHARED.items():
+        entries[number - 1]["rect"] = dict(entries[other - 1]["rect"])
+    return xml, mapping
+
+
 def write_song(library: Path, song: FixtureSong) -> None:
     project = library / song.song_id
     pages_dir = project / "pages"
@@ -241,6 +271,10 @@ def write_song(library: Path, song: FixtureSong) -> None:
     measures = song.pages * song.systems_per_page * song.measures_per_system
     (project / "clarinet3.musicxml").write_text(music_xml(song, measures), encoding="utf-8")
     (project / "measure-map.json").write_text(json.dumps(measure_map(song), indent=2), encoding="utf-8")
+    if song.baseline:
+        before_xml, before_map = baseline_files(song, measures)
+        (project / "clarinet3.before.musicxml").write_text(before_xml, encoding="utf-8")
+        (project / "measure-map.before.json").write_text(json.dumps(before_map, indent=2), encoding="utf-8")
     manifest = {
         "schemaVersion": 1,
         "id": song.song_id,

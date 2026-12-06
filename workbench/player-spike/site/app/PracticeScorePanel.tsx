@@ -22,10 +22,13 @@ type PracticeScorePanelProps = {
   onShowTotalScore: () => void;
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
+  /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
+  measureBoxes?: boolean;
+  onMeasureBoxesChange?: (on: boolean) => void;
 };
 
 /**
- * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source (developer mode only), whole page
+ * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source and measure boxes (developer mode only), whole page
  * or fit width, size, the total score and the theme. The score's 譜面 menu (ScoreViewMenu) sets
  * the same state with the same words. On the desktop the same controls sit in the top bar
  * and the score toolbar, and this panel is hidden. Holds no state.
@@ -45,6 +48,8 @@ export function PracticeScorePanel({
   onShowTotalScore,
   onScoreViewChange,
   onDisplayModeChange,
+  measureBoxes = false,
+  onMeasureBoxesChange,
 }: PracticeScorePanelProps) {
   const recognized = scoreView === "recognized" && hasRecognizedScore;
   return (
@@ -111,6 +116,13 @@ export function PracticeScorePanel({
               <button type="button" key={level} className={zoom === level ? "active" : ""} aria-pressed={zoom === level} onClick={() => onZoomChange(level)}>{level}%</button>
             ))}
           </div>
+        </section>
+      )}
+      {onMeasureBoxesChange && (scoreView === "real" || !hasRecognizedScore) && (
+        <section className="control-card" data-dev-view="boxes-card">
+          <div className="section-heading"><span>開發者檢視</span></div>
+          <button type="button" className={`quiet-button drawer-wide-button dev-boxes-toggle${measureBoxes ? " active" : ""}`} data-dev-view="boxes-toggle"
+            aria-pressed={measureBoxes} onClick={() => onMeasureBoxesChange(!measureBoxes)}>小節框</button>
         </section>
       )}
       <section className="control-card">

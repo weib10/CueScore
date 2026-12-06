@@ -701,6 +701,96 @@ test("developer mode comes from the ?dev query alone and reaches the player", as
   assert.equal(await devModeOf("?developer=1"), false);
 });
 
+test("developer mode shows which build runs on the library and hands it to the player; a normal visit never asks", async () => {
+  const visit = async (search, health) => {
+    const library = await renderLibrary({
+      search,
+      handleRequest: async (url) => {
+        if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+        if (String(url) === "/api/health") return health();
+        if (String(url).endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+        return jsonResponse({}, { ok: false, status: 404 });
+      },
+    });
+    await settled();
+    const stamp = findElement(library.rerender(), (node) => node.props?.["data-dev-view"] === "build");
+    openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    return { library, stamp, playerBuild: playerNode.props.devBuild };
+  };
+  const stampText = (stamp) => JSON.stringify(stamp.props.children);
+
+  const dev = await visit("?dev=1", async () => jsonResponse({ ok: true, appVersion: "v-synthetic", appCommit: "abc1234+dirty" }));
+  assert.ok(dev.library.requests.some((request) => request.url === "/api/health"), "developer mode asks the server");
+  assert.ok(dev.stamp, "the library shows the build");
+  assert.match(stampText(dev.stamp), /abc1234\+dirty/);
+  assert.match(stampText(dev.stamp), /v-synthetic/);
+  assert.deepEqual(JSON.parse(JSON.stringify(dev.playerBuild)), { version: "v-synthetic", commit: "abc1234+dirty" });
+
+  const older = await visit("?dev=1", async () => jsonResponse({ ok: true, appVersion: "v-older" }));
+  assert.match(stampText(older.stamp), /commit 不明/, "a build without a recorded commit says so");
+
+  const down = await visit("?dev=1", async () => { throw new TypeError("Failed to fetch"); });
+  assert.match(stampText(down.stamp), /版本不明/, "an unreachable health check still shows the stamp");
+
+  const normal = await visit("", async () => jsonResponse({ ok: true, appVersion: "v-synthetic", appCommit: "abc1234" }));
+  assert.ok(!normal.library.requests.some((request) => request.url === "/api/health"), "a normal visit never asks for the build");
+  assert.equal(normal.stamp, null, "a normal visit shows no build");
+  assert.equal(normal.playerBuild ?? null, null);
+});
+
+test("developer mode reads the baseline copies next to a song before opening it and hands them to the player", async () => {
+  const mappedSong = { ...reviewedSong, measureMap: "measure-map.json" };
+  const visit = async (search, files) => {
+    const library = await renderLibrary({
+      search,
+      handleRequest: async (url) => {
+        const path = String(url);
+        if (path === "/api/songs") return jsonResponse({ songs: [mappedSong], canWrite: true });
+        if (path === "/api/health") return jsonResponse({ ok: true, appVersion: "v-synthetic" });
+        const name = path.split("/").pop();
+        if (name in files) return files[name];
+        return jsonResponse({}, { ok: false, status: 404 });
+      },
+    });
+    await settled();
+    openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    assert.ok(playerNode, "the player opens");
+    return { library, baseline: JSON.parse(JSON.stringify(playerNode.props.devBaseline ?? null)) };
+  };
+  const current = { "clarinet3.musicxml": textResponse("<score-partwise>now</score-partwise>"), "measure-map.json": textResponse('{"measures":[1]}') };
+  const baselineRequests = (library) => library.requests.map((request) => request.url).filter((url) => url.includes(".before."));
+
+  const both = await visit("?dev=1", {
+    ...current,
+    "clarinet3.before.musicxml": textResponse("<score-partwise>then</score-partwise>"),
+    "measure-map.before.json": textResponse('{"measures":[2]}'),
+  });
+  assert.deepEqual(baselineRequests(both.library).sort(), ["/library/song-1/clarinet3.before.musicxml", "/library/song-1/measure-map.before.json"]);
+  assert.equal(both.baseline.state, "ready");
+  assert.equal(both.baseline.musicXml, "<score-partwise>then</score-partwise>");
+  const parsedBaseline = both.library.parsedCalls.find((call) => call.xmlText.includes("then"));
+  assert.deepEqual(JSON.parse(JSON.stringify(parsedBaseline.options.measureMap)), { measures: [2] }, "the baseline is worked out from its own map");
+
+  // A baseline map alone is laid over the current MusicXML; there is no MusicXML to compare.
+  const mapOnly = await visit("?dev=1", { ...current, "measure-map.before.json": textResponse('{"measures":[3]}') });
+  assert.equal(mapOnly.baseline.state, "ready");
+  assert.equal(mapOnly.baseline.musicXml, null);
+  const parsedMapOnly = mapOnly.library.parsedCalls.find((call) => call.options?.measureMap?.measures?.[0] === 3);
+  assert.equal(parsedMapOnly.xmlText, "<score-partwise>now</score-partwise>");
+
+  assert.deepEqual((await visit("?dev=1", current)).baseline, { state: "none" }, "no copies: no baseline");
+  assert.deepEqual((await visit("?dev=1", { ...current, "measure-map.before.json": jsonResponse({}, { ok: false, status: 500 }) })).baseline,
+    { state: "error" }, "a copy the server cannot give is reported, not taken for no baseline");
+
+  const normal = await visit("", { ...current, "measure-map.before.json": textResponse('{"measures":[2]}') });
+  assert.deepEqual(baselineRequests(normal.library), [], "a normal visit never asks for a baseline");
+  assert.equal(normal.baseline, null);
+});
+
 test("a practice status save started in the player blocks overlapping card saves after going back", async () => {
   let releaseSave;
   let savedStatus = "todo";

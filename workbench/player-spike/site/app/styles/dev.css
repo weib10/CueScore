@@ -1,0 +1,67 @@
+/* Developer mode (?dev=1) only. Nothing here is drawn on a normal visit: these elements are not rendered at all. */
+
+/* The running build, small and dim in a corner. Not a control: taps reach whatever lies underneath. */
+.dev-build-stamp {
+  position: fixed; z-index: 40; left: max(6px, env(safe-area-inset-left)); bottom: max(6px, env(safe-area-inset-bottom));
+  margin: 0; padding: 2px 7px; max-width: calc(100vw - 12px); pointer-events: none; user-select: none;
+  border-radius: 6px; background: rgba(255, 255, 255, .78); color: #39514d; box-shadow: 0 0 0 1px rgba(31, 50, 47, .12);
+  font: 500 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .82;
+}
+.dev-build-stamp b { font-weight: 700; }
+/* In the library it stays under dialogs and their backdrops (z-index 50 and up). */
+/* In the player it sits in the score area's corner, clear of the touch layouts' bottom bar, and under the drawer and its scrim (5 and 6). */
+/* The touch layouts already place the score panel absolutely, with a more specific rule that wins over this one. */
+.score-panel:has(> .dev-build-stamp) { position: relative; }
+.score-panel > .dev-build-stamp { position: absolute; z-index: 4; left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
+
+/*
+ * Measure boxes over the original page. The layer is the first thing in the measure layer, takes no taps and
+ * fills nothing, so the tap targets, the playing highlight and the playhead drawn after it stay as they are. Sizes are in
+ * CSS px, not page fractions, so the outlines and numbers read the same at every zoom. They sit on the page,
+ * which stays light in the dark theme, so the colours do not change with the theme.
+ */
+.dev-box-layer { position: absolute; inset: 0; pointer-events: none; }
+.dev-box { position: absolute; box-sizing: border-box; border: 1.5px solid #1f5fd1; border-radius: 2px; }
+.dev-box-label {
+  position: absolute; left: -1px; top: -1px; padding: 0 3px; border-radius: 2px 0 3px 0;
+  background: #1f5fd1; color: #fff; font: 700 11px/15px system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* The baseline's boxes (改動前): dashed, in another colour, numbered at the bottom so both numbers show in 對照. */
+.dev-box.is-before { border-style: dashed; border-color: #b4237a; }
+.dev-box.is-before .dev-box-label { top: auto; bottom: -1px; border-radius: 0 3px 0 2px; background: #b4237a; }
+/* A measure that differs from the baseline: a thicker outline on either side. */
+.dev-box.is-changed { border-width: 3px; }
+.dev-box.is-changed .dev-box-label { left: -3px; top: -3px; }
+.dev-box.is-before.is-changed .dev-box-label { top: auto; bottom: -3px; }
+
+/*
+ * The comparison strip between the score's toolbar and the score. Its height is fixed for each state (a line when
+ * there is no baseline), and the library reads the baseline before the player opens, so nothing under it ever
+ * moves; a long list of changes scrolls inside it.
+ */
+.dev-compare {
+  flex: none; box-sizing: border-box; height: 80px; overflow: hidden auto; display: flex; flex-wrap: wrap; align-items: center;
+  align-content: flex-start; gap: 4px 14px; padding: 4px 14px; border-bottom: 1px solid var(--line); color: var(--ink); font-size: 12.5px;
+}
+.dev-compare.is-note { height: 30px; align-content: center; }
+.dev-compare-note { margin: 0; color: var(--muted); }
+.dev-compare-views button { min-height: 32px; padding: 4px 10px; font-size: 12.5px; }
+.dev-compare-legend { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; color: var(--muted); }
+.dev-swatch { display: inline-block; width: 18px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px solid #1f5fd1; }
+.dev-swatch.is-before { border-top-style: dashed; border-top-color: #b4237a; }
+.dev-swatch.is-changed { border-top-width: 4px; border-top-color: var(--muted); }
+.dev-change-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.dev-change-count { margin-right: 2px; font-weight: 700; }
+.dev-change { min-height: 28px; padding: 2px 9px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* With the touch layouts' 44 px buttons it shows two rows; a third (the MusicXML list) scrolls into view. */
+.practice-app:not([data-layout="desktop"]) .dev-compare { height: 104px; padding-inline: 12px; }
+.practice-app:not([data-layout="desktop"]) .dev-compare.is-note { height: 34px; }
+/* There the legend stacks beside the choice, so the choice and the box list each take one row. */
+.practice-app:not([data-layout="desktop"]) .dev-compare-legend { flex-direction: column; gap: 0; font-size: 11px; line-height: 14px; }
+:root[data-theme="dark"] .dev-swatch.is-after { border-top-color: #8fb3ff; }
+:root[data-theme="dark"] .dev-swatch.is-before { border-top-color: #f08ac8; }
+
+.dev-boxes-toggle.active { border-color: #1f5fd1; background: rgba(31, 95, 209, .12); color: #1f5fd1; }
+:root[data-theme="dark"] .dev-boxes-toggle.active { border-color: #8fb3ff; background: rgba(143, 179, 255, .16); color: #b8ceff; }
+:root[data-theme="dark"] .dev-build-stamp { background: rgba(16, 32, 34, .82); color: #b9d2cc; box-shadow: 0 0 0 1px rgba(237, 246, 243, .14); }
