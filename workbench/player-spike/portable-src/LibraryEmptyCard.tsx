@@ -1,3 +1,4 @@
+import { APP_NAME } from "../site/app/appBrand";
 import { practiceStatusLabel, type PracticeFilter, type PracticeStatus } from "../site/app/practiceStatus";
 
 type LibraryEmptyLibraryCardProps = {
@@ -12,7 +13,7 @@ export function LibraryEmptyLibraryCard({ canWrite, busy, onOpenImport }: Librar
     <article className="song-card empty-card">
       <div className="song-card-head">
         <div className="song-cover"><span>開始</span><b>♬</b></div>
-        <div className="song-info"><small>私人曲庫目前是空的</small><h3>加入第一份 Clarinet 3 樂譜</h3><p>PDF 只會保存在執行練習室的 PC。</p></div>
+        <div className="song-info"><small>私人曲庫目前是空的</small><h3>加入第一份 Clarinet 3 樂譜</h3><p>PDF 只會保存在執行 {APP_NAME} 的 PC。</p></div>
       </div>
       {canWrite && <button className="card-play" disabled={busy} onClick={onOpenImport}>＋ 新增樂譜</button>}
     </article>

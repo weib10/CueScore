@@ -49,7 +49,7 @@ const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
  * the harness already put its own into `modules`.
  */
 export async function linkPlayerParts(context, modules, inline) {
-  for (const file of [...playerPartFiles, ...playerHookFiles]) {
+  for (const file of ["appBrand.tsx", ...playerPartFiles, ...playerHookFiles]) {
     const url = appUrl(file);
     const javascript = ts.transpileModule(await readFile(url, "utf8"), {
       compilerOptions: {

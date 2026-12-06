@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Clarinet Practice Room server.
+"""Local CueScore server.
 
 Serves the iPad UI, stores a shared song library, renders score pages, and
 creates a reviewable MusicXML draft with the locally installed homr.
@@ -51,6 +51,8 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 
+APP_NAME = "CueScore"
+APP_HTTP_AGENT = f"{APP_NAME}/1.0"
 ROOT = Path(os.environ.get("CLARINET_ROOT", str(Path(__file__).resolve().parent))).resolve()
 SITE = ROOT / "public-site"
 LIBRARY = ROOT / "library"
@@ -694,7 +696,7 @@ def _fetch_youtube_oembed_status(video_id: str) -> tuple[str, bool]:
         "url": f"https://www.youtube.com/watch?v={video_id}",
         "format": "json",
     })
-    request = urllib.request.Request(url, headers={"User-Agent": "ClarinetPracticeRoom/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": APP_HTTP_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=6) as response:
             value = json.loads(response.read().decode("utf-8"))
@@ -1700,8 +1702,9 @@ def ensure_homr_ready(
     with HOMR_PREFLIGHT_LOCK:
         if not force and _HOMR_PREFLIGHT_PATH == marker:
             return
+        redeploy_hint = f"請在 PC 重新部署「{APP_NAME}」"
         if not HOMR.is_file() or not os.access(HOMR, os.X_OK):
-            raise RuntimeError("共用辨識引擎未安裝完整；請在 PC 重新部署「單簧管練習室」")
+            raise RuntimeError(f"共用辨識引擎未安裝完整；{redeploy_hint}")
         try:
             completed = subprocess.run(
                 [str(HOMR), "--help"],
@@ -1710,9 +1713,9 @@ def ensure_homr_ready(
                 timeout=timeout_seconds,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError("共用辨識引擎無法啟動；請在 PC 重新部署「單簧管練習室」") from error
+            raise RuntimeError(f"共用辨識引擎無法啟動；{redeploy_hint}") from error
         if completed.returncode != 0:
-            raise RuntimeError("共用辨識引擎安裝損壞；請在 PC 重新部署「單簧管練習室」")
+            raise RuntimeError(f"共用辨識引擎安裝損壞；{redeploy_hint}")
         _HOMR_PREFLIGHT_PATH = marker
 
 
@@ -5222,7 +5225,7 @@ def gzip_file_handle(handle: Any) -> bytes:
 
 
 class PracticeHandler(SimpleHTTPRequestHandler):
-    server_version = "ClarinetPracticeRoom/1.0"
+    server_version = APP_HTTP_AGENT
     protocol_version = "HTTP/1.1"
     timeout = 30
 
@@ -5437,7 +5440,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             return True
         self.json_response(
             {"error": (
-                "已連到練習室，但 PC 無法驗證這個網址或連線。"
+                f"已連到 {APP_NAME}，但 PC 無法驗證這個網址或連線。"
                 "Tailscale 使用者請確認 PC 的系統服務已登入；"
                 "請確認這台 PC 的 Tailscale Windows 服務正常執行。"
                 "同 Wi-Fi 請使用 PC 顯示的區網 IP 網址。"
@@ -6098,7 +6101,7 @@ def main() -> None:
     ensure_shared_library_permissions()
     recover_interrupted_jobs()
     server = ThreadingHTTPServer((HOST, PORT), PracticeHandler)
-    print(f"單簧管練習室：http://127.0.0.1:{PORT}/", flush=True)
+    print(f"{APP_NAME}：http://127.0.0.1:{PORT}/", flush=True)
     ipad_url = ipad_access_url(PORT)
     if ipad_url:
         print(f"iPad：{ipad_url}", flush=True)

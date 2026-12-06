@@ -67,7 +67,7 @@ test("server-renders the Clarinet 3 practice player", async () => {
   // The page shell that users actually get is portable-src/index.html, not the component output.
   const shell = await readFile(new URL("../../portable-src/index.html", import.meta.url), "utf8");
   assert.match(shell, /<html lang="zh-Hant">/);
-  assert.match(shell, /<title>單簧管練習室<\/title>/);
+  assert.match(shell, /<title>CueScore<\/title>/);
   assert.doesNotMatch(shell, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
 });
 

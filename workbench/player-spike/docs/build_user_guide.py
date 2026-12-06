@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the one-page Traditional Chinese guide for the practice room."""
+"""Build the one-page Traditional Chinese guide for CueScore."""
 
 from pathlib import Path
 
@@ -14,7 +14,7 @@ from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Space
 
 
 ROOT = Path(__file__).resolve().parents[3]
-OUTPUT = ROOT / "output" / "pdf" / "單簧管練習室-使用說明.pdf"
+OUTPUT = ROOT / "output" / "pdf" / "CueScore-使用說明.pdf"
 FONT = "/System/Library/Fonts/STHeiti Light.ttc"
 
 TEAL = colors.HexColor("#157F80")
@@ -66,15 +66,15 @@ def build() -> None:
 
     doc = SimpleDocTemplate(
         str(OUTPUT), pagesize=A4, rightMargin=17 * mm, leftMargin=17 * mm,
-        topMargin=13 * mm, bottomMargin=12 * mm, title="單簧管練習室 - 使用說明",
-        author="單簧管練習室",
+        topMargin=13 * mm, bottomMargin=12 * mm, title="CueScore - 使用說明",
+        author="CueScore",
     )
 
     story = [
-        Paragraph("CLARINET PRACTICE ROOM", styles["kicker"]),
-        Paragraph("單簧管練習室 - 使用說明", styles["title"]),
+        Paragraph("CUESCORE", styles["kicker"]),
+        Paragraph("CueScore - 使用說明", styles["title"]),
         Paragraph("Mac 負責儲存與辨識，iPad 可看譜、選 YouTube 與播放。樂譜只留在家裡這台 Mac。", styles["subtitle"]),
-        step("1", "在 Mac 開啟", "到「應用程式」點 <b>單簧管練習室</b>。Safari 會自動顯示曲庫；使用期間 Mac 不要關機或睡眠。", styles),
+        step("1", "在 Mac 開啟", "到「應用程式」點 <b>CueScore</b>。Safari 會自動顯示曲庫；使用期間 Mac 不要關機或睡眠。", styles),
         Spacer(1, 2.2 * mm),
         step("2", "在 iPad 開啟", "iPad 與 Mac 連同一個 Wi-Fi，在 Safari 輸入 Mac 啟動畫面顯示的 <b>iPad 網址</b>。第一次需輸入 Mac 曲庫右上角的六位數配對碼。", styles),
         Spacer(1, 2.2 * mm),
@@ -109,7 +109,7 @@ def build() -> None:
     story.extend([
         KeepTogether(info),
         Spacer(1, 3.5 * mm),
-        Paragraph("怎麼關閉：在 Mac 曲庫右上角點「關閉」，或到應用程式點「關閉單簧管練習室」。只關 Safari 不會停止背景服務。", styles["footer"]),
+        Paragraph("怎麼關閉：在 Mac 曲庫右上角點「關閉」，或到應用程式點「關閉 CueScore」。只關 Safari 不會停止背景服務。", styles["footer"]),
         Spacer(1, 1.2 * mm),
         Paragraph("樂譜不會上傳 YouTube · YouTube 不會自動配對樂譜 · 同一台 Mac 的帳號可共用私人曲庫", styles["footer"]),
     ])

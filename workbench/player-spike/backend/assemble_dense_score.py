@@ -328,7 +328,7 @@ def assemble(
     ET.SubElement(work, "work-title").text = "Dense-score ensemble accompaniment"
     identification = ET.SubElement(root, "identification")
     encoding = ET.SubElement(identification, "encoding")
-    ET.SubElement(encoding, "software").text = "Clarinet Practice Room dense-score assembler"
+    ET.SubElement(encoding, "software").text = "CueScore dense-score assembler"
     part_list = ET.SubElement(root, "part-list")
 
     part_id_index = 1

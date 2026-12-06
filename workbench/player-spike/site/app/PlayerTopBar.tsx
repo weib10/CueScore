@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { PRACTICE_STATUS_OPTIONS, practiceStatusLabel, type PracticeStatus } from "./practiceStatus";
 import { ThemeSwitch } from "./ThemeSwitch";
+import { BrandTitle } from "./appBrand";
 
 type PlayerTopBarProps = {
   title: string;
@@ -31,8 +32,7 @@ export function PlayerTopBar({
   return (
     <header className="topbar">
       {onBack && <button className="back-button" type="button" onClick={onBack} aria-label="返回曲庫">‹ 曲庫</button>}
-      <div className="brand-mark" aria-hidden="true">♬</div>
-      <div className="title-block"><p>單簧管練習室</p><h1>{title}</h1></div>
+      <BrandTitle heading={title} />
       {children}
       {onChangePracticeStatus ? (
         <div className="segmented practice-status-switch topbar-practice-switch" role="group" aria-label="練習狀態">

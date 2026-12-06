@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { pcConnectionError } from "../site/app/appBrand";
 import {
   apiErrorMessage,
   createFolder,
@@ -854,7 +855,7 @@ export function LibraryApp() {
       showToast(onDone(result ?? {}));
       await refreshSongs();
     } catch {
-      setError(`${fallbackError}；請確認 PC 的「單簧管練習室」還開著`);
+      setError(pcConnectionError(fallbackError));
     } finally {
       pendingRef.current = false;
       setPendingAction(null);
@@ -912,7 +913,7 @@ export function LibraryApp() {
       throw new Error(
         reason instanceof Error && !(reason instanceof TypeError)
           ? reason.message
-          : "無法更新練習狀態；請確認 PC 的「單簧管練習室」還開著",
+          : pcConnectionError("無法更新練習狀態"),
       );
     } finally {
       pendingRef.current = false;
@@ -1165,7 +1166,7 @@ export function LibraryApp() {
       setFolderDialogMessage(success(applyFolders(response.data)));
       return true;
     } catch {
-      setFolderDialogError(`${fallbackError}；請確認 PC 的「單簧管練習室」還開著`);
+      setFolderDialogError(pcConnectionError(fallbackError));
       return false;
     } finally {
       folderBusyRef.current = false;

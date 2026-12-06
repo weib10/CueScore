@@ -1,6 +1,7 @@
 "use client";
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { APP_NAME } from "../site/app/appBrand";
 
 export type ErrorBoundaryProps = {
   children: ReactNode;
@@ -62,7 +63,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         }}
       >
         <div style={{ display: "grid", gap: "6px" }}>
-          <span className="eyebrow">單簧管練習室</span>
+          <span className="eyebrow">{APP_NAME}</span>
           <h2 style={{ margin: 0, fontSize: "22px" }}>{this.props.title ?? "畫面發生錯誤"}</h2>
           <p style={{ margin: 0, color: "var(--muted, #6d7e82)", lineHeight: 1.6 }}>
             介面遇到未預期的問題，但曲庫與樂譜檔案並未受損。可先重新整理，或返回曲庫再試一次。

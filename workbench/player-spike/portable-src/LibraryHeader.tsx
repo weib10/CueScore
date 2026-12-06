@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { ThemeSwitch } from "../site/app/ThemeSwitch";
+import { BrandTitle } from "../site/app/appBrand";
 
 type LibraryHeaderProps = {
   pairingCode: string | null;
@@ -35,8 +36,7 @@ export function LibraryHeader({
 }: LibraryHeaderProps) {
   return (
     <header className="library-header">
-      <div className="brand-mark" aria-hidden="true">♬</div>
-      <div className="title-block"><p>單簧管練習室</p><h1>我的曲庫</h1></div>
+      <BrandTitle heading="我的曲庫" />
       <div className="library-actions">
         {pairingCode && <div className="pairing-code"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
         <button className="help-button" onClick={onShowHelp}>？ 使用說明</button>

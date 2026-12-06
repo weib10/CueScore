@@ -304,8 +304,8 @@ test("the library offers no button that stops the service", async () => {
   const library = await renderLibrary({ handleRequest: async () => jsonResponse({ songs: [], canWrite: true }) });
   await settled();
   const tree = library.rerender();
-  assert.equal(findByText(tree, "停止練習室服務"), null);
-  assert.equal(findElement(tree, (node) => node.type === "button" && /停止|關閉練習室/.test(String(node.props.children))), null);
+  assert.equal(findByText(tree, "停止 CueScore 服務"), null);
+  assert.equal(findElement(tree, (node) => node.type === "button" && /停止|關閉\s*(?:CueScore|練習室|服務)/.test(String(node.props.children))), null);
 });
 
 test("a practice status save the browser cannot send names the PC, whatever the browser's wording", async () => {
@@ -331,7 +331,7 @@ test("a practice status save the browser cannot send names the PC, whatever the 
     assert.ok(playerNode, "opens PracticePlayer");
     await assert.rejects(
       playerNode.props.onPracticeStatusChange("archived"),
-      (error) => error.message === "無法更新練習狀態；請確認 PC 的「單簧管練習室」還開著",
+      (error) => error.message === "無法更新練習狀態；請確認 PC 的「CueScore」還開著",
       wording,
     );
   }
@@ -517,7 +517,7 @@ test("a failed practice status update explains itself instead of leaving the scr
   );
   const message = findElement(failed, (node) => (
     node.props?.className === "notice error"
-    && String(node.props.children).includes("單簧管練習室")
+    && String(node.props.children).includes("CueScore")
   ));
   assert.ok(message, "the failure should say what to check on the PC");
 });
@@ -930,6 +930,19 @@ test("ErrorBoundary renders children normally and shows Chinese error card with 
     ["react", syntheticModule(context, { Component: FakeComponent })],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
   ]);
+  const brandUrl = new URL("../app/appBrand.tsx", import.meta.url);
+  const brandJs = ts.transpileModule(await readFile(brandUrl, "utf8"), {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "appBrand.tsx",
+  }).outputText;
+  const brandMod = new vm.SourceTextModule(brandJs, { context, identifier: brandUrl.href });
+  await brandMod.link((specifier) => modules.get(specifier));
+  await brandMod.evaluate();
+  modules.set("../site/app/appBrand", brandMod);
   const mod = new vm.SourceTextModule(javascript, { context, identifier: errorBoundarySourceUrl.href });
   await mod.link((specifier) => modules.get(specifier));
   await mod.evaluate();

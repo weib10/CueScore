@@ -51,6 +51,11 @@ async function compile(url, fileName, context, resolve) {
  * Every exported component goes into `inline`.
  */
 export async function linkLibraryParts(context, modules, inline) {
+  const brand = await compile(appUrl("appBrand.tsx"), "appBrand.tsx", context, (specifier) => modules.get(specifier));
+  modules.set("../site/app/appBrand", brand);
+  for (const value of Object.values(brand.namespace)) {
+    if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
+  }
   const filter = await compile(appUrl("libraryFilter.ts"), "libraryFilter.ts", context, (specifier) => (
     specifier === "./practiceStatus" ? modules.get("../site/app/practiceStatus") : undefined
   ));

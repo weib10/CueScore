@@ -1,6 +1,6 @@
-單簧管練習室（Windows PC 與 iPad 共用）
+CueScore（Windows PC 與 iPad 共用）
 
-開啟練習室
+開啟 CueScore
 1. 登入這台 Windows PC，工作排程器的 CueScore Player 會自動啟動，通知區會顯示 C 圖示。
 2. PC 開啟 http://127.0.0.1:3000/（預設連接埠為 3000；若有調整請改用實際連接埠）；使用期間請保持 PC 開機且不要睡眠。
 3. 同 Wi-Fi 的 iPad 使用 PC 畫面顯示的區網網址（預設連接埠 :3000）；第一次輸入 PC 曲庫畫面的六位配對碼。
@@ -20,7 +20,7 @@
 9. YouTube 僅儲存連結與配對，需要網路；PDF 不會上傳到 YouTube。
 
 停止與恢復服務
-練習室畫面上沒有停止服務的按鈕。要停止，請在 PC 的工作排程器選 CueScore Player 並按「結束」，或在 PowerShell 執行 Stop-ScheduledTask 'CueScore Player'；所有裝置都會中斷連線。
+CueScore 畫面上沒有停止服務的按鈕。要停止，請在 PC 的工作排程器選 CueScore Player 並按「結束」，或在 PowerShell 執行 Stop-ScheduledTask 'CueScore Player'；所有裝置都會中斷連線。
 要恢復，請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器選 CueScore Player 並按「執行」。
 PowerShell 也可執行 Start-ScheduledTask 'CueScore Player'。
 

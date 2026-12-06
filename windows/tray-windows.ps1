@@ -14,7 +14,10 @@ public static class CueScoreTrayNative {
 $mutex = [System.Threading.Mutex]::new($false, 'Local\CueScore.Tray')
 if (-not $mutex.WaitOne(0)) { $mutex.Dispose(); exit }
 $root = $PSScriptRoot
+$appName = 'CueScore'
 $url = 'http://127.0.0.1:3000'
+$openLabel = "開啟 $appName"
+$openApp = { Start-Process $url }
 $script:request = $null
 $script:client = $null
 $script:requestStarted = [datetime]::MinValue
@@ -35,7 +38,7 @@ foreach ($entry in @(@('healthy', '#23854B'), @('warning', '#B87909'), @('offlin
     $font.Dispose(); $brush.Dispose(); $graphics.Dispose(); $bitmap.Dispose()
 }
 $form = [System.Windows.Forms.Form]::new()
-$form.Text = 'CueScore 單簧管練習室 — 服務狀態'
+$form.Text = "$appName — 服務狀態"
 $form.ClientSize = [System.Drawing.Size]::new(460, 265)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
@@ -48,10 +51,10 @@ $label.Font = [System.Drawing.Font]::new('Microsoft JhengHei UI', 11)
 $label.Text = '正在檢查服務…'
 $form.Controls.Add($label)
 $open = [System.Windows.Forms.Button]::new()
-$open.Text = '開啟練習室'
+$open.Text = $openLabel
 $open.Location = [System.Drawing.Point]::new(22, 210)
 $open.Size = [System.Drawing.Size]::new(125, 32)
-$open.Add_Click({ Start-Process $url })
+$open.Add_Click($openApp)
 $form.Controls.Add($open)
 $refresh = [System.Windows.Forms.Button]::new()
 $refresh.Text = '立即檢查'
@@ -69,7 +72,7 @@ function Show-PlayerStatus {
 function Set-PlayerStatus($state, $summary, $details) {
     $notify.Icon = $icons[$state]
     $form.Icon = $icons[$state]
-    $notify.Text = "CueScore — $summary"
+    $notify.Text = "$appName — $summary"
     $statusItem.Text = "服務狀態：$summary"
     $label.Text = "$summary`r`n`r`n$details`r`n`r`n最後檢查：$([datetime]::Now.ToString('HH:mm:ss'))"
 }
@@ -77,8 +80,8 @@ $menu = [System.Windows.Forms.ContextMenuStrip]::new()
 $statusItem = $menu.Items.Add('服務狀態：正在檢查…')
 $statusItem.Add_Click({ Show-PlayerStatus })
 [void]$menu.Items.Add('-')
-$item = $menu.Items.Add('開啟練習室')
-$item.Add_Click({ Start-Process $url })
+$item = $menu.Items.Add($openLabel)
+$item.Add_Click($openApp)
 $item = $menu.Items.Add('查看服務狀態')
 $item.Add_Click({ Show-PlayerStatus })
 $item = $menu.Items.Add('查看活動記錄')
@@ -91,7 +94,7 @@ $item.Add_Click({
         Start-ScheduledTask -TaskName 'CueScore Player'
         $script:nextCheck = [datetime]::MinValue
     } catch {
-        [void][System.Windows.Forms.MessageBox]::Show('無法啟動播放器，請確認 CueScore Player 工作排程。', 'CueScore')
+        [void][System.Windows.Forms.MessageBox]::Show('無法啟動播放器，請確認 CueScore Player 工作排程。', $appName)
     }
 })
 [void]$menu.Items.Add('-')
