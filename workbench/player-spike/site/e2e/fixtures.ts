@@ -100,8 +100,9 @@ export function expectKnownIssue(testInfo: TestInfo, check: KnownIssueCheck): vo
   test.fail(Boolean(reason), reason);
 }
 
-export async function openLibrary(page: Page): Promise<void> {
-  await page.goto("/");
+/** `path` is where the library opens: "/?dev=1" is developer mode (the recognized score and its switches). */
+export async function openLibrary(page: Page, path = "/"): Promise<void> {
+  await page.goto(path);
   await expect(page.getByRole("heading", { level: 1, name: "我的曲庫" })).toBeVisible();
   await expect(page.locator("article.song-card h3").first()).toBeVisible();
 }
@@ -175,8 +176,8 @@ export async function rewriteSongsResponse(page: Page, change: (body: { songs: A
 }
 
 /** From the library, open a song and wait until its first page image has really loaded. */
-export async function openSong(page: Page, song: FixtureSong): Promise<void> {
-  await openLibrary(page);
+export async function openSong(page: Page, song: FixtureSong, { path }: { path?: string } = {}): Promise<void> {
+  await openLibrary(page, path);
   await openSongFromLibrary(page, song);
 }
 

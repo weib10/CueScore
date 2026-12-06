@@ -120,7 +120,7 @@ function openSheetByTitle(library, title) {
 const openSheet = (library, song = reviewedSong) => openSheetByTitle(library, song.title);
 const sheetButton = (sheet, label) => findElement(sheet, (node) => node.type === "button" && node.props.children === label);
 
-async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "", storage = undefined }) {
+async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000", hash = "", search = "", storage = undefined }) {
   const source = await readFile(librarySourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
     compilerOptions: {
@@ -142,7 +142,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     setInterval: () => 1,
     clearInterval: () => undefined,
     confirm: (question) => { confirmations.push(question); return true; },
-    location: { origin, pathname: "/", search: "", hash },
+    location: { origin, pathname: "/", search, hash },
     localStorage: storage,
     history: {
       pushState: (_state, _title, url) => {
@@ -163,6 +163,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
   const context = vm.createContext({
     AbortController,
     console,
+    URLSearchParams,
     FormData: class FakeFormData {
       constructor() { this.fields = []; }
       append(name, value) { this.fields.push([name, value]); }
@@ -672,6 +673,32 @@ test("a song that finishes processing stays in the processing group and shows it
   assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["busy", ["後完成的曲"]], ["todo", ["完成曲"]]], "the finished song keeps its place");
   assert.equal(rowChip(rowIn(tree, "後完成的曲")).props.children, "練習中", "it shows the status the group does not tell");
   assert.equal(rowChip(rowIn(tree, "完成曲")), null);
+});
+
+test("developer mode comes from the ?dev query alone and reaches the player", async () => {
+  const devModeOf = async (search) => {
+    const library = await renderLibrary({
+      search,
+      handleRequest: async (url) => {
+        if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+        if (String(url).endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+        return jsonResponse({ ok: true });
+      },
+    });
+    await settled();
+    openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    assert.ok(playerNode, `opens PracticePlayer for "${search}"`);
+    return playerNode.props.devMode;
+  };
+  assert.equal(await devModeOf(""), false, "a normal visit is not developer mode");
+  assert.equal(await devModeOf("?dev=1"), true);
+  assert.equal(await devModeOf("?dev"), true);
+  assert.equal(await devModeOf("?dev=0"), false);
+  assert.equal(await devModeOf("?dev=false"), false);
+  assert.equal(await devModeOf("?x=1&dev=1"), true);
+  assert.equal(await devModeOf("?developer=1"), false);
 });
 
 test("a practice status save started in the player blocks overlapping card saves after going back", async () => {

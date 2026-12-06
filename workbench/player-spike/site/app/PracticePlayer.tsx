@@ -91,6 +91,11 @@ type PracticePlayerProps = {
   onYouTubeAction?: (action: string, payload: Record<string, unknown>) => Promise<YouTubeLibrary>;
   /** From useLayoutMode(), which LibraryApp calls once for both screens; written as data-layout. */
   layoutMode?: LayoutMode;
+  /**
+   * Developer mode (LibraryApp turns it on with `?dev=1`).  Only here is the recognized score offered: players
+   * never need it, and without this flag there is no score-source switch and the recognized score never shows.
+   */
+  devMode?: boolean;
 };
 
 /**
@@ -201,11 +206,12 @@ export function PracticePlayer({
   onSelectVideo,
   onYouTubeAction,
   layoutMode = "desktop",
+  devMode = false,
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
-  const hasRecognizedScore = Boolean(song.musicXml?.trim());
+  const hasRecognizedScore = devMode && Boolean(song.musicXml?.trim());
   const allEvents = useMemo(
     () => [...clarinetEvents, ...backgroundEvents, ...metronomeEvents],
     [clarinetEvents, backgroundEvents, metronomeEvents],
@@ -1204,7 +1210,7 @@ export function PracticePlayer({
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
           <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
-            {scoreView === "recognized" && song.musicXml ? (
+            {scoreView === "recognized" && hasRecognizedScore && song.musicXml ? (
               <RecognizedScore
                 musicXml={song.musicXml}
                 timeline={timeline}

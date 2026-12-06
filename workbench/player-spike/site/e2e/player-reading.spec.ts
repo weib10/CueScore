@@ -153,7 +153,7 @@ test.describe("the iPad and phone player", () => {
   test("the 譜面 menu switches the score source and its size, with the drawer showing the same", async ({ page }) => {
     const song = songWithPages(3);
     await chooseWholePage(page, song);
-    await openSong(page, song);
+    await openSong(page, song, { path: "/?dev=1" });
     await goToMeasure20(page);
 
     const menu = await openScoreMenu(page);
@@ -186,6 +186,26 @@ test.describe("the iPad and phone player", () => {
     await expect(reopened.getByRole("group", { name: "譜面大小", exact: true }).getByRole("button", { name: "125%", exact: true })).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     await expect(scoreMenu(page)).toHaveCount(0);
+  });
+
+  test("without developer mode the 譜面 menu and the drawer offer no score source, though the song has a recognized score", async ({ page }) => {
+    const song = songWithPages(3);
+    await chooseWholePage(page, song);
+    await openSong(page, song);
+
+    const menu = await openScoreMenu(page);
+    await expect(menu.getByRole("group", { name: "譜面顯示", exact: true })).toBeVisible();
+    await expect(menu.getByRole("group", { name: "譜面來源", exact: true })).toHaveCount(0);
+    await expect(menu.getByRole("button", { name: "辨識譜", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(scoreMenu(page)).toHaveCount(0);
+
+    await openDrawerTab(page, "練習與譜面");
+    await expect(drawer(page).getByRole("group", { name: "樂譜顯示模式", exact: true })).toBeVisible();
+    await expect(drawer(page).getByRole("group", { name: "樂譜來源切換", exact: true })).toHaveCount(0);
+    await expect(drawer(page).getByRole("button", { name: "辨識譜", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "關閉控制抽屜", exact: true }).filter({ visible: true }).click();
+    await expect(page.locator(".recognized-score-document")).toHaveCount(0);
   });
 
   test("the 循環 group shows A, B and clear together and the range once both ends are set", async ({ page }) => {
@@ -523,4 +543,25 @@ test("the desktop keeps its score toolbar and has no 譜面 line", async ({ page
   await expect(menuButton(page)).toBeHidden();
   await expect(page.getByRole("group", { name: "樂譜顯示模式", exact: true }).filter({ visible: true }).getByRole("button", { name: "連續", exact: true })).toBeVisible();
   await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+});
+
+test.describe("the desktop player", () => {
+  // eslint-disable-next-line no-empty-pattern -- Playwright needs the destructured first argument
+  test.beforeEach(({}, testInfo) => {
+    test.skip(isTouchProject(testInfo), "the score toolbar is the desktop layout's; the iPad and phone have the 譜面 menu");
+  });
+
+  test("the score toolbar offers the score source only in developer mode", async ({ page }) => {
+    const song = songWithPages(3);
+    await openSong(page, song);
+    await expect(page.getByRole("button", { name: "真實樂譜", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "樂譜來源切換", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "辨識樂譜", exact: true })).toHaveCount(0);
+
+    await openSong(page, song, { path: "/?dev=1" });
+    const source = page.getByRole("group", { name: "樂譜來源切換", exact: true });
+    await expect(source.getByRole("button", { name: "真實樂譜", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await source.getByRole("button", { name: "辨識樂譜", exact: true }).click();
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+  });
 });

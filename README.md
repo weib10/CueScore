@@ -66,6 +66,6 @@ Windows 整合由 windows/run-windows.py 提供；後端的 PDF 入口必須透�
 替換 server.py、run-windows.py、start-windows.cmd、build-info.json、測試與 public-site 應用資產，重新啟動並驗證版本。
 啟動失敗須回復應用檔。保留 library、youtube-library.json、cache、access-control.json；不得讀取、複製或輸出配對憑證。
 所有原始 PDF 唯讀，任何樂譜不得放入原始碼版控或上傳。
-每首曲目的練習狀態（練習中、待練、不練了）記錄在曲庫 manifest.json，播放器內可切換檢視原始分部譜與辨識樂譜。
+每首曲目的練習狀態（練習中、待練、不練了）記錄在曲庫 manifest.json，播放器顯示原始分部譜；網址加上 `?dev=1` 進入開發者模式，才能切換檢視辨識樂譜。
 
 授權：AGPL-3.0-only，無擔保。第三方授權見 THIRD_PARTY_NOTICES.md。

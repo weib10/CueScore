@@ -293,6 +293,16 @@ const readSongHash = (): string | null => (
 );
 
 /**
+ * Developer mode is on while the URL has `?dev` or `?dev=1` and off for no `dev` or `dev=0`/`dev=false`.  It is read
+ * once and kept nowhere, so a normal visit never shows developer-only views such as the recognized score.
+ */
+export const devModeFromSearch = (search: string | undefined): boolean => {
+  if (!search) return false;
+  const value = new URLSearchParams(search).get("dev");
+  return value !== null && value !== "0" && value !== "false";
+};
+
+/**
  * Parsing a full MusicXML score blocks the main thread for a moment.  Wait for
  * the browser to actually paint the busy overlay first, otherwise the screen
  * freezes with no explanation and invites another tap.
@@ -313,6 +323,9 @@ const nextPaint = (): Promise<void> => new Promise((resolve) => {
 export function LibraryApp() {
   // The one layout decision for the whole app: LibraryApp stays mounted on both screens.
   const layoutMode = useLayoutMode();
+  const [devMode] = useState(() => (
+    typeof window !== "undefined" ? devModeFromSearch(window.location?.search) : false
+  ));
   const [songs, setSongs] = useState<SongManifest[]>([]);
   const [youtubeLibrary, setYouTubeLibrary] = useState<YouTubeLibrary>(emptyYouTubeLibrary);
   const [canWrite, setCanWrite] = useState(false);
@@ -1252,6 +1265,7 @@ export function LibraryApp() {
         onYouTubeAction={youtubeAction}
         onBack={exitActiveSong}
         layoutMode={layoutMode}
+        devMode={devMode}
       />
     </ErrorBoundary>
   );

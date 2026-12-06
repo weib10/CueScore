@@ -698,12 +698,29 @@ test("a chosen YouTube video reports loading until the iframe is ready", async (
   assert.equal(handle.playCalls, 1);
 });
 
-test("player defaults to real score, switches to recognized notation, and resets on song change", async () => {
+test("player without developer mode offers no score-source switch, even when MusicXML is present", async () => {
   const withXml = {
     ...soloScore,
     song: { ...soloScore.song, songId: "song-a", musicXml: "<score-partwise version=\"3.1\"/>" },
   };
   const rendered = await renderPracticePlayer({ data: withXml });
+
+  assert.ok(findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType), "shows the real PDF score");
+  assert.equal(findElement(rendered.tree, (node) => node.type === rendered.recognizedScoreType), null);
+  assert.equal(findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜來源切換"), null);
+  assert.equal(
+    findElement(rendered.tree, (node) => node.type === "button" && node.props.children === "辨識樂譜"),
+    null,
+  );
+  assert.ok(findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜顯示模式"));
+});
+
+test("player in developer mode defaults to real score, switches to recognized notation, and resets on song change", async () => {
+  const withXml = {
+    ...soloScore,
+    song: { ...soloScore.song, songId: "song-a", musicXml: "<score-partwise version=\"3.1\"/>" },
+  };
+  const rendered = await renderPracticePlayer({ data: withXml, devMode: true });
 
   assert.ok(findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType), "defaults to real PDF score");
   assert.equal(findElement(rendered.tree, (node) => node.type === rendered.recognizedScoreType), null);
