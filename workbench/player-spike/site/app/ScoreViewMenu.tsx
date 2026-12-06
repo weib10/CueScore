@@ -12,10 +12,13 @@ type ScoreViewMenuProps = {
   onZoomChange: (zoom: ScoreZoom) => void;
   /** Closes the menu: 完成 and Escape give the focus back to the 譜面 button, a tap beside the menu does not. */
   onClose: (refocus: boolean) => void;
+  /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
+  measureBoxes?: boolean;
+  onMeasureBoxesChange?: (on: boolean) => void;
 };
 
 /**
- * The 譜面 menu under the score's 譜面 button (iPad and phone): which score (developer mode only), whole page or fit width, and the
+ * The 譜面 menu under the score's 譜面 button (iPad and phone): which score and the measure boxes (developer mode only), whole page or fit width, and the
  * size. It sets the same state as the drawer's 練習與譜面 tab. Drawn only while open; a tap anywhere beside it
  * closes it without reaching what is underneath. Holds no state.
  */
@@ -29,6 +32,8 @@ export function ScoreViewMenu({
   onDisplayModeChange,
   onZoomChange,
   onClose,
+  measureBoxes = false,
+  onMeasureBoxesChange,
 }: ScoreViewMenuProps) {
   const real = scoreView === "real" || !hasRecognizedScore;
   return (
@@ -61,6 +66,13 @@ export function ScoreViewMenu({
                 ))}
               </div>
             </div>
+            {onMeasureBoxesChange && (
+              <div className="popover-row">
+                <span className="popover-label">開發</span>
+                <button type="button" className={`quiet-button dev-boxes-toggle${measureBoxes ? " active" : ""}`} data-dev-view="boxes-toggle"
+                  aria-pressed={measureBoxes} onClick={() => onMeasureBoxesChange(!measureBoxes)}>小節框</button>
+              </div>
+            )}
           </>
         )}
         {!real && <p className="popover-note">辨識譜是草稿，只有一種顯示方式。</p>}

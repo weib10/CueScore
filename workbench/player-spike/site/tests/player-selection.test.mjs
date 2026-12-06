@@ -769,6 +769,46 @@ test("the player shows the running build only in developer mode", async () => {
   assert.equal(stampOf(normal.tree), null, "without developer mode there is no build stamp, whatever is passed");
 });
 
+test("developer mode can draw every measure box on the original score; a normal visit cannot", async () => {
+  const boxed = {
+    ...soloScore,
+    song: { ...soloScore.song, totalBeats: 24 },
+    timeline: [
+      ...[1, 2, 3, 4, 5].map((number, index) => ({
+        occurrenceId: `o${number}`, printedMeasureId: `measure-${index}`, printedNumber: number, startBeat: index * 4, endBeat: index * 4 + 4, pass: 1,
+      })),
+    ],
+    measureRects: [
+      { printedMeasureId: "measure-0", printedMeasureIds: ["measure-0"], printedNumber: 1, pageIndex: 0, rect: { x: .1, y: .1, width: .2, height: .05 } },
+      { printedMeasureId: "measure-1", printedMeasureIds: ["measure-1", "measure-2", "measure-3"], printedNumber: 2, pageIndex: 0, rect: { x: .3, y: .1, width: .2, height: .05 } },
+      { printedMeasureId: "measure-4", printedMeasureIds: ["measure-4"], printedNumber: 5, pageIndex: 1, rect: { x: .1, y: .2, width: .2, height: .05 } },
+    ],
+  };
+  const toggles = (tree) => findElements(tree, (node) => node.type === "button" && node.props?.["data-dev-view"] === "boxes-toggle");
+  const pdfOf = (tree, type) => findElement(tree, (node) => node.type === type);
+
+  const developer = await renderPracticePlayer({ data: boxed, devMode: true });
+  assert.equal(toggles(developer.tree).length, 2, "the desktop toolbar and the drawer each offer the toggle (the 譜面 menu is closed)");
+  assert.equal(pdfOf(developer.tree, developer.pdfScoreType).props.devBoxes, undefined, "off at first");
+  for (const toggle of toggles(developer.tree)) assert.equal(toggle.props["aria-pressed"], false);
+
+  toggles(developer.tree)[0].props.onClick();
+  const on = developer.rerender();
+  for (const toggle of toggles(on)) assert.equal(toggle.props["aria-pressed"], true, "every copy of the toggle follows");
+  const layers = pdfOf(on, developer.pdfScoreType).props.devBoxes;
+  assert.equal(layers.length, 1);
+  assert.deepEqual(layers[0].boxes.map((box) => [box.label, box.pageIndex]), [["1", 0], ["2–4", 0], ["5", 1]],
+    "one box per rectangle; measures sharing one are labelled with the range");
+
+  toggles(on)[1].props.onClick();
+  assert.equal(pdfOf(developer.rerender(), developer.pdfScoreType).props.devBoxes, undefined, "the drawer's copy turns it off again");
+
+  const normal = await renderPracticePlayer({ data: boxed });
+  assert.equal(toggles(normal.tree).length, 0, "a normal visit has no toggle");
+  assert.equal(findElement(normal.tree, (node) => typeof node.props?.children === "string" && node.props.children.includes("小節框")), null);
+  assert.equal(pdfOf(normal.tree, normal.pdfScoreType).props.devBoxes, undefined);
+});
+
 test("player topbar lets managers switch practice status and surfaces save errors", async () => {
   const changes = [];
   const rendered = await renderPracticePlayer({

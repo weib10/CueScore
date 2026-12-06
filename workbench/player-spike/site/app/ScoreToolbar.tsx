@@ -17,9 +17,12 @@ type ScoreToolbarProps = {
   onShowTotalScore: () => void;
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
+  /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
+  measureBoxes?: boolean;
+  onMeasureBoxesChange?: (on: boolean) => void;
 };
 
-/** The bar above the score: which score is showing, the metronome, total score, score source (developer mode only) and page mode. Holds no state. */
+/** The bar above the score: which score is showing, the metronome, total score, score source and measure boxes (developer mode only) and page mode. Holds no state. */
 export function ScoreToolbar({
   subtitle,
   scoreView,
@@ -34,6 +37,8 @@ export function ScoreToolbar({
   onShowTotalScore,
   onScoreViewChange,
   onDisplayModeChange,
+  measureBoxes = false,
+  onMeasureBoxesChange,
 }: ScoreToolbarProps) {
   return (
     <div className="score-toolbar">
@@ -61,6 +66,10 @@ export function ScoreToolbar({
               onClick={() => onScoreViewChange("recognized")}
             >辨識樂譜</button>
           </div>
+        )}
+        {onMeasureBoxesChange && (scoreView === "real" || !hasRecognizedScore) && (
+          <button type="button" className={`quiet-button dev-boxes-toggle${measureBoxes ? " active" : ""}`} data-dev-view="boxes-toggle"
+            aria-pressed={measureBoxes} onClick={() => onMeasureBoxesChange(!measureBoxes)}>小節框</button>
         )}
         {(scoreView === "real" || !hasRecognizedScore) && knownPageCount !== 1 && (
           <div className="segmented" role="group" aria-label="樂譜顯示模式">

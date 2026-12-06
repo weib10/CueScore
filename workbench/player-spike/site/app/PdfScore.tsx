@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { createRenderLedger, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
+import type { DevBoxLayer } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -20,6 +21,8 @@ type PdfScoreProps = {
   onPageCount?: (count: number) => void;
   /** Percent (75, 100, 125, 150). CSS sizes the page boxes; here it re-centres the current bar and sizes PDF canvases for the zoomed box. */
   zoom?: number;
+  /** Developer mode: measure outlines to draw over each page, under the tap targets and the playing highlight. */
+  devBoxes?: DevBoxLayer[];
 };
 
 const measureIds = (measure: MeasureRect): string[] => measure.printedMeasureIds ?? [measure.printedMeasureId];
@@ -34,6 +37,32 @@ const activeMeasureSelector = (currentMeasureId: string): string => `[data-measu
 const noteAspect = (box: HTMLElement | null | undefined, width: number, height: number): void => {
   if (width > 0 && height > 0) box?.style?.setProperty("--page-aspect", String(width / height));
 };
+
+/**
+ * The developer-mode outlines of one page, each with its measure number (or range). Drawn as the first child of
+ * the measure layer and with pointer-events: none, so the hotspots after it paint on top, take every tap and keep
+ * their highlight, and keep their place among their siblings.
+ */
+function DevBoxOverlay({ layers, pageIndex }: { layers?: DevBoxLayer[]; pageIndex: number }) {
+  if (!layers?.length) return null;
+  return (
+    <div className="dev-box-layer" data-dev-view="measure-boxes" aria-hidden="true">
+      {layers.flatMap((layer) => layer.boxes.filter((box) => box.pageIndex === pageIndex).map((box) => (
+        <div
+          key={`${layer.side}:${box.key}`}
+          className={`dev-box is-${layer.side}${box.changed ? " is-changed" : ""}`}
+          data-dev-box={box.label}
+          style={{
+            left: `${box.rect.x * 100}%`, top: `${box.rect.y * 100}%`,
+            width: `${box.rect.width * 100}%`, height: `${box.rect.height * 100}%`,
+          }}
+        >
+          <span className="dev-box-label">{box.label}</span>
+        </div>
+      )))}
+    </div>
+  );
+}
 
 function PageTurnBar({
   activePageIndex,
@@ -283,6 +312,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
                 />
                 {!isLoading && (
                   <div className="measure-layer">
+                    <DevBoxOverlay layers={props.devBoxes} pageIndex={pageIndex} />
                     {props.measures.filter((measure) => measure.pageIndex === pageIndex).map((measure) => {
                       const active = isActiveMeasure(measure, props.currentMeasureId);
                       return (
@@ -325,6 +355,7 @@ function PdfPage({
   progress,
   zoomed,
   onMeasureClick,
+  devBoxes,
 }: {
   document: PDFDocumentProxy;
   pageIndex: number;
@@ -334,6 +365,7 @@ function PdfPage({
   /** Zoomed pages are sized by CSS from their own shape, so the canvas is rendered for the page box itself. */
   zoomed: boolean;
   onMeasureClick: (measureId: string) => void;
+  devBoxes?: DevBoxLayer[];
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -393,6 +425,7 @@ function PdfPage({
     <div className="pdf-page" ref={shellRef} data-page={pageIndex + 1}>
       <canvas ref={canvasRef} aria-label={`樂譜第 ${pageIndex + 1} 頁`} />
       <div className="measure-layer">
+        <DevBoxOverlay layers={devBoxes} pageIndex={pageIndex} />
         {measures.map((measure) => {
           const active = isActiveMeasure(measure, currentMeasureId);
           return (
@@ -507,6 +540,7 @@ function PdfDocumentScore(props: PdfScoreProps) {
             progress={props.progress}
             zoomed={props.zoom !== undefined && props.zoom !== 100}
             onMeasureClick={props.onMeasureClick}
+            devBoxes={props.devBoxes}
           />
         </div>
       ))}

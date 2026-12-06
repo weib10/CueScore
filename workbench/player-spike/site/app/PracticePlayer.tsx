@@ -11,6 +11,7 @@ import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { LocalTransportCard } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
+import { measureBoxes, type DevBoxLayer } from "./measureBoxes";
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
@@ -282,6 +283,8 @@ export function PracticePlayer({
   const [openPopover, setOpenPopover] = useState<"score" | "tempo" | null>(null);
   const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
+  // Developer mode: draw every measure rectangle on the original score.
+  const [devBoxesOn, setDevBoxesOn] = useState(false);
   const [showTotalScore, setShowTotalScore] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
   const [audioLoading, setAudioLoading] = useState(false);
@@ -364,6 +367,13 @@ export function PracticePlayer({
     ?? { occurrenceId: "none", printedMeasureId: "none", printedNumber: 0, startBeat: 0, endBeat: 1, pass: 1 }
   ), [timeline]);
   const currentOccurrence = occurrenceAt(currentBeat);
+  const devBoxLayers = useMemo<DevBoxLayer[] | undefined>(() => {
+    if (!devMode || !devBoxesOn) return undefined;
+    const numberOf: Record<string, number> = {};
+    for (const occurrence of timeline) numberOf[occurrence.printedMeasureId] ??= occurrence.printedNumber;
+    return [{ side: "after", boxes: measureBoxes(measureRects, numberOf) }];
+  }, [devBoxesOn, devMode, measureRects, timeline]);
+  const measureBoxesProps = devMode ? { measureBoxes: devBoxesOn, onMeasureBoxesChange: setDevBoxesOn } : {};
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const currentRect = measureRects.find((measure) => (
@@ -1195,6 +1205,7 @@ export function PracticePlayer({
                 onDisplayModeChange={changeDisplayMode}
                 onZoomChange={changeScoreZoom}
                 onClose={closePopover}
+                {...measureBoxesProps}
               />
             )}
           </ScoreHeader>
@@ -1212,6 +1223,7 @@ export function PracticePlayer({
             onShowTotalScore={() => setShowTotalScore(true)}
             onScoreViewChange={setScoreView}
             onDisplayModeChange={changeDisplayMode}
+            {...measureBoxesProps}
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
           <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
@@ -1234,6 +1246,7 @@ export function PracticePlayer({
                 zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
                 onPageCount={setPdfPageCount}
+                devBoxes={devBoxLayers}
               />
             )}
           </div>
@@ -1393,6 +1406,7 @@ export function PracticePlayer({
               onShowTotalScore={() => setShowTotalScore(true)}
               onScoreViewChange={setScoreView}
               onDisplayModeChange={changeDisplayMode}
+              {...measureBoxesProps}
             />
           </div>
 

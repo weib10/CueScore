@@ -14,6 +14,7 @@ export const playerPartFiles = [
   "scoreZoom.ts",
   "scoreFit.ts",
   "playerShortcuts.ts",
+  "measureBoxes.ts",
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",
   "ScreenAwakeTip.tsx",

@@ -13,4 +13,20 @@
 /* The touch layouts already place the score panel absolutely, with a more specific rule that wins over this one. */
 .score-panel:has(> .dev-build-stamp) { position: relative; }
 .score-panel > .dev-build-stamp { position: absolute; z-index: 4; left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
+
+/*
+ * Measure boxes over the original page. The layer is the first thing in the measure layer, takes no taps and
+ * fills nothing, so the tap targets, the playing highlight and the playhead drawn after it stay as they are. Sizes are in
+ * CSS px, not page fractions, so the outlines and numbers read the same at every zoom. They sit on the page,
+ * which stays light in the dark theme, so the colours do not change with the theme.
+ */
+.dev-box-layer { position: absolute; inset: 0; pointer-events: none; }
+.dev-box { position: absolute; box-sizing: border-box; border: 1.5px solid #1f5fd1; border-radius: 2px; }
+.dev-box-label {
+  position: absolute; left: -1px; top: -1px; padding: 0 3px; border-radius: 2px 0 3px 0;
+  background: #1f5fd1; color: #fff; font: 700 11px/15px system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.dev-boxes-toggle.active { border-color: #1f5fd1; background: rgba(31, 95, 209, .12); color: #1f5fd1; }
+:root[data-theme="dark"] .dev-boxes-toggle.active { border-color: #8fb3ff; background: rgba(143, 179, 255, .16); color: #b8ceff; }
 :root[data-theme="dark"] .dev-build-stamp { background: rgba(16, 32, 34, .82); color: #b9d2cc; box-shadow: 0 0 0 1px rgba(237, 246, 243, .14); }
