@@ -25,7 +25,7 @@ type PracticeScorePanelProps = {
 };
 
 /**
- * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source, whole page
+ * The drawer's 練習與譜面 tab on the iPad and phone: practice status, score source (developer mode only), whole page
  * or fit width, size, the total score and the theme. The score's 譜面 menu (ScoreViewMenu) sets
  * the same state with the same words. On the desktop the same controls sit in the top bar
  * and the score toolbar, and this panel is hidden. Holds no state.
@@ -71,8 +71,8 @@ export function PracticeScorePanel({
       </section>
       <section className="control-card">
         <div className="section-heading">
-          <span>樂譜來源</span>
-          <small>{recognized ? "辨識樂譜草稿" : "原始分部譜"}</small>
+          <span>{hasRecognizedScore ? "樂譜來源" : "樂譜"}</span>
+          {hasRecognizedScore && <small>{recognized ? "辨識樂譜草稿" : "原始分部譜"}</small>}
         </div>
         <p className="drawer-score-title">{recognized ? "Clarinet 3 in B♭ · 辨識五線譜" : subtitle}</p>
         {hasRecognizedScore && (

@@ -15,7 +15,7 @@ type ScoreViewMenuProps = {
 };
 
 /**
- * The 譜面 menu under the score's 譜面 button (iPad and phone): which score, whole page or fit width, and the
+ * The 譜面 menu under the score's 譜面 button (iPad and phone): which score (developer mode only), whole page or fit width, and the
  * size. It sets the same state as the drawer's 練習與譜面 tab. Drawn only while open; a tap anywhere beside it
  * closes it without reaching what is underneath. Holds no state.
  */

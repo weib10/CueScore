@@ -19,7 +19,7 @@ type ScoreToolbarProps = {
   onDisplayModeChange: (mode: DisplayMode) => void;
 };
 
-/** The bar above the score: which score is showing, the metronome, total score, score source and page mode. Holds no state. */
+/** The bar above the score: which score is showing, the metronome, total score, score source (developer mode only) and page mode. Holds no state. */
 export function ScoreToolbar({
   subtitle,
   scoreView,

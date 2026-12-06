@@ -89,7 +89,7 @@ const reviewedSong = {
   id: "song-1",
   title: "公開測試曲",
   status: "review",
-  statusText: "辨識完成，可對照原譜與辨識譜試聽",
+  statusText: "辨識完成",
   practiceStatus: "todo",
   pageUrls: ["/library/song-1/page-1.png"],
   musicXml: "clarinet3.musicxml",

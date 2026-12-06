@@ -296,7 +296,7 @@ const readSongHash = (): string | null => (
  * Developer mode is on while the URL has `?dev` or `?dev=1` and off for no `dev` or `dev=0`/`dev=false`.  It is read
  * once and kept nowhere, so a normal visit never shows developer-only views such as the recognized score.
  */
-export const devModeFromSearch = (search: string | undefined): boolean => {
+const devModeFromSearch = (search: string | undefined): boolean => {
   if (!search) return false;
   const value = new URLSearchParams(search).get("dev");
   return value !== null && value !== "0" && value !== "false";

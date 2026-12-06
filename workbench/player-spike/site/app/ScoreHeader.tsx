@@ -16,15 +16,18 @@ type ScoreHeaderProps = {
   children?: ReactNode;
 };
 
-/** What the 譜面 button says is on screen now: "原始 PDF · 符合寬度 · 125%", or "辨識譜". */
+/**
+ * What the 譜面 button says is on screen now: "符合寬度 · 125%"; in developer mode, where there is a second score
+ * to pick, "原始 PDF · 符合寬度 · 125%" or "辨識譜".
+ */
 export function scoreViewSummary(scoreView: "real" | "recognized", hasRecognizedScore: boolean, displayMode: DisplayMode, zoom: number): string {
   if (scoreView === "recognized" && hasRecognizedScore) return "辨識譜";
-  return ["原始 PDF", displayMode === "continuous" ? "符合寬度" : "整頁", ...(zoom !== 100 ? [`${zoom}%`] : [])].join(" · ");
+  return [...(hasRecognizedScore ? ["原始 PDF"] : []), displayMode === "continuous" ? "符合寬度" : "整頁", ...(zoom !== 100 ? [`${zoom}%`] : [])].join(" · ");
 }
 
 /**
  * The line along the top of the score on the iPad and phone: the 譜面 button that opens the score menu (which
- * score, whole page or fit width, size), and on the phone also 「‹ 曲庫」 and the song title, which the bottom bar
+ * score in developer mode, whole page or fit width, size), and on the phone also 「‹ 曲庫」 and the song title, which the bottom bar
  * has no room for. The desktop hides it (its score toolbar has the same switches). Holds no state.
  */
 export function ScoreHeader({
