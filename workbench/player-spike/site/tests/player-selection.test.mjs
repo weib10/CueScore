@@ -755,6 +755,20 @@ test("player in developer mode defaults to real score, switches to recognized no
   assert.equal(findElement(nextTree, (node) => node.type === rendered.recognizedScoreType), null);
 });
 
+test("the player shows the running build only in developer mode", async () => {
+  const build = { version: "v-synthetic", commit: "abc1234+dirty" };
+  const stampOf = (tree) => findElement(tree, (node) => node.props?.["data-dev-view"] === "build");
+
+  const developer = await renderPracticePlayer({ data: soloScore, devMode: true, devBuild: build });
+  const stamp = stampOf(developer.tree);
+  assert.ok(stamp, "developer mode shows the build");
+  assert.match(JSON.stringify(stamp.props.children), /abc1234\+dirty/);
+  assert.match(JSON.stringify(stamp.props.children), /v-synthetic/);
+
+  const normal = await renderPracticePlayer({ data: soloScore, devBuild: build });
+  assert.equal(stampOf(normal.tree), null, "without developer mode there is no build stamp, whatever is passed");
+});
+
 test("player topbar lets managers switch practice status and surfaces save errors", async () => {
   const changes = [];
   const rendered = await renderPracticePlayer({

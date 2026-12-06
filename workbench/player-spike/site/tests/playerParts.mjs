@@ -17,6 +17,7 @@ export const playerPartFiles = [
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",
   "ScreenAwakeTip.tsx",
+  "DevBuildStamp.tsx",
   "ColumnRail.tsx",
   "DrawerTabs.tsx",
   "PracticeScorePanel.tsx",

@@ -701,6 +701,45 @@ test("developer mode comes from the ?dev query alone and reaches the player", as
   assert.equal(await devModeOf("?developer=1"), false);
 });
 
+test("developer mode shows which build runs on the library and hands it to the player; a normal visit never asks", async () => {
+  const visit = async (search, health) => {
+    const library = await renderLibrary({
+      search,
+      handleRequest: async (url) => {
+        if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+        if (String(url) === "/api/health") return health();
+        if (String(url).endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+        return jsonResponse({}, { ok: false, status: 404 });
+      },
+    });
+    await settled();
+    const stamp = findElement(library.rerender(), (node) => node.props?.["data-dev-view"] === "build");
+    openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    const playerNode = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+    return { library, stamp, playerBuild: playerNode.props.devBuild };
+  };
+  const stampText = (stamp) => JSON.stringify(stamp.props.children);
+
+  const dev = await visit("?dev=1", async () => jsonResponse({ ok: true, appVersion: "v-synthetic", appCommit: "abc1234+dirty" }));
+  assert.ok(dev.library.requests.some((request) => request.url === "/api/health"), "developer mode asks the server");
+  assert.ok(dev.stamp, "the library shows the build");
+  assert.match(stampText(dev.stamp), /abc1234\+dirty/);
+  assert.match(stampText(dev.stamp), /v-synthetic/);
+  assert.deepEqual(JSON.parse(JSON.stringify(dev.playerBuild)), { version: "v-synthetic", commit: "abc1234+dirty" });
+
+  const older = await visit("?dev=1", async () => jsonResponse({ ok: true, appVersion: "v-older" }));
+  assert.match(stampText(older.stamp), /commit 不明/, "a build without a recorded commit says so");
+
+  const down = await visit("?dev=1", async () => { throw new TypeError("Failed to fetch"); });
+  assert.match(stampText(down.stamp), /版本不明/, "an unreachable health check still shows the stamp");
+
+  const normal = await visit("", async () => jsonResponse({ ok: true, appVersion: "v-synthetic", appCommit: "abc1234" }));
+  assert.ok(!normal.library.requests.some((request) => request.url === "/api/health"), "a normal visit never asks for the build");
+  assert.equal(normal.stamp, null, "a normal visit shows no build");
+  assert.equal(normal.playerBuild ?? null, null);
+});
+
 test("a practice status save started in the player blocks overlapping card saves after going back", async () => {
   let releaseSave;
   let savedStatus = "todo";

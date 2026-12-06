@@ -76,6 +76,9 @@ export function apiErrorMessage(result: ApiResult<ApiErrorBody>, fallback: strin
   return result.data?.error || fallback;
 }
 
+/** GET /api/health: server health, and which build is running (appVersion, appCommit). */
+export const fetchHealth = <T>() => requestJson<T>("/api/health", { cache: "no-store" });
+
 /** GET /api/songs: the library listing. */
 export const fetchSongs = <T>() => requestJson<T>("/api/songs", { cache: "no-store" });
 

@@ -1,0 +1,16 @@
+/* Developer mode (?dev=1) only. Nothing here is drawn on a normal visit: these elements are not rendered at all. */
+
+/* The running build, small and dim in a corner. Not a control: taps reach whatever lies underneath. */
+.dev-build-stamp {
+  position: fixed; z-index: 40; left: max(6px, env(safe-area-inset-left)); bottom: max(6px, env(safe-area-inset-bottom));
+  margin: 0; padding: 2px 7px; max-width: calc(100vw - 12px); pointer-events: none; user-select: none;
+  border-radius: 6px; background: rgba(255, 255, 255, .78); color: #39514d; box-shadow: 0 0 0 1px rgba(31, 50, 47, .12);
+  font: 500 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .82;
+}
+.dev-build-stamp b { font-weight: 700; }
+/* In the library it stays under dialogs and their backdrops (z-index 50 and up). */
+/* In the player it sits in the score area's corner, clear of the touch layouts' bottom bar, and under the drawer and its scrim (5 and 6). */
+/* The touch layouts already place the score panel absolutely, with a more specific rule that wins over this one. */
+.score-panel:has(> .dev-build-stamp) { position: relative; }
+.score-panel > .dev-build-stamp { position: absolute; z-index: 4; left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
+:root[data-theme="dark"] .dev-build-stamp { background: rgba(16, 32, 34, .82); color: #b9d2cc; box-shadow: 0 0 0 1px rgba(237, 246, 243, .14); }

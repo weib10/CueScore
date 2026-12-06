@@ -5,6 +5,7 @@ import {
   apiErrorMessage,
   createFolder,
   deleteFolder,
+  fetchHealth,
   fetchSongAsset,
   fetchSongs,
   postImport,
@@ -22,6 +23,7 @@ import {
   type FoldersState,
   type SongsFolderFields,
 } from "../site/app/apiClient";
+import { DevBuildStamp, devBuildFromHealth, type DevBuild } from "../site/app/DevBuildStamp";
 import {
   ALL_FOLDERS,
   BUSY_SONG_STATUSES,
@@ -327,6 +329,8 @@ export function LibraryApp() {
   const [devMode] = useState(() => (
     typeof window !== "undefined" ? devModeFromSearch(window.location?.search) : false
   ));
+  // Developer mode only: the build the server runs, shown in a corner of the library and the player.
+  const [devBuild, setDevBuild] = useState<DevBuild | null>(null);
   const [songs, setSongs] = useState<SongManifest[]>([]);
   const [youtubeLibrary, setYouTubeLibrary] = useState<YouTubeLibrary>(emptyYouTubeLibrary);
   const [canWrite, setCanWrite] = useState(false);
@@ -571,6 +575,14 @@ export function LibraryApp() {
   };
 
   useEffect(() => { void refreshSongs(); }, [refreshSongs]);
+  useEffect(() => {
+    if (!devMode) return;
+    let cancelled = false;
+    fetchHealth<unknown>()
+      .then((response) => { if (!cancelled) setDevBuild(devBuildFromHealth(response.data)); })
+      .catch(() => { if (!cancelled) setDevBuild(devBuildFromHealth(null)); });
+    return () => { cancelled = true; };
+  }, [devMode]);
   const hasBusySong = useMemo(() => songs.some((song) => BUSY_SONG_STATUSES.has(song.status)), [songs]);
   useEffect(() => {
     if (!hasBusySong) return;
@@ -1267,6 +1279,7 @@ export function LibraryApp() {
         onBack={exitActiveSong}
         layoutMode={layoutMode}
         devMode={devMode}
+        devBuild={devMode ? devBuild : null}
       />
     </ErrorBoundary>
   );
@@ -1513,6 +1526,7 @@ export function LibraryApp() {
       )}
       {showHelp && <LibraryHelpDialog serverPort={serverPort} ipadAccessUrl={ipadAccessUrl} onClose={() => setShowHelp(false)} />}
       <LibraryToast text={toast.text} visible={toast.visible} />
+      {devMode && <DevBuildStamp build={devBuild} />}
     </main>
     </ErrorBoundary>
   );

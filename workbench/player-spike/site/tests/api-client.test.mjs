@@ -46,6 +46,7 @@ test("exports one function per endpoint and nothing else", async () => {
     "apiErrorMessage",
     "createFolder",
     "deleteFolder",
+    "fetchHealth",
     "fetchSongAsset",
     "fetchSongs",
     "postImport",
@@ -72,6 +73,16 @@ test("fetchSongs: GET /api/songs with cache no-store", async () => {
   assert.equal(result.ok, true);
   assert.equal(result.status, 200);
   assert.deepEqual(plain(result.data), { songs: [], canWrite: true });
+});
+
+test("fetchHealth: GET /api/health with cache no-store", async () => {
+  const { api, calls, replies } = await loadApiClient();
+  replies.push(jsonReply({ ok: true, appVersion: "v1", appCommit: "abc1234" }));
+  const result = await api.fetchHealth();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/health");
+  assert.deepEqual(plain(calls[0].init), { cache: "no-store" });
+  assert.deepEqual(plain(result.data), { ok: true, appVersion: "v1", appCommit: "abc1234" });
 });
 
 test("fetchSongs: hands the folders object and foldersError through untouched", async () => {

@@ -43,7 +43,8 @@
         "workbench/player-spike/site/app/styles/library-folders.css",
         "workbench/player-spike/site/app/styles/overlays.css",
         "workbench/player-spike/site/app/styles/responsive.css",
-        "workbench/player-spike/site/app/styles/touch.css"
+        "workbench/player-spike/site/app/styles/touch.css",
+        "workbench/player-spike/site/app/styles/dev.css"
       ]
     },
     "generatedSiteFiles": [
@@ -120,6 +121,7 @@
       "workbench/player-spike/site/app/styles/overlays.css",
       "workbench/player-spike/site/app/styles/responsive.css",
       "workbench/player-spike/site/app/styles/touch.css",
+      "workbench/player-spike/site/app/styles/dev.css",
       "workbench/player-spike/site/package.json",
       "workbench/player-spike/site/pnpm-lock.yaml"
     ]

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
+import { DevBuildStamp } from "./DevBuildStamp";
+import type { DevBuild } from "./DevBuildStamp";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
 import { useDrawerDrag } from "./useDrawerDrag";
@@ -96,6 +98,8 @@ type PracticePlayerProps = {
    * never need it, and without this flag there is no score-source switch and the recognized score never shows.
    */
   devMode?: boolean;
+  /** Developer mode only: the build the server runs, shown in a corner. */
+  devBuild?: DevBuild | null;
 };
 
 /**
@@ -207,6 +211,7 @@ export function PracticePlayer({
   onYouTubeAction,
   layoutMode = "desktop",
   devMode = false,
+  devBuild = null,
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
   const idPrefix = useId();
@@ -1233,6 +1238,7 @@ export function PracticePlayer({
             )}
           </div>
           {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
+          {devMode && <DevBuildStamp build={devBuild} />}
         </div>
 
         {/* Bottom sheets (iPad portrait, phone) dim the score behind them; a tap there closes the drawer. */}
