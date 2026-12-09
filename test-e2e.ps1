@@ -106,6 +106,13 @@ try {
             Write-Host '--- server.err.log (last 40 lines) ---'
             Get-Content -LiteralPath (Join-Path $WorkDir 'server.err.log') -Tail 40 | Write-Host
         }
+        # The request log: a write the server refused or failed is often why a change a test made never showed.
+        $requestLog = Join-Path $WorkDir 'server.out.log'
+        if ($exitCode -ne 0 -and (Test-Path -LiteralPath $requestLog)) {
+            Write-Host '--- server.out.log: writes answered 4xx or 5xx (last 40) ---'
+            Select-String -LiteralPath $requestLog -Pattern '"(POST|PUT|DELETE) [^"]*" [45]\d\d ' |
+                Select-Object -Last 40 | ForEach-Object { Write-Host $_.Line }
+        }
     }
     foreach ($name in $savedEnv.Keys) { [System.Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
     foreach ($name in $saved.Keys) {
