@@ -485,6 +485,40 @@ class SongDeletionTests(FoldersTestCase):
         self.assertEqual(status, 409)
         self.assertEqual(self.stored()["assignments"], {SONG_A: folder})
 
+    def test_a_delete_waits_for_a_listing_that_is_reading_the_manifest(self) -> None:
+        # GET /api/songs reads every manifest.json.  Windows cannot remove a file while another
+        # handle has it open, so a delete that ran into a listing failed half-way: 409, some of the
+        # song's files gone, its manifest left behind and the song still listed.
+        holding, release = threading.Event(), threading.Event()
+        original = server.load_manifest
+        results: dict[str, Any] = {}
+
+        def slow_load(project: Path) -> dict[str, Any]:
+            if project.name != SONG_A:
+                return original(project)
+            with (project / "manifest.json").open("rb") as handle:
+                holding.set()
+                release.wait(10)
+                return json.loads(handle.read().decode("utf-8"))
+
+        with mock.patch.object(server, "load_manifest", slow_load):
+            lister = threading.Thread(target=lambda: results.setdefault("songs", server.list_songs()))
+            lister.start()
+            self.assertTrue(holding.wait(10))
+            deleter = threading.Thread(
+                target=lambda: results.setdefault("delete", self.post(f"/api/songs/{SONG_A}/delete", {})),
+            )
+            deleter.start()
+            deleter.join(0.5)
+            finished_early = not deleter.is_alive()
+            release.set()
+            deleter.join(15)
+            lister.join(15)
+        self.assertFalse(finished_early, f"the delete did not wait for the listing: {results.get('delete')}")
+        self.assertEqual(results["delete"], (200, {"ok": True}))
+        self.assertFalse((self.library / SONG_A).exists())
+        self.assertIn(SONG_A, [song["id"] for song in results["songs"]])
+
     def test_delete_song_never_holds_the_youtube_lock_while_clearing(self) -> None:
         folder = self.create("合奏 A")
         self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})

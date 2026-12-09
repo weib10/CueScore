@@ -5000,7 +5000,11 @@ def delete_song(project: Path) -> None:
                 changed = True
         if changed:
             save_youtube_library(library)
-        shutil.rmtree(resolved)
+        # Listing songs reads every manifest.json under MANIFEST_LOCK.  Windows cannot
+        # remove a file another handle has open, so without the lock a delete that met a
+        # listing failed half-way, leaving the manifest and some files behind.
+        with MANIFEST_LOCK:
+            shutil.rmtree(resolved)
     try:
         clear_song_folder(resolved.name)
     except (FolderError, OSError):
