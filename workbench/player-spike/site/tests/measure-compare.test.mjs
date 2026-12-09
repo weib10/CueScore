@@ -176,3 +176,65 @@ test("printed numbers come from the first time the timeline plays each measure",
     { printedMeasureId: "measure-0", printedNumber: 1 },
   ])), { "measure-0": 1, "measure-1": 2 });
 });
+
+// How the XML list numbers a measure is how the player does: songParser.ts takes the trimmed number attribute as the
+// label, or the measure's 1-based position when there is none, and Number(label) as the number when that is finite
+// (the position otherwise). The box keys (measureBoxes.ts) are those numbers, with "#2"… for one that comes again.
+const part = (...measures) => `<score-partwise><part-list/><part id="P1">${measures.join("")}</part></score-partwise>`;
+
+test("a measure without a usable number attribute is numbered the way the player numbers it", async () => {
+  const { compareMusicXml } = await load();
+  const written = ["", ' number=""', ' number="X3"', ' number="12a"', ' number=" 7 "', ' number="0x10"', " number='9'"];
+  const after = part(...written.map((attributes, index) => `<measure${attributes}><a${index}/></measure>`));
+  const before = part(...written.map((attributes, index) => `<measure${attributes}><b${index}/></measure>`));
+  // Positions 1–4 stand in for the missing, empty and non-numeric ones ("12a" is not a number to Number()).
+  assert.deepEqual(plain(compareMusicXml(after, before)).map(({ key, number }) => [key, number]), [
+    ["1", 1], ["2", 2], ["3", 3], ["4", 4], ["7", 7], ["9", 9], ["16", 16],
+  ]);
+});
+
+test("a number that comes again, also by position, gets the occurrence suffix the boxes use", async () => {
+  const { compareMusicXml } = await load();
+  // The unnumbered second measure is number 2; the one written "2" after it is the second 2.
+  const after = part('<measure number="1"><a/></measure>', "<measure><a/></measure>", '<measure number="2"><a/></measure>');
+  const before = part('<measure number="1"><b/></measure>', "<measure><b/></measure>", '<measure number="2"><b/></measure>');
+  assert.deepEqual(plain(compareMusicXml(after, before)).map(({ key, number }) => [key, number]), [["1", 1], ["2", 2], ["2#2", 2]]);
+});
+
+test("a changed measure with a non-numeric number attribute jumps to the box with the same printed number", async () => {
+  const { measureBoxes, compareMusicXml, jumpTarget } = await load();
+  const boxes = measureBoxes(rects([{ n: 1, at: rect(.1) }, { n: 2, at: rect(.3) }, { n: 3, at: rect(.5) }]));
+  const after = part('<measure number="1"><a/></measure>', '<measure number="X"><a/></measure>', '<measure number="3"><a/></measure>');
+  const before = part('<measure number="1"><a/></measure>', '<measure number="X"><b/></measure>', '<measure number="3"><a/></measure>');
+  const [change] = plain(compareMusicXml(after, before));
+  assert.deepEqual(change, { key: "2", number: 2, kind: "changed" });
+  assert.equal(jumpTarget(change, boxes, null), "measure-1");
+});
+
+test("a self-closing measure is an empty measure and does not swallow the one after it", async () => {
+  const { compareMusicXml } = await load();
+  const after = part('<measure number="5"/>', '<measure number="6"><a/></measure>', '<measure number="7" />', '<measure number="8"><a/></measure>');
+  // Same measures, written with other whitespace (and one self-closing measure written open and shut): nothing changed.
+  assert.deepEqual(plain(compareMusicXml(after, part('<measure number="5"></measure>', '<measure number="6"> <a/> </measure>', '<measure number="7"/>', '<measure number="8"><a/></measure>'))), []);
+  // 6 and 8 are still measures of their own: one is changed, one is only in the baseline.
+  assert.deepEqual(plain(compareMusicXml(after, part('<measure number="5"/>', '<measure number="6"><b/></measure>', '<measure number="7"/>'))), [
+    { key: "6", number: 6, kind: "changed" },
+    { key: "8", number: 8, kind: "added" },
+  ]);
+  // A self-closing measure that gained notes is changed, and its neighbour is not.
+  assert.deepEqual(plain(compareMusicXml(after, part('<measure number="5"><n/></measure>', '<measure number="6"><a/></measure>', '<measure number="7"/>', '<measure number="8"><a/></measure>'))), [
+    { key: "5", number: 5, kind: "changed" },
+  ]);
+});
+
+test("no number or label made from a MusicXML comparison is NaN, and the ranges stay in order", async () => {
+  const { compareMusicXml, changeRanges } = await load();
+  const after = part("<measure><a/></measure>", '<measure number="X2"><a/></measure>', '<measure number=""/>', '<measure number="4"><a/></measure>', '<measure number="a"><a/></measure>');
+  const before = part("<measure><b/></measure>", '<measure number="X2"><b/></measure>', '<measure number="3"><b/></measure>');
+  const changes = compareMusicXml(after, before);
+  const ranges = changeRanges(changes);
+  for (const change of changes) assert.ok(!Number.isNaN(change.number) && !change.key.includes("NaN"), `${change.key} / ${change.number}`);
+  for (const range of ranges) assert.ok(!range.label.includes("NaN") && range.keys.every((key) => !key.includes("NaN")), range.label);
+  assert.deepEqual(plain(changes).map(({ key, number }) => [key, number]), [["1", 1], ["2", 2], ["3", 3], ["4", 4], ["5", 5]]);
+  assert.deepEqual(plain(ranges.map((range) => range.label)), ["1–5"]);
+});

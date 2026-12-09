@@ -104,21 +104,31 @@ type XmlMeasure = { key: string; number: number; content: string };
 
 /**
  * The measures of the first part of a MusicXML score, each with its content as written, whitespace between tags
- * dropped so a re-indented file compares equal. Keys follow the number attribute, with "#2"… for a number
- * written again. A plain text scan, enough for the MusicXML the player itself reads.
+ * dropped so a re-indented file compares equal. A measure is numbered the way the player numbers it
+ * (portable-src/songParser.ts): its trimmed number attribute, or its 1-based position in the part when there is
+ * none; the number is that label as a number when it is one, the position otherwise ("X1" and "12a" are not
+ * numbers). Keys are those numbers as the boxes write them (measureBoxes.ts), with "#2"… for a number that comes
+ * again, so a change here finds the box of the same measure. They agree as long as the measure map and this
+ * MusicXML list the same measures in the same order; a map made for another MusicXML, or hand-edited numbers,
+ * can number a measure differently. A self-closing measure is an empty one. A plain text scan, enough for the
+ * MusicXML the player itself reads.
  */
 function xmlMeasures(xml: string): XmlMeasure[] {
   const part = /<part(?=[\s>])[^>]*>([\s\S]*?)<\/part>/.exec(xml)?.[1] ?? "";
-  const seen = new Map<string, number>();
+  const seen = new Map<number, number>();
   const measures: XmlMeasure[] = [];
-  for (const match of part.matchAll(/<measure(?=[\s>])([^>]*)>([\s\S]*?)<\/measure>/g)) {
-    const written = /\bnumber\s*=\s*"([^"]*)"/.exec(match[1])?.[1]?.trim() ?? "";
-    const count = (seen.get(written) ?? 0) + 1;
-    seen.set(written, count);
+  for (const match of part.matchAll(/<measure(?=[\s/>])([^>]*?)(?:\/>|>([\s\S]*?)<\/measure>)/g)) {
+    const position = measures.length + 1;
+    const attribute = /\bnumber\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(match[1]);
+    const label = (attribute?.[1] ?? attribute?.[2] ?? "").trim() || String(position);
+    const written = Number(label);
+    const number = Number.isFinite(written) ? written : position;
+    const count = (seen.get(number) ?? 0) + 1;
+    seen.set(number, count);
     measures.push({
-      key: count === 1 ? written : `${written}#${count}`,
-      number: Number.parseInt(written, 10),
-      content: `${match[1].trim()}>${match[2].replace(/>\s+</g, "><").trim()}`,
+      key: count === 1 ? String(number) : `${number}#${count}`,
+      number,
+      content: `${match[1].trim()}>${(match[2] ?? "").replace(/>\s+</g, "><").trim()}`,
     });
   }
   return measures;

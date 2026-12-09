@@ -253,4 +253,119 @@ test.describe("before/after comparison", () => {
     await expect(page.locator(".dev-box.is-before")).toHaveCount(0);
     await expect(page.locator(".dev-box.is-changed")).toHaveCount(0);
   });
+
+  /** The name this layout gives the original score in its source switch: the toolbar's (desktop) or the 譜面 menu's (iPad, phone). */
+  const originalName = (touch: boolean) => (touch ? "原始 PDF" : "真實樂譜");
+  const scoreMenu = (page: Page) => page.getByRole("dialog", { name: "譜面設定" });
+
+  /** Switch the score source with the control this layout has; the 譜面 menu stays open (touch) for the caller to look at. */
+  async function chooseSource(page: Page, touch: boolean, source: "original" | "recognized"): Promise<void> {
+    if (touch) {
+      if (!(await scoreMenu(page).isVisible())) await page.getByRole("button", { name: /^譜面/ }).click();
+      await scoreMenu(page).getByRole("group", { name: "譜面來源", exact: true })
+        .getByRole("button", { name: source === "original" ? "原始 PDF" : "辨識譜", exact: true }).click();
+    } else {
+      await page.getByRole("group", { name: "樂譜來源切換", exact: true })
+        .getByRole("button", { name: source === "original" ? "真實樂譜" : "辨識樂譜", exact: true }).click();
+    }
+  }
+
+  async function closeScoreMenu(page: Page, touch: boolean): Promise<void> {
+    if (!touch) return;
+    await page.keyboard.press("Escape");
+    await expect(scoreMenu(page)).toHaveCount(0);
+  }
+
+  test("in the recognized score the strip offers no box control, keeps the MusicXML list and brings the full strip back", async ({ page }, testInfo) => {
+    const touch = isTouchProject(testInfo);
+    await chooseWholePage(page, song);
+    await openSong(page, song, { path: "/?dev=1" });
+    const views = strip(page).getByRole("group", { name: "小節框比對", exact: true });
+    const boxSwitch = (name: string) => views.getByRole("button", { name, exact: true });
+    const fullStrip = async (pressed: string) => {
+      await expect(views).toBeVisible();
+      await expect(boxSwitch(pressed)).toHaveAttribute("aria-pressed", "true");
+      await expect(strip(page).locator(".dev-compare-legend")).toBeVisible();
+      await expect(changeList(page, "框有變的小節")).toContainText("框有變 7");
+      await expect(changeList(page, "內容有變的小節")).toContainText("內容有變 4");
+      await expect(strip(page).locator(".dev-compare-note")).toHaveCount(0);
+    };
+    await fullStrip("改動後");
+    const fullHeight = (await strip(page).boundingBox())!.height;
+
+    // Boxes off, 改動後: the recognized score draws no box, so the strip has no switch, legend or box list, and says where they are.
+    await chooseSource(page, touch, "recognized");
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+    const recognizedStrip = async () => {
+      await expect(views).toHaveCount(0);
+      await expect(strip(page).locator(".dev-compare-legend")).toHaveCount(0);
+      await expect(changeList(page, "框有變的小節")).toHaveCount(0);
+      await expect(strip(page).locator(".dev-compare-note")).toHaveText(`小節框的比對要切回「${originalName(touch)}」才看得到。`);
+      await expect(strip(page)).not.toContainText("框有變");
+      await expect(page.locator(".dev-box")).toHaveCount(0);
+      await expect(changeList(page, "內容有變的小節")).toContainText("內容有變 4");
+      await expect(changeList(page, "內容有變的小節").getByRole("button")).toHaveText(["5", "7", "24–25"]);
+    };
+    await recognizedStrip();
+    // The developer-mode 小節框 switch is not offered there either (the toolbar, the 譜面 menu and the drawer already leave it out).
+    await expect(touch ? scoreMenu(page).getByRole("button", { name: "小節框", exact: true }) : page.getByRole("button", { name: "小節框", exact: true })).toHaveCount(0);
+    await closeScoreMenu(page, touch);
+    expect((await strip(page).boundingBox())!.height, "the strip keeps its height between the two views").toBe(fullHeight);
+
+    // A MusicXML change takes the player to that measure of the recognized score, and does not turn the boxes on behind the view.
+    const current = page.locator(".recognized-score-document .measure-hotspot.is-current");
+    await changeList(page, "內容有變的小節").getByRole("button", { name: "7", exact: true }).click();
+    await expect(measureText(page, touch)).toHaveText("第 7 小節");
+    await expect(current).toHaveAttribute("data-measure-ids", /(^|\s)measure-6(\s|$)/);
+    await changeList(page, "內容有變的小節").getByRole("button", { name: "24–25", exact: true }).click();
+    await expect(measureText(page, touch)).toHaveText("第 24 小節");
+    await expect(current).toHaveAttribute("data-measure-ids", /(^|\s)measure-23(\s|$)/);
+    await recognizedStrip();
+
+    // Back on the original score: the strip is whole again with the state the user left (boxes were off, 改動後).
+    await chooseSource(page, touch, "original");
+    await closeScoreMenu(page, touch);
+    await fullStrip("改動後");
+    await expect(page.locator(".dev-box")).toHaveCount(0);
+    expect((await strip(page).boundingBox())!.height).toBe(fullHeight);
+
+    // The same with 對照 chosen (which turns the boxes on): both sets are still drawn on return. Measure 24, where the
+    // jump left the player, is on page 3.
+    await boxSwitch("對照").click();
+    await expect(pageBoxes(page, 3, "after")).toHaveCount(8);
+    await chooseSource(page, touch, "recognized");
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+    await closeScoreMenu(page, touch);
+    await recognizedStrip();
+    await chooseSource(page, touch, "original");
+    await closeScoreMenu(page, touch);
+    await fullStrip("對照");
+    await expectPageImageLoaded(page, 3);
+    expect(await labelsOf(pageBoxes(page, 3, "before"))).toEqual(["13*", "17–18*", "19", "20", "21", "22", "23", "25*"]);
+    expect(await labelsOf(pageBoxes(page, 3, "after"))).toEqual(["17", "18*", "19", "20", "21", "22", "23", "24*"]);
+  });
+
+  test("with no usable baseline the recognized score's strip does not claim to draw boxes", async ({ page }, testInfo) => {
+    const touch = isTouchProject(testInfo);
+    const view = `「${originalName(touch)}」`;
+    // No baseline files at all (the one-page song has none), then a baseline file the server cannot give.
+    await openSong(page, songWithPages(1), { path: "/?dev=1" });
+    await expect(strip(page)).toHaveText("沒有改動前的基準檔，只畫目前的小節框。");
+    await chooseSource(page, touch, "recognized");
+    await closeScoreMenu(page, touch);
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+    await expect(strip(page)).toHaveText(`沒有改動前的基準檔，小節框要切回${view}才看得到。`);
+    await chooseSource(page, touch, "original");
+    await closeScoreMenu(page, touch);
+    await expect(strip(page)).toHaveText("沒有改動前的基準檔，只畫目前的小節框。");
+
+    await page.route(/measure-map\.before\.json$/, (route) => route.fulfill({ status: 500, body: "no" }));
+    await openSong(page, song, { path: "/?dev=1" });
+    await expect(strip(page)).toHaveText("基準檔讀不到，只畫目前的小節框。");
+    await chooseSource(page, touch, "recognized");
+    await closeScoreMenu(page, touch);
+    await expect(page.locator(".recognized-score-document")).toBeVisible();
+    await expect(strip(page)).toHaveText(`基準檔讀不到，小節框要切回${view}才看得到。`);
+    await expect(strip(page)).not.toContainText("只畫");
+  });
 });

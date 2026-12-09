@@ -328,6 +328,8 @@ export function PracticePlayer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("mix");
   const touchLayout = layoutMode !== "desktop";
+  // The recognized score is on screen (what the score-viewport below draws), not the original with its measure boxes.
+  const recognizedShown = scoreView === "recognized" && hasRecognizedScore && Boolean(song.musicXml);
   const scoreZoom = effectiveZoom(savedZoom, layoutMode);
   const landscape = useLandscape();
   const displayMode = effectiveDisplayMode(displayModeChoice, layoutMode, landscape);
@@ -1141,14 +1143,15 @@ export function PracticePlayer({
     />
   ) : null;
 
-  // Choosing which boxes to compare, or a changed measure, also turns the boxes on.
+  // Choosing which boxes to compare, or a changed measure, also turns the boxes on. The box switch is not offered while
+  // the recognized score is shown; a MusicXML change chosen there leaves the boxes as they were, for the way back.
   const chooseCompareView = (view: CompareView) => {
     setDevCompareView(view);
     setDevBoxesOn(true);
   };
   const jumpToChange = (change: MeasureChange) => {
     if (!devCompare) return;
-    setDevBoxesOn(true);
+    if (!recognizedShown) setDevBoxesOn(true);
     const measureId = jumpTarget(change, devCompare.after, devCompare.before);
     if (measureId) onMeasureClick(measureId);
   };
@@ -1257,6 +1260,8 @@ export function PracticePlayer({
           {devCompare && devBaseline && (
             <DevComparePanel
               baseline={devBaseline}
+              recognized={recognizedShown}
+              originalName={touchLayout ? "原始 PDF" : "真實樂譜"}
               view={devCompareView}
               boxRanges={devCompare.boxRanges}
               boxCount={devCompare.boxChanges.length}
@@ -1267,7 +1272,7 @@ export function PracticePlayer({
             />
           )}
           <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
-            {scoreView === "recognized" && hasRecognizedScore && song.musicXml ? (
+            {recognizedShown && song.musicXml ? (
               <RecognizedScore
                 musicXml={song.musicXml}
                 timeline={timeline}
