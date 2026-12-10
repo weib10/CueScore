@@ -35,6 +35,19 @@ SONG_A = "aaaaaaaaaaaaaaa1"
 SONG_B = "bbbbbbbbbbbbbbb2"
 SONG_LEGACY = "synth-song-01"  # older libraries have ids that are not 16 hex characters
 HEX16 = re.compile(r"^[0-9a-f]{16}$")
+VIDEO_ID = "synthVideo1"  # 11 characters, like a YouTube video id
+
+
+def refuse_folder_rename() -> Any:
+    """Make every rename fail the way Windows fails a folder rename while a file inside is open."""
+    return mock.patch.object(server.os, "rename", side_effect=PermissionError(13, "simulated: a file is open"))
+
+
+def stuck_rmtree(path: Any, ignore_errors: bool = False, **_: Any) -> None:
+    """An rmtree that removes one file and then stops, like one that meets a file another process has open."""
+    (Path(path) / "clarinet3.musicxml").unlink(missing_ok=True)
+    if not ignore_errors:
+        raise PermissionError(13, "simulated: a file is open")
 
 
 class FoldersTestCase(unittest.TestCase):
@@ -480,7 +493,7 @@ class SongDeletionTests(FoldersTestCase):
     def test_a_failed_delete_keeps_the_assignment(self) -> None:
         folder = self.create("合奏 A")
         self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})
-        with mock.patch.object(server.shutil, "rmtree", side_effect=OSError("locked")):
+        with refuse_folder_rename():
             status, _ = self.post(f"/api/songs/{SONG_A}/delete", {})
         self.assertEqual(status, 409)
         self.assertEqual(self.stored()["assignments"], {SONG_A: folder})
@@ -541,6 +554,197 @@ class SongDeletionTests(FoldersTestCase):
         with mock.patch.object(server, "clear_song_folder", side_effect=probe):
             server.delete_song(self.library / SONG_A)
         self.assertEqual(observed, [True])
+
+
+class AllOrNothingDeleteTests(FoldersTestCase):
+    """A delete either removes the song for good or changes nothing at all."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        project = self.library / SONG_A
+        (project / "pages").mkdir()
+        (project / "pages" / "page-1.png").write_bytes(b"\x89PNG synthetic page")
+        (project / "clarinet3-original.pdf").write_bytes(b"%PDF-1.4 synthetic\n%%EOF\n")
+        (project / "clarinet3.musicxml").write_text("<score-partwise/>", encoding="utf-8")
+        self.folder = self.create("合奏 A")
+        self.post(f"/api/songs/{SONG_A}/folder", {"folderId": self.folder})
+        server.save_youtube_library({
+            "schemaVersion": 1, "playlist": None, "playlistVideoIds": [], "standaloneVideoIds": [VIDEO_ID],
+            "videos": {VIDEO_ID: {"songId": SONG_A, "title": "合成影片", "segments": [{
+                "id": "s1", "name": "片段", "startSeconds": 1, "endSeconds": 5,
+                "scoreStartOccurrenceId": "m1", "scoreEndOccurrenceId": "m4",
+            }]}},
+        })
+        self.youtube_path = self.root / "youtube-library.json"
+
+    def snapshot(self, project: Path) -> dict[str, str]:
+        return {
+            path.relative_to(project).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(project.rglob("*")) if path.is_file()
+        }
+
+    def status_of(self, method: str, path: str) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request(method, path, b"{}" if method == "POST" else None,
+                         {"Content-Type": "application/json"} if method == "POST" else {})
+            response = conn.getresponse()
+            response.read()
+            return response.status
+        finally:
+            conn.close()
+
+    def listed(self) -> list[str]:
+        return [song["id"] for song in self.songs_payload()["songs"]]
+
+    def leftovers(self) -> list[Path]:
+        return sorted(path for path in self.library.iterdir() if path.name.startswith(".deleting-"))
+
+    def assert_not_addressable(self, name: str) -> None:
+        self.assertEqual(self.status_of("GET", f"/library/{name}/pages/page-1.png"), 404)
+        self.assertEqual(self.status_of("GET", f"/library/{name}/manifest.json"), 404)
+        self.assertEqual(self.status_of("POST", f"/api/songs/{name}/practice"), 404)
+
+    def delete_with_a_stuck_leftover(self, song_id: str) -> Path:
+        before = set(self.leftovers())
+        with mock.patch.object(server.shutil, "rmtree", stuck_rmtree):
+            status, payload = self.post(f"/api/songs/{song_id}/delete", {})
+        self.assertEqual(status, 200, payload)
+        (leftover,) = set(self.leftovers()) - before
+        return leftover
+
+    def test_a_song_with_a_file_held_open_is_refused_and_left_whole(self) -> None:
+        project = self.library / SONG_A
+        files, youtube, folders = self.snapshot(project), self.youtube_path.read_bytes(), self.folders_path.read_bytes()
+        if os.name == "nt":
+            # A device loading the song keeps its page image open while the server sends it.
+            holder = (project / "pages" / "page-1.png").open("rb")
+            refusal = holder
+        else:  # elsewhere a rename succeeds with files open, so the refusal is simulated
+            holder, refusal = None, refuse_folder_rename()
+        with refusal:
+            status, payload = self.post(f"/api/songs/{SONG_A}/delete", {})
+        if holder is not None:
+            self.assertTrue(holder.closed)
+        self.assertEqual(status, 409, payload)
+        self.assertIn("使用中", payload["error"])
+        self.assertNotIn("WinError", payload["error"])
+        self.assertEqual(self.snapshot(project), files)
+        self.assertEqual(self.youtube_path.read_bytes(), youtube)
+        self.assertEqual(self.folders_path.read_bytes(), folders)
+        self.assertIn(SONG_A, self.listed())
+        self.assertEqual(self.status_of("GET", f"/library/{SONG_A}/pages/page-1.png"), 200)
+        self.assertEqual(self.leftovers(), [])
+
+        status, payload = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual((status, payload), (200, {"ok": True}))
+        self.assertNotIn(SONG_A, self.listed())
+        self.assertFalse(project.exists())
+        self.assertEqual(self.leftovers(), [])
+        self.assertIsNone(server.load_youtube_library()["videos"][VIDEO_ID]["songId"])
+        self.assertNotIn(SONG_A, self.stored()["assignments"])
+
+    def test_a_failed_youtube_update_puts_the_song_back(self) -> None:
+        project = self.library / SONG_A
+        files, youtube, folders = self.snapshot(project), self.youtube_path.read_bytes(), self.folders_path.read_bytes()
+        with mock.patch.object(server, "save_youtube_library", side_effect=OSError("disk full")):
+            status, payload = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual(status, 409)
+        self.assertEqual(payload["error"], server.SONG_YOUTUBE_SAVE_FAILED_MESSAGE)
+        self.assertEqual(self.snapshot(project), files)
+        self.assertEqual(self.youtube_path.read_bytes(), youtube)
+        self.assertEqual(self.folders_path.read_bytes(), folders)
+        self.assertIn(SONG_A, self.listed())
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_song_that_cannot_be_put_back_is_deleted_for_good(self) -> None:
+        # The YouTube update fails and the rename back fails too: the song is already out of the
+        # library, so the delete is finished rather than reported as "nothing changed".
+        original_rename = os.rename
+        calls: list[str] = []
+
+        def rename_once(source: Any, target: Any) -> None:
+            calls.append(Path(target).name)
+            if len(calls) > 1:
+                raise PermissionError(13, "simulated: a file is open")
+            original_rename(source, target)
+
+        with mock.patch.object(server, "save_youtube_library", side_effect=OSError("disk full")), \
+             mock.patch.object(server.os, "rename", rename_once):
+            status, payload = self.post(f"/api/songs/{SONG_A}/delete", {})
+        self.assertEqual((status, payload), (200, {"ok": True}))
+        self.assertEqual(calls[1], SONG_A)  # it did try to put the song back
+        self.assertNotIn(SONG_A, self.listed())
+        self.assertFalse((self.library / SONG_A).exists())
+        self.assertEqual(self.leftovers(), [])
+        self.assertIsNone(server.load_youtube_library()["videos"][VIDEO_ID]["songId"])
+
+    def test_a_leftover_that_cannot_be_removed_still_counts_as_deleted(self) -> None:
+        leftover = self.delete_with_a_stuck_leftover(SONG_A)
+        self.assertTrue(leftover.is_dir())
+        self.assertFalse((leftover / "manifest.json").exists())
+        self.assertNotIn(SONG_A, self.listed())
+        self.assertFalse((self.library / SONG_A).exists())
+        self.assert_not_addressable(SONG_A)
+        self.assert_not_addressable(leftover.name)
+        self.assertNotIn(SONG_A, self.stored()["assignments"])
+
+        # The next delete sweeps it.
+        status, _ = self.post(f"/api/songs/{SONG_B}/delete", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.leftovers(), [])
+
+        # And so does the server's start.
+        self.delete_with_a_stuck_leftover(SONG_LEGACY)
+        fake_server = mock.Mock()
+        fake_server.serve_forever.side_effect = KeyboardInterrupt
+        with mock.patch.object(server, "ThreadingHTTPServer", return_value=fake_server), \
+             mock.patch("builtins.print"):
+            server.main()
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_leftover_with_a_manifest_is_never_a_song(self) -> None:
+        leftover = self.library / f".deleting-{SONG_B}-{'0' * 32}"
+        leftover.mkdir()
+        manifest = json.dumps({"title": "殘留", "status": "recognizing", "createdAt": "2026-01-02T00:00:00+00:00"})
+        (leftover / "manifest.json").write_text(manifest, encoding="utf-8")
+        (leftover / "pages").mkdir()
+        (leftover / "pages" / "page-1.png").write_bytes(b"\x89PNG synthetic page")
+
+        self.assertNotIn(leftover.name, self.listed())
+        self.assertNotIn(leftover.name, [song["id"] for song in server.list_songs()])
+        server.recover_interrupted_jobs()
+        self.assertEqual((leftover / "manifest.json").read_text(encoding="utf-8"), manifest)
+        self.assert_not_addressable(leftover.name)
+        self.assertEqual(self.status_of("POST", f"/api/songs/{leftover.name}/delete"), 404)
+        self.assertFalse(server.song_has_manifest(leftover.name))
+        status, _ = self.post("/api/youtube/bind", {"videoId": VIDEO_ID, "songId": leftover.name})
+        self.assertNotEqual(status, 200)
+
+    def test_the_sweep_leaves_real_songs_and_other_folders_alone(self) -> None:
+        keep = {
+            "notes": "dir", f".deleting-{SONG_B}": "dir", f".deleting-{SONG_B}-{'a' * 31}": "dir",
+            f".deleting-{SONG_B}-{'A' * 32}": "dir", f".deleting-{SONG_B}-{'b' * 32}.txt": "dir",
+            f".deleting-{SONG_B}-{'c' * 32}": "file", f"x.deleting-{SONG_B}-{'d' * 32}": "dir",
+        }
+        for name, kind in keep.items():
+            if kind == "dir":
+                (self.library / name).mkdir()
+                (self.library / name / "keep.txt").write_text("synthetic", encoding="utf-8")
+            else:
+                (self.library / name).write_text("synthetic", encoding="utf-8")
+        doomed = self.library / f".deleting-{SONG_B}-{'e' * 32}"
+        doomed.mkdir()
+        (doomed / "keep.txt").write_text("synthetic", encoding="utf-8")
+        songs = self.snapshot(self.library / SONG_A), self.snapshot(self.library / SONG_B)
+
+        server.sweep_deleted_songs()
+
+        self.assertFalse(doomed.exists())
+        for name in keep:
+            self.assertTrue((self.library / name).exists(), name)
+        self.assertEqual((self.snapshot(self.library / SONG_A), self.snapshot(self.library / SONG_B)), songs)
+        self.assertEqual(set(self.listed()), {SONG_A, SONG_B, SONG_LEGACY})
 
 
 class LockDisciplineTests(FoldersTestCase):
@@ -806,6 +1010,23 @@ class ImportFolderTests(FoldersTestCase):
         self.assertEqual(status, 202)
         self.assertEqual(self.songs_payload()["folders"]["assignments"], {})
         self.assertEqual(self.stored()["assignments"], {})
+
+    def test_reimporting_right_after_a_delete_works_while_a_leftover_remains(self) -> None:
+        folder = self.create("合奏 A")
+        self.assertEqual(self.import_pdf(folder)[0], 202)
+        with mock.patch.object(server.shutil, "rmtree", stuck_rmtree):
+            self.delete_imported_song()
+        leftovers = [path for path in self.library.iterdir() if path.name.startswith(".deleting-")]
+        self.assertEqual(len(leftovers), 1)
+        self.assertNotIn(self.song_id, [song["id"] for song in self.songs_payload()["songs"]])
+
+        status, payload = self.import_pdf()
+        self.assertEqual(status, 202, payload)
+        self.assertFalse(payload["existing"])
+        self.assertTrue((self.library / self.song_id / "manifest.json").is_file())
+        self.assertTrue((self.library / self.song_id / "clarinet3-original.pdf").is_file())
+        self.assertIn(self.song_id, [song["id"] for song in self.songs_payload()["songs"]])
+        self.assertEqual(self.songs_payload()["folders"]["assignments"], {})
 
     def test_reimporting_the_same_pdf_keeps_the_folder_unless_one_is_sent(self) -> None:
         first, second = self.create("合奏 A"), self.create("獨奏")

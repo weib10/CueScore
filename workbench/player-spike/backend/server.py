@@ -56,6 +56,11 @@ APP_HTTP_AGENT = f"{APP_NAME}/1.0"
 ROOT = Path(os.environ.get("CLARINET_ROOT", str(Path(__file__).resolve().parent))).resolve()
 SITE = ROOT / "public-site"
 LIBRARY = ROOT / "library"
+# A deleted song's folder is first renamed to this reserved name, then emptied.
+# Song folders never start with a dot, so these are never songs.
+DELETED_SONG_FOLDER = re.compile(r"\.deleting-.+-[0-9a-f]{32}")
+SONG_IN_USE_MESSAGE = "這首曲目的檔案正在使用中（可能有裝置正在開啟它），請稍後再刪除"
+SONG_YOUTUBE_SAVE_FAILED_MESSAGE = "無法更新這首曲目的 YouTube 配對，曲目沒有刪除，請稍後再試"
 BIN = ROOT / "bin"
 BUILD_INFO_FILE = ROOT / "build-info.json"
 AUDIVERIS = Path(os.environ.get("CLARINET_AUDIVERIS", str(ROOT / "tools" / "Audiveris.exe")))
@@ -231,7 +236,7 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
             if not video_id or not isinstance(raw_video, dict):
                 continue
             song_id = str(raw_video.get("songId") or "").strip() or None
-            if song_id and not (LIBRARY / song_id / "manifest.json").is_file():
+            if song_id and not song_has_manifest(song_id):
                 song_id = None
             title = " ".join(str(raw_video.get("title") or "").split())[:160]
             segments: list[dict[str, Any]] = []
@@ -330,8 +335,15 @@ def folders_file() -> Path:
     return LIBRARY / "folders.json"
 
 
+def is_song_folder_name(name: Any) -> bool:
+    """Whether a library entry may be a song: never ".", "..", a path, or a reserved dot-name."""
+    return isinstance(name, str) and bool(name) and not name.startswith(".") and not any(
+        ch in name for ch in "/\\\x00"
+    )
+
+
 def song_has_manifest(song_id: Any) -> bool:
-    if not isinstance(song_id, str) or song_id in ("", ".", "..") or any(ch in song_id for ch in "/\\\x00"):
+    if not is_song_folder_name(song_id):
         return False
     try:
         return (LIBRARY / song_id / "manifest.json").is_file()
@@ -4981,36 +4993,94 @@ def cancel_song_processing(project: Path, *, wait_seconds: float = 10) -> bool:
     return job.thread is None or not job.thread.is_alive()
 
 
+def deleted_song_folders() -> list[Path]:
+    """Library entries that are exactly a renamed, deleted song's folder (DELETED_SONG_FOLDER)."""
+    try:
+        entries = list(LIBRARY.iterdir())
+    except OSError:
+        return []
+    return [
+        entry for entry in entries
+        if DELETED_SONG_FOLDER.fullmatch(entry.name)
+        and entry.is_dir() and not entry.is_symlink() and not entry.is_junction()
+    ]
+
+
+def discard_deleted_song_folder(folder: Path) -> None:
+    """Best effort, silent: the manifest goes first, so a leftover is never found as a song."""
+    try:
+        (folder / "manifest.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def sweep_deleted_songs() -> None:
+    """Remove what earlier deletes could not (a file was open); also run when the server starts."""
+    for folder in deleted_song_folders():
+        discard_deleted_song_folder(folder)
+
+
 def delete_song(project: Path) -> None:
+    """Delete a song all or nothing: refused with nothing changed, or gone for good.
+
+    The folder is renamed to a reserved name in one step before anything else
+    changes.  Windows refuses that rename while any file of the song is open (a
+    device loading a page, antivirus), and then the song is untouched.  Emptying
+    the renamed folder afterwards may stop half-way; that leftover is swept later.
+    """
     library_root = LIBRARY.resolve()
     resolved = project.resolve()
-    if resolved.parent != library_root or not resolved.name:
+    if resolved.parent != library_root or not is_song_folder_name(resolved.name):
         raise ValueError("找不到要刪除的曲目")
     if not cancel_song_processing(resolved, wait_seconds=10):
         raise RuntimeError("辨識程序正在停止，請稍後再刪除")
 
+    song_id = resolved.name
+    renamed = library_root / f".deleting-{song_id}-{uuid.uuid4().hex}"
     with YOUTUBE_LOCK:
+        # Deletes rename under this lock, so every leftover seen here is final.
+        leftovers = deleted_song_folders()
         library = load_youtube_library()
         changed = False
         for video in library["videos"].values():
-            if video.get("songId") == resolved.name:
+            if video.get("songId") == song_id:
                 video["songId"] = None
                 video["segments"] = []
                 video["updatedAt"] = now_iso()
                 changed = True
-        if changed:
-            save_youtube_library(library)
-        # Listing songs reads every manifest.json under MANIFEST_LOCK.  Windows cannot
-        # remove a file another handle has open, so without the lock a delete that met a
-        # listing failed half-way, leaving the manifest and some files behind.
+        # Listing songs reads every manifest.json under MANIFEST_LOCK, so a listing
+        # never holds one open across the rename.
         with MANIFEST_LOCK:
-            shutil.rmtree(resolved)
+            try:
+                os.rename(resolved, renamed)
+            except OSError as error:
+                print(f"delete {song_id} refused: {error}", flush=True)
+                raise RuntimeError(SONG_IN_USE_MESSAGE) from error
+        if changed:
+            try:
+                save_youtube_library(library)
+            except BaseException as error:
+                try:
+                    with MANIFEST_LOCK:
+                        os.rename(renamed, resolved)
+                except OSError:
+                    # The song cannot be put back: finish the delete.  Its old
+                    # bindings name no song any more and are dropped on read.
+                    pass
+                else:
+                    if not isinstance(error, Exception):
+                        raise
+                    print(f"delete {song_id} undone: {error}", flush=True)
+                    raise RuntimeError(SONG_YOUTUBE_SAVE_FAILED_MESSAGE) from error
     try:
-        clear_song_folder(resolved.name)
+        clear_song_folder(song_id)
     except (FolderError, OSError):
         # The song is gone; a leftover assignment is filtered on read and
         # reset when the same PDF is imported again.
         pass
+    for folder in (renamed, *leftovers):
+        discard_deleted_song_folder(folder)
 
 
 def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
@@ -5066,10 +5136,15 @@ def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None
     return normalize_manifest(project, manifest)
 
 
+def song_manifest_paths() -> list[Path]:
+    """Every song's manifest.json; reserved dot-folders (a deleted song's leftover) are never songs."""
+    return [path for path in LIBRARY.glob("*/manifest.json") if is_song_folder_name(path.parent.name)]
+
+
 def list_songs() -> list[dict[str, Any]]:
     LIBRARY.mkdir(parents=True, exist_ok=True)
     songs: list[dict[str, Any]] = []
-    for manifest_path in LIBRARY.glob("*/manifest.json"):
+    for manifest_path in song_manifest_paths():
         try:
             songs.append(refresh_derived_assets(manifest_path.parent))
         except (OSError, json.JSONDecodeError):
@@ -5078,7 +5153,7 @@ def list_songs() -> list[dict[str, Any]]:
 
 
 def recover_interrupted_jobs() -> None:
-    for manifest_path in LIBRARY.glob("*/manifest.json"):
+    for manifest_path in song_manifest_paths():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if manifest.get("status") in {"queued", "rendering", "recognizing"}:
@@ -5093,6 +5168,8 @@ def recover_interrupted_jobs() -> None:
 def ensure_shared_library_permissions() -> None:
     """Keep projects editable after switching between the two PC accounts."""
     for path in [LIBRARY, *LIBRARY.rglob("*")]:
+        if path != LIBRARY and DELETED_SONG_FOLDER.fullmatch(path.relative_to(LIBRARY).parts[0]):
+            continue  # a deleted song's leftover, swept next
         try:
             if path.is_dir():
                 os.chmod(path, 0o775)
@@ -5574,6 +5651,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         if not target.is_relative_to(library_root) or not target.is_file():
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        # A file inside a folder is a song's file only if that folder may be a song.
+        resolved_parts = target.relative_to(library_root).parts
+        if any(len(parts) > 1 and not is_song_folder_name(parts[0]) for parts in (relative.parts, resolved_parts)):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
         mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         self._serve_file(
             target,
@@ -5748,7 +5830,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "songs"]:
             song_id, action = parts[2], parts[3]
             project = LIBRARY / song_id
-            if not project.is_dir():
+            if not is_song_folder_name(song_id) or not project.is_dir():
                 self.json_response({"error": "找不到曲目"}, HTTPStatus.NOT_FOUND)
                 return
             if not self.require_write_access():
@@ -5885,7 +5967,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             song_id = str(body.get("songId") or "").strip()
             if not video_id:
                 raise ValueError("YouTube 影片代碼格式不正確")
-            if not (LIBRARY / song_id / "manifest.json").is_file():
+            if not song_has_manifest(song_id):
                 raise ValueError("找不到要配對的樂譜")
             replaced = bind_youtube_video(
                 library,
@@ -6114,6 +6196,7 @@ def main() -> None:
         if not os.access(LIBRARY, os.W_OK | os.X_OK):
             raise
     ensure_shared_library_permissions()
+    sweep_deleted_songs()
     recover_interrupted_jobs()
     server = ThreadingHTTPServer((HOST, PORT), PracticeHandler)
     print(f"{APP_NAME}：http://127.0.0.1:{PORT}/", flush=True)
