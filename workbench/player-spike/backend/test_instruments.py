@@ -96,6 +96,10 @@ class OwnPartTests(unittest.TestCase):
         score = [{"id": "P1", "name": "Part 4", "instrumentName": "Violoncello"}]
         self.assertEqual(server.likely_own_part(score, "cello"), "P1")
 
+    def test_two_matching_parts_are_left_for_the_player_to_choose(self) -> None:
+        self.assertIsNone(server.likely_own_part(parts("Flute", "Cello 1", "Cello 2"), "cello"))
+        self.assertIsNone(server.likely_own_part(parts("Violoncello I", "Violoncello II"), "cello"))
+
     def test_each_instrument_finds_only_its_own_part(self) -> None:
         score = parts("Flute", "Clarinet in Bb 3", "Violoncello")
         self.assertEqual(server.likely_own_part(score, "clarinet3"), "P2")

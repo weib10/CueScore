@@ -173,16 +173,21 @@ def with_part(template: str, instrument_id: str) -> str:
 
 
 def likely_own_part(parts: list[dict[str, Any]], instrument_id: str) -> str | None:
-    """The full-score part that is the song's own part, so the background never doubles it."""
+    """The full-score part that is the song's own part, so the background never doubles it.
+
+    Only a single match counts: with "Cello 1" and "Cello 2" either may be the
+    player's, so the song asks which one instead of guessing.
+    """
     instrument = INSTRUMENTS[instrument_id]
+    matches = []
     for part in parts:
         value = " ".join(str(part.get(key) or "") for key in ("name", "abbreviation", "instrumentName")).lower()
         if (
             any(pattern.search(value) for pattern in instrument.part_patterns)
             and not any(pattern.search(value) for pattern in instrument.not_part_patterns)
         ):
-            return str(part["id"])
-    return None
+            matches.append(str(part["id"]))
+    return matches[0] if len(matches) == 1 else None
 
 
 class ProcessingCancelled(RuntimeError):
