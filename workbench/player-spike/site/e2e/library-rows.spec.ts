@@ -13,7 +13,8 @@ test("a row shows the title and a small line, no chip while its status is its gr
   await openLibrary(page);
   const library = page.locator("main.library-app");
   await expect(library).not.toContainText("選一首開始練習");
-  await expect(library).not.toContainText(/clarinet 3/i);
+  // The header's 聲部 switch names Clarinet 3; nothing about a song does.
+  await expect(library.locator(".song-sections")).not.toContainText(/clarinet 3/i);
   await expect(library).not.toContainText("辨識完成");
   await expect(library).not.toContainText("開啟練習");
   await expect(page.getByRole("heading", { level: 1, name: "我的曲庫" })).toHaveCount(1);

@@ -3,7 +3,8 @@
 
 Everything is generated at run time: page images are drawn with Pillow and the
 scores are a few bars of quarter notes, so no image or score file is ever
-committed. To add a read-only song, append one FixtureSong to READ_ONLY_SONGS;
+committed. Most songs are Clarinet 3 songs; one belongs to 大提琴, to check that
+each instrument's library stays apart. To add a read-only song, append one FixtureSong to READ_ONLY_SONGS;
 to add a flow that writes, append its name to SCRATCH_FLOWS. The library also gets
 a synthetic folders.json (SYNTHETIC_FOLDERS); only the folder flow of the "folders-*"
 Playwright projects changes it (see FOLDER_FLOW_PROJECTS).
@@ -38,6 +39,8 @@ class FixtureSong:
     project: str | None = None
     # Write baseline copies next to the song's files, with the differences in BASELINE_* below.
     baseline: bool = False
+    # The instrument whose library the song is in (an id of INSTRUMENTS in backend/server.py).
+    instrument: str = "clarinet3"
 
 
 # A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
@@ -47,9 +50,12 @@ READ_ONLY_SONGS = (
                 created_at="2026-01-02T00:00:00+00:00", baseline=True),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
                 created_at="2026-01-01T00:00:00+00:00"),
+    # The 大提琴 library holds this song alone, in a folder of its own (SYNTHETIC_FOLDERS).
+    FixtureSong("e2e0000000000002", "Synthetic Cello Study on Two Pages", pages=2, bpm=72,
+                created_at="2026-01-01T12:00:00+00:00", instrument="cello"),
 )
 
-# The two songs above are never written to by a test.  A test that changes or
+# The songs above are never written to by a test.  A test that changes or
 # deletes a song uses a scratch song of its own: one per (flow, project), so the
 # Playwright projects can run in parallel against the same server and library.
 # SCRATCH_PROJECTS must list every project name in playwright.config.ts
@@ -93,6 +99,8 @@ class FixtureFolder:
     name: str
     # Ids of the songs in this folder.
     songs: tuple[str, ...] = ()
+    # Only a 大提琴 folder says so: a folder written before instruments has no instrument and is Clarinet 3's.
+    instrument: str | None = None
 
 
 # Synthetic names only. Ten folders: enough for the phone's folder row to scroll and for the
@@ -112,6 +120,7 @@ SYNTHETIC_FOLDERS = (
     FixtureFolder("e2ef000000000008", "暑期營隊"),
     FixtureFolder("e2ef000000000009", "備用"),
     FixtureFolder("e2ef00000000000a", "空資料夾"),
+    FixtureFolder("e2ef00000000000b", "弦樂練習", ("e2e0000000000002",), instrument="cello"),
 )
 
 
@@ -120,7 +129,8 @@ def folders_document() -> dict:
     return {
         "schemaVersion": 1,
         "folders": [
-            {"id": folder.folder_id, "name": folder.name, "createdAt": "2026-01-04T00:00:00+00:00"}
+            {"id": folder.folder_id, "name": folder.name, "createdAt": "2026-01-04T00:00:00+00:00",
+             **({"instrument": folder.instrument} if folder.instrument else {})}
             for folder in SYNTHETIC_FOLDERS
         ],
         "assignments": {
@@ -172,14 +182,24 @@ def draw_page(song: FixtureSong, page_index: int) -> Image.Image:
     return image
 
 
+# Per instrument: the part's name, its GM program, its clef (and transposition), and the octave of its notes.
+# Clarinet 3 is written a major second above where it sounds; the cello reads bass clef at pitch.
+PARTS = {
+    "clarinet3": ("Clarinet 3", 72, '<clef><sign>G</sign><line>2</line></clef>'
+                  '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>', 4),
+    "cello": ("Cello", 43, '<clef><sign>F</sign><line>4</line></clef>', 3),
+}
+
+
 def music_xml(song: FixtureSong, measures: int, *, renumber: dict[int, int] | None = None,
               raised: frozenset[int] = frozenset()) -> str:
     """`renumber` writes other numbers on some bars; in the `raised` bars the first note is an octave higher."""
+    part_name, program, clef, base_octave = PARTS[song.instrument]
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<score-partwise version="3.1">',
-        '<part-list><score-part id="P1"><part-name>Clarinet 3</part-name>'
-        '<midi-instrument id="P1-I1"><midi-program>72</midi-program></midi-instrument>'
+        f'<part-list><score-part id="P1"><part-name>{part_name}</part-name>'
+        f'<midi-instrument id="P1-I1"><midi-program>{program}</midi-program></midi-instrument>'
         '</score-part></part-list>',
         '<part id="P1">',
     ]
@@ -189,13 +209,12 @@ def music_xml(song: FixtureSong, measures: int, *, renumber: dict[int, int] | No
             lines.append(
                 '<attributes><divisions>1</divisions><key><fifths>0</fifths></key>'
                 '<time><beats>4</beats><beat-type>4</beat-type></time>'
-                '<clef><sign>G</sign><line>2</line></clef>'
-                '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'
+                f'{clef}</attributes>'
                 f'<direction><sound tempo="{song.bpm}"/></direction>'
             )
         for beat in range(4):
             step = STEPS[(number + beat) % len(STEPS)]
-            octave = 5 if beat == 0 and number in raised else 4
+            octave = base_octave + 1 if beat == 0 and number in raised else base_octave
             lines.append(
                 f'<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>'
                 '<duration>1</duration><voice>1</voice><type>quarter</type></note>'
@@ -279,7 +298,8 @@ def write_song(library: Path, song: FixtureSong) -> None:
         "schemaVersion": 1,
         "id": song.song_id,
         "title": song.title,
-        "instrument": "B-flat Clarinet 3",
+        # The Clarinet 3 songs keep the wording written before there was a choice of instrument.
+        "instrument": "cello" if song.instrument == "cello" else "B-flat Clarinet 3",
         "createdAt": song.created_at,
         "updatedAt": song.created_at,
         "status": "confirmed",
@@ -315,12 +335,13 @@ def main() -> int:
     if args.summary:
         summary = {
             "songs": [
-                {"id": song.song_id, "title": song.title, "pages": song.pages,
+                {"id": song.song_id, "title": song.title, "pages": song.pages, "instrument": song.instrument,
                  **({"flow": song.flow, "project": song.project} if song.flow else {})}
                 for song in SONGS
             ],
             "folders": [
-                {"id": folder.folder_id, "name": folder.name, "songs": list(folder.songs)}
+                {"id": folder.folder_id, "name": folder.name, "songs": list(folder.songs),
+                 "instrument": folder.instrument or "clarinet3"}
                 for folder in SYNTHETIC_FOLDERS
             ],
         }

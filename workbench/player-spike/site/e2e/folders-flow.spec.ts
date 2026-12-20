@@ -9,9 +9,10 @@ import {
 // folders.json is one file for the whole library, so this spec runs only in the "folders-*"
 // projects (playwright.config.ts), which run one after another; the normal projects only read
 // folders. The flow works on a folder it creates and its own scratch song, and leaves the
-// synthetic folders exactly as it found them.
+// synthetic folders exactly as it found them. It works in Clarinet 3's library (the default); the 大提琴
+// folder among the synthetic ones is never shown here, and keeps its place in folders.json.
 
-type ServerFolders = { folders: Array<{ id: string; name: string }>; assignments: Record<string, string> };
+type ServerFolders = { folders: Array<{ id: string; name: string; instrument: string }>; assignments: Record<string, string> };
 
 async function serverFolders(page: Page): Promise<ServerFolders> {
   const response = await page.request.get("/api/songs");
@@ -19,7 +20,9 @@ async function serverFolders(page: Page): Promise<ServerFolders> {
   return (await response.json() as { folders: ServerFolders }).folders;
 }
 
-const folderIds = async (page: Page) => (await serverFolders(page)).folders.map((folder) => folder.id);
+/** Clarinet 3's folders, in their order: the library this flow works in. */
+const folderIds = async (page: Page) => (await serverFolders(page)).folders
+  .filter((folder) => folder.instrument === "clarinet3").map((folder) => folder.id);
 
 test("folders: create, rename, reorder, assign, filter, search, import into, delete (songs stay)", async ({ page }, testInfo) => {
   test.setTimeout(150_000);
@@ -27,7 +30,8 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
   const combination = testInfo.project.name.replace(/^folders-/, "");
   const name = `流程資料夾 ${combination}`;
   const renamed = `流程改名 ${combination}`;
-  const original = fixtureFolders().map((folder) => folder.id);
+  const otherInstruments = fixtureFolders().filter((folder) => folder.instrument !== "clarinet3").map((folder) => folder.id);
+  const original = fixtureFolders().filter((folder) => folder.instrument === "clarinet3").map((folder) => folder.id);
   expect(await folderIds(page), "the synthetic folders, untouched").toEqual(original);
 
   await openLibrary(page);
@@ -152,6 +156,9 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
     expect(await serverSong(page, song), "the song is still on the server").toBeDefined();
     const after = await serverFolders(page);
     expect(after.assignments[song.id]).toBeUndefined();
-    expect(after.folders.map((folder) => folder.id), "the synthetic folders as they were").toEqual(original);
+    expect(await folderIds(page), "the synthetic folders as they were").toEqual(original);
+    // Each instrument's folders keep their order; where they sit among another instrument's is not shown anywhere.
+    expect(after.folders.filter((folder) => folder.instrument !== "clarinet3").map((folder) => folder.id), "the cello's folder, untouched")
+      .toEqual(otherInstruments);
   });
 });

@@ -5,11 +5,14 @@ import { knownIssues, type KnownIssueCheck } from "./knownIssues";
 export { expect };
 export { expectHoldsStill, type HoldsStillOptions } from "./holdStill";
 
+/** The instruments a synthetic song or folder can belong to (each has its own library). */
+export type FixtureInstrument = "clarinet3" | "cello";
+
 /** `flow` and `project` are set only on scratch songs (see scratchSong). */
-export type FixtureSong = { id: string; title: string; pages: number; flow?: string; project?: string };
+export type FixtureSong = { id: string; title: string; pages: number; instrument: FixtureInstrument; flow?: string; project?: string };
 
 /** A folder of the synthetic folders.json; `songs` are the ids it starts with. */
-export type FixtureFolder = { id: string; name: string; songs: string[] };
+export type FixtureFolder = { id: string; name: string; songs: string[]; instrument: FixtureInstrument };
 
 function fixtureSummary(): { songs: FixtureSong[]; folders: FixtureFolder[] } {
   const path = process.env.CUESCORE_E2E_SONGS;
@@ -37,9 +40,57 @@ export function fixtureFolder(name: string): FixtureFolder {
   return folder;
 }
 
-/** The songs no test writes to: they stay in the library for the whole run. */
-export function readOnlySongs(): FixtureSong[] {
-  return fixtureSongs().filter((song) => !song.flow);
+/**
+ * The songs no test writes to: they stay in the library for the whole run. By default the Clarinet 3
+ * ones, which a fresh browser's library shows (the instrument switch starts on Clarinet 3).
+ */
+export function readOnlySongs(instrument: FixtureInstrument = "clarinet3"): FixtureSong[] {
+  return fixtureSongs().filter((song) => !song.flow && song.instrument === instrument);
+}
+
+/** The one 大提琴 song: read-only, alone in the cello's library. */
+export function celloSong(): FixtureSong {
+  const [song] = readOnlySongs("cello");
+  if (!song) throw new Error("The synthetic library has no 大提琴 song.");
+  return song;
+}
+
+const INSTRUMENT_LABELS = ["Clarinet 3", "大提琴"];
+
+/** The 聲部 switch's button for an instrument ("Clarinet 3" or "大提琴"): in the header, or in the ⋯ menu on the phone. */
+export function instrumentButton(page: Page, label: string) {
+  return page.getByRole("group", { name: "聲部", exact: true }).getByRole("button", { name: label, exact: true });
+}
+
+/** Run `step` with the 聲部 switch in view: the phone folds it into the ⋯ menu, which is opened for it (and closed after, if still open). */
+async function withInstrumentSwitch(page: Page, step: () => Promise<void>): Promise<void> {
+  const more = page.locator("header.library-header").getByRole("button", { name: "更多", exact: true });
+  const folded = await more.isVisible();
+  if (folded) {
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+  }
+  await step();
+  if (folded && await more.getAttribute("aria-expanded") === "true") {
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+  }
+}
+
+/** Show an instrument's library with the 聲部 switch. */
+export async function chooseInstrument(page: Page, label: string): Promise<void> {
+  await withInstrumentSwitch(page, () => instrumentButton(page, label).click());
+}
+
+/** The library shows `label`'s songs: its switch button is the pressed one (the phone also names it after the app's name). */
+export async function expectInstrument(page: Page, label: string): Promise<void> {
+  const detail = page.locator("header.library-header .title-block .brand-detail");
+  if (await detail.isVisible()) await expect(detail).toHaveText(` · ${label}`);
+  await withInstrumentSwitch(page, async () => {
+    for (const other of INSTRUMENT_LABELS) {
+      await expect(instrumentButton(page, other)).toHaveAttribute("aria-pressed", String(other === label));
+    }
+  });
 }
 
 export function songWithPages(pages: number): FixtureSong {

@@ -171,7 +171,7 @@ test("the desktop keeps its side panel and shows no drawer controls", async ({ p
   expect(Math.round(asideBox!.width)).toBe(390);
 });
 
-test("the phone library folds the pairing code, help, the YouTube list and the theme into a ⋯ menu", async ({ page }, testInfo) => {
+test("the phone library folds the 聲部 switch, the pairing code, help, the YouTube list and the theme into a ⋯ menu", async ({ page }, testInfo) => {
   await openLibrary(page);
   const header = page.locator("header.library-header");
   const more = header.getByRole("button", { name: "更多", exact: true });
@@ -183,8 +183,12 @@ test("the phone library folds the pairing code, help, the YouTube list and the t
     if (pairingCode) await expect(header.locator(".library-actions > .pairing-code")).toContainText(pairingCode);
     for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
     await expect(header.getByRole("switch", { name: /深色模式/ })).toBeVisible();
+    await expect(header.getByRole("group", { name: "聲部", exact: true })).toBeVisible();
+    await expect(header.locator(".brand-detail"), "the switch names the instrument").toBeHidden();
     return;
   }
+  await expect(header.getByRole("group", { name: "聲部", exact: true })).toHaveCount(0);
+  await expect(header.locator(".brand-detail"), "the phone names the instrument after the app's name").toHaveText(" · Clarinet 3");
   for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeHidden();
   await expect(header.locator(".library-actions > .pairing-code"), "the header itself shows no code on the phone").toBeHidden();
   await expect(more).toHaveAttribute("aria-expanded", "false");
@@ -196,6 +200,7 @@ test("the phone library folds the pairing code, help, the YouTube list and the t
   await expect(menu.getByRole("button", { name: "？ 使用說明", exact: true })).toBeVisible();
   await expect(menu.getByRole("button", { name: "YouTube 清單", exact: true })).toBeVisible();
   await expect(menu.getByRole("switch", { name: /深色模式/ })).toBeVisible();
+  await expect(menu.getByRole("group", { name: "聲部", exact: true }).getByRole("button", { name: "Clarinet 3", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(more).toBeFocused();
