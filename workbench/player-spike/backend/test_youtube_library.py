@@ -551,7 +551,7 @@ class YouTubeLibraryTests(unittest.TestCase):
         self.assertTrue(flags["another-song"])
         self.assertFalse(flags["song-one"])
 
-    def test_selects_the_clarinet_three_part_to_exclude_from_the_background(self) -> None:
+    def test_selects_the_own_part_to_exclude_from_the_background(self) -> None:
         song_id = "song-with-score"
         write_manifest(song_id, total_music_xml="total-score.musicxml")
         manifest_path = server.LIBRARY / song_id / "manifest.json"
@@ -562,12 +562,17 @@ class YouTubeLibraryTests(unittest.TestCase):
         ]
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-        selected = server.select_background_clarinet(server.LIBRARY / song_id, "P2")
+        selected = server.select_background_part(server.LIBRARY / song_id, "P2")
 
-        self.assertEqual(selected["clarinetPartId"], "P2")
+        self.assertEqual(selected["partId"], "P2")
+        self.assertNotIn("clarinetPartId", selected)
         self.assertIn("1 個其他分部", selected["backgroundStatus"])
-        with self.assertRaisesRegex(ValueError, "Clarinet 3"):
-            server.select_background_clarinet(server.LIBRARY / song_id, "missing")
+        with self.assertRaisesRegex(ValueError, "請從總譜裡選擇 Clarinet 3 聲部"):
+            server.select_background_part(server.LIBRARY / song_id, "missing")
+        manifest["instrument"] = "cello"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "請從總譜裡選擇大提琴聲部"):
+            server.select_background_part(server.LIBRARY / song_id, "missing")
 
     def test_resolve_youtube_titles_includes_standalone_videos(self) -> None:
         video_id = "M7lc1UVf-VE"

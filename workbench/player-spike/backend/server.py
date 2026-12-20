@@ -47,7 +47,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from xml.etree import ElementTree as ET
 
 
@@ -100,6 +100,89 @@ PAIRING_FAILURES: dict[str, list[float]] = {}
 _ACCESS_TOKEN: str | None = None
 TAILSCALE_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 TAILSCALE_CLI_CANDIDATES = (str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"),)
+
+
+# ---------------------------------------------------------------------------
+# Instruments: the part a song is practised on, keyed by the id that a song's
+# manifest, a folder in folders.json and the import form store.  The player
+# keeps the same table in site/app/instruments.ts; test_instruments.py fails
+# when the two lose step.  A song's files keep their names for every
+# instrument (clarinet3-original.pdf, clarinet3.musicxml, clarinet3-homr/):
+# tools outside this repository read them by name.
+# ---------------------------------------------------------------------------
+class Instrument(NamedTuple):
+    label: str
+    # Finds this part among a full score's parts (name, abbreviation and instrument name, lower case)...
+    part_patterns: tuple[re.Pattern[str], ...]
+    # ...unless one of these matches as well.
+    not_part_patterns: tuple[re.Pattern[str], ...] = ()
+
+
+INSTRUMENTS: dict[str, Instrument] = {
+    "clarinet3": Instrument("Clarinet 3", (
+        re.compile(r"(?:3rd|third|3)\s*(?:b[♭b]\s*)?(?:cl(?:arinet)?|klarinette)"),
+        re.compile(r"(?:cl(?:arinet)?|klarinette)\s*(?:in\s*b[♭b]\s*)?(?:3rd|third|3)"),
+        re.compile(r"單簧管\s*(?:第\s*)?3"),
+    )),
+    "cello": Instrument("大提琴", (
+        re.compile(r"cell[oi]|violoncell|\bvc\b|\bvcl\b|\bvlc\b|大提琴"),
+    ), (
+        # 低音大提琴 is the double bass.
+        re.compile(r"double\s*bass|contra\s*bass|kontrabass|contrebasse|contrabbass|低音大提琴|低音提琴"),
+    )),
+}
+DEFAULT_INSTRUMENT = "clarinet3"
+
+
+def parse_instrument(value: Any) -> str:
+    """The instrument a stored value names: missing, unknown and the old "B-flat Clarinet 3" text are Clarinet 3."""
+    return value if isinstance(value, str) and value in INSTRUMENTS else DEFAULT_INSTRUMENT
+
+
+def requested_instrument(value: Any) -> str:
+    """The instrument a client asked for: none means Clarinet 3, an unknown one is refused."""
+    if value is None or value == "":
+        return DEFAULT_INSTRUMENT
+    if isinstance(value, str) and value in INSTRUMENTS:
+        return value
+    raise ValueError("不支援這個聲部")
+
+
+def song_instrument_id(manifest: dict[str, Any]) -> str:
+    return parse_instrument(manifest.get("instrument"))
+
+
+HAN_CHARACTER = re.compile(r"[㐀-鿿]")
+
+
+def with_part(template: str, instrument_id: str) -> str:
+    """A Chinese sentence naming the part at each "{part}".
+
+    A Latin name is set off from Chinese characters by a space, the way the UI
+    writes such names: "正在辨識{part}音符…" reads 「正在辨識 Clarinet 3 音符…」
+    and 「正在辨識大提琴音符…」.
+    """
+    label = INSTRUMENTS[instrument_id].label
+    pieces = template.split("{part}")
+    text = pieces[0]
+    for piece in pieces[1:]:
+        before = " " if text and HAN_CHARACTER.match(text[-1]) and label[0].isascii() else ""
+        after = " " if piece and HAN_CHARACTER.match(piece[0]) and label[-1].isascii() else ""
+        text += before + label + after + piece
+    return text
+
+
+def likely_own_part(parts: list[dict[str, Any]], instrument_id: str) -> str | None:
+    """The full-score part that is the song's own part, so the background never doubles it."""
+    instrument = INSTRUMENTS[instrument_id]
+    for part in parts:
+        value = " ".join(str(part.get(key) or "") for key in ("name", "abbreviation", "instrumentName")).lower()
+        if (
+            any(pattern.search(value) for pattern in instrument.part_patterns)
+            and not any(pattern.search(value) for pattern in instrument.not_part_patterns)
+        ):
+            return str(part["id"])
+    return None
 
 
 class ProcessingCancelled(RuntimeError):
@@ -308,8 +391,11 @@ def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
 # Library folders: library/folders.json (schemaVersion 1)
 #
 # {"schemaVersion": 1,
-#  "folders": [{"id", "name", "createdAt"}],   # array order is display order
+#  "folders": [{"id", "name", "createdAt", "instrument"}],   # array order is display order
 #  "assignments": {songId: folderId}}         # one folder per song
+#
+# Each instrument has its own folders: a folder without "instrument" is a
+# Clarinet 3 folder, and a song only goes into a folder of its own instrument.
 #
 # Nothing here touches a song's manifest.json.  FOLDERS_LOCK serializes every
 # read-modify-write; it is never held together with MANIFEST_LOCK or
@@ -373,7 +459,10 @@ def parse_folders_value(value: Any) -> dict[str, Any] | None:
         ):
             return None
         seen.add(folder_id)
-        folders.append({"id": folder_id, "name": name, "createdAt": created_at})
+        folders.append({
+            "id": folder_id, "name": name, "createdAt": created_at,
+            "instrument": parse_instrument(item.get("instrument")),
+        })
     assignments: dict[str, str] = {}
     for song_id, folder_id in raw_assignments.items():
         if not isinstance(folder_id, str):
@@ -480,29 +569,59 @@ def find_folder(state: dict[str, Any], folder_id: Any) -> dict[str, Any]:
     raise FolderError("找不到資料夾", HTTPStatus.NOT_FOUND)
 
 
-def ensure_folder_name_is_free(state: dict[str, Any], name: str, except_id: str | None = None) -> None:
+def find_folder_for(state: dict[str, Any], folder_id: Any, instrument_id: str) -> dict[str, Any]:
+    """The folder, which must be one of the instrument's own."""
+    folder = find_folder(state, folder_id)
+    if folder["instrument"] != instrument_id:
+        raise FolderError(
+            f"「{folder['name']}」"
+            + with_part("是{part}的資料夾，", folder["instrument"])
+            + with_part("不能放{part}的曲目", instrument_id)
+        )
+    return folder
+
+
+def ensure_folder_name_is_free(
+    state: dict[str, Any], name: str, instrument_id: str, except_id: str | None = None,
+) -> None:
+    """Names are unique among one instrument's folders; another instrument may use the same name."""
     key = folder_name_key(name)
     for folder in state["folders"]:
-        if folder["id"] != except_id and folder_name_key(folder["name"]) == key:
+        if (
+            folder["id"] != except_id
+            and folder["instrument"] == instrument_id
+            and folder_name_key(folder["name"]) == key
+        ):
             raise FolderError("已經有同名的資料夾")
 
 
-def ensure_folder_exists(folder_id: str) -> None:
-    find_folder(load_folders()[0], folder_id)
+def ensure_folder_accepts(folder_id: str, instrument_id: str) -> None:
+    find_folder_for(load_folders()[0], folder_id, instrument_id)
 
 
-def create_folder(name: Any) -> dict[str, Any]:
+def instrument_of_song(song_id: str) -> str:
+    """The instrument in a song's manifest; an unreadable manifest counts as Clarinet 3, like a missing field."""
+    try:
+        return parse_instrument(load_manifest(LIBRARY / song_id).get("instrument"))
+    except (OSError, ValueError, AttributeError):
+        return DEFAULT_INSTRUMENT
+
+
+def create_folder(name: Any, instrument: Any = None) -> dict[str, Any]:
     cleaned = clean_folder_name(name)
+    instrument_id = requested_instrument(instrument)
 
     def change(state: dict[str, Any]) -> None:
         if len(state["folders"]) >= MAX_FOLDERS:
             raise FolderError(f"資料夾最多 {MAX_FOLDERS} 個")
-        ensure_folder_name_is_free(state, cleaned)
+        ensure_folder_name_is_free(state, cleaned, instrument_id)
         taken = {folder["id"] for folder in state["folders"]}
         folder_id = secrets.token_hex(8)
         while folder_id in taken:
             folder_id = secrets.token_hex(8)
-        state["folders"].append({"id": folder_id, "name": cleaned, "createdAt": now_iso()})
+        state["folders"].append({
+            "id": folder_id, "name": cleaned, "createdAt": now_iso(), "instrument": instrument_id,
+        })
 
     return folders_public(mutate_folders(change))
 
@@ -512,7 +631,7 @@ def rename_folder(folder_id: str, name: Any) -> dict[str, Any]:
 
     def change(state: dict[str, Any]) -> None:
         folder = find_folder(state, folder_id)
-        ensure_folder_name_is_free(state, cleaned, except_id=folder_id)
+        ensure_folder_name_is_free(state, cleaned, folder["instrument"], except_id=folder_id)
         folder["name"] = cleaned
 
     return folders_public(mutate_folders(change))
@@ -530,15 +649,21 @@ def delete_folder(folder_id: str) -> dict[str, Any]:
     return folders_public(mutate_folders(change))
 
 
-def reorder_folders(ids: Any) -> dict[str, Any]:
+def reorder_folders(ids: Any, instrument: Any = None) -> dict[str, Any]:
+    """Reorder one instrument's folders; the other instruments' folders keep their places in the file."""
     if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
         raise FolderError("請提供完整的資料夾順序")
+    instrument_id = requested_instrument(instrument)
 
     def change(state: dict[str, Any]) -> None:
-        by_id = {folder["id"]: folder for folder in state["folders"]}
+        by_id = {folder["id"]: folder for folder in state["folders"] if folder["instrument"] == instrument_id}
         if len(ids) != len(by_id) or set(ids) != set(by_id):
             raise FolderError("資料夾順序必須剛好包含目前所有的資料夾")
-        state["folders"] = [by_id[folder_id] for folder_id in ids]
+        in_new_order = iter([by_id[folder_id] for folder_id in ids])
+        state["folders"] = [
+            next(in_new_order) if folder["instrument"] == instrument_id else folder
+            for folder in state["folders"]
+        ]
 
     return folders_public(mutate_folders(change))
 
@@ -556,7 +681,7 @@ def set_song_folder(song_id: str, body: dict[str, Any]) -> dict[str, Any]:
         if folder_id is None:
             state["assignments"].pop(song_id, None)
         else:
-            find_folder(state, folder_id)
+            find_folder_for(state, folder_id, instrument_of_song(song_id))
             state["assignments"][song_id] = folder_id
 
     return folders_public(mutate_folders(change))
@@ -567,7 +692,7 @@ def clear_song_folder(song_id: str) -> None:
     mutate_folders(lambda state: state["assignments"].pop(song_id, None), only_if_changed=True)
 
 
-def assign_imported_song(song_id: str, folder_id: str | None, *, song_is_new: bool) -> None:
+def assign_imported_song(song_id: str, folder_id: str | None, instrument_id: str, *, song_is_new: bool) -> None:
     """Apply an import's optional folderId.
 
     A new project always starts from a clean slate (the id is a PDF hash, so an
@@ -581,7 +706,7 @@ def assign_imported_song(song_id: str, folder_id: str | None, *, song_is_new: bo
         if folder_id is None:
             state["assignments"].pop(song_id, None)
         else:
-            find_folder(state, folder_id)
+            find_folder_for(state, folder_id, instrument_id)
             state["assignments"][song_id] = folder_id
 
     mutate_folders(change, only_if_changed=folder_id is None)
@@ -590,9 +715,9 @@ def assign_imported_song(song_id: str, folder_id: str | None, *, song_is_new: bo
 def run_folders_action(action: str, body: dict[str, Any]) -> dict[str, Any]:
     parts = action.split("/")
     if parts == ["create"]:
-        return create_folder(body.get("name"))
+        return create_folder(body.get("name"), body.get("instrument"))
     if parts == ["reorder"]:
-        return reorder_folders(body.get("ids"))
+        return reorder_folders(body.get("ids"), body.get("instrument"))
     if len(parts) == 2 and parts[1] == "rename":
         return rename_folder(parts[0], body.get("name"))
     if len(parts) == 2 and parts[1] == "delete":
@@ -881,11 +1006,14 @@ def normalize_manifest(project: Path, raw: Any) -> dict[str, Any]:
         "totalMusicXml",
         "musicXml",
         "measureMap",
-        "clarinetPartId",
         "error",
         "backgroundStatus",
     ):
         manifest[key] = _nullable_str(manifest.get(key))
+    manifest["instrument"] = parse_instrument(manifest.get("instrument"))
+    # Before songs had an instrument this was clarinetPartId; a stored partId wins, even a null one.
+    manifest["partId"] = _nullable_str(manifest["partId"] if "partId" in manifest else manifest.get("clarinetPartId"))
+    manifest.pop("clarinetPartId", None)
 
     manifest["id"] = project.name
     raw_title = manifest.get("title")
@@ -1284,7 +1412,7 @@ def parse_page_range(first_value: Any, last_value: Any, page_count: int) -> tupl
         first_page = int(str(first_value).strip())
         last_page = int(str(last_value).strip())
     except (TypeError, ValueError) as error:
-        raise ValueError("請選擇 Clarinet 3 的起始頁與結束頁") from error
+        raise ValueError("請選擇分部譜的起始頁與結束頁") from error
     if first_page < 1 or last_page < first_page or last_page > page_count:
         raise ValueError(f"頁碼範圍必須介於 1 到 {page_count} 之間")
     return first_page, last_page
@@ -1590,20 +1718,7 @@ def extract_score_parts(music_xml_path: Path) -> list[dict[str, Any]]:
     return parts
 
 
-def likely_clarinet_three(parts: list[dict[str, Any]]) -> str | None:
-    patterns = (
-        r"(?:3rd|third|3)\s*(?:b[♭b]\s*)?(?:cl(?:arinet)?|klarinette)",
-        r"(?:cl(?:arinet)?|klarinette)\s*(?:in\s*b[♭b]\s*)?(?:3rd|third|3)",
-        r"單簧管\s*(?:第\s*)?3",
-    )
-    for part in parts:
-        value = " ".join(str(part.get(key) or "") for key in ("name", "abbreviation", "instrumentName")).lower()
-        if any(re.search(pattern, value) for pattern in patterns):
-            return str(part["id"])
-    return None
-
-
-def store_background_musicxml(project: Path, payload: bytes) -> dict[str, Any]:
+def store_background_musicxml(project: Path, payload: bytes, instrument_id: str) -> dict[str, Any]:
     output_path = project / "total-score.musicxml"
     temporary = project / "total-score.musicxml.uploading"
     temporary.write_bytes(payload)
@@ -1616,23 +1731,24 @@ def store_background_musicxml(project: Path, payload: bytes) -> dict[str, Any]:
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
-    clarinet_part_id = likely_clarinet_three(detected_parts)
-    if clarinet_part_id:
+    part_id = likely_own_part(detected_parts, instrument_id)
+    if part_id:
         status = f"已加入總譜：{max(0, len(detected_parts) - 1)} 個其他分部"
     else:
-        status = f"已匯入總譜 MusicXML：{len(detected_parts)} 個聲部；請選擇哪一軌是 Clarinet 3"
+        status = f"已匯入總譜 MusicXML：{len(detected_parts)} 個聲部；" + with_part("請選擇哪一軌是{part}", instrument_id)
     return {
         "totalMusicXml": output_path.name,
         "hasBackgroundDraft": True,
         "detectedParts": detected_parts,
-        "clarinetPartId": clarinet_part_id,
+        "partId": part_id,
         "backgroundNeedsSource": False,
         "backgroundProcessing": False,
         "backgroundStatus": status,
     }
 
 
-def select_background_clarinet(project: Path, part_id: str) -> dict[str, Any]:
+def select_background_part(project: Path, part_id: str) -> dict[str, Any]:
+    """Choose which full-score part is the song's own part (it is left out of the background)."""
     manifest = load_manifest(project)
     detected_parts = manifest.get("detectedParts")
     if not manifest.get("totalMusicXml") or not isinstance(detected_parts, list):
@@ -1643,10 +1759,10 @@ def select_background_clarinet(project: Path, part_id: str) -> dict[str, Any]:
         if isinstance(part, dict)
     }
     if part_id not in valid_ids:
-        raise ValueError("請從總譜裡選擇 Clarinet 3 聲部")
+        raise ValueError(with_part("請從總譜裡選擇{part}聲部", song_instrument_id(manifest)))
     return save_manifest(
         project,
-        clarinetPartId=part_id,
+        partId=part_id,
         backgroundStatus=f"已加入總譜：{max(0, len(detected_parts) - 1)} 個其他分部",
     )
 
@@ -4859,18 +4975,18 @@ def build_background(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         timeout_seconds=MAX_BACKGROUND_OMR_SECONDS,
     )
     detected_parts = extract_score_parts(project / total_music_xml)
-    clarinet_part_id = likely_clarinet_three(detected_parts)
+    part_id = likely_own_part(detected_parts, song_instrument_id(manifest))
     names = "、".join(str(part["name"]) for part in detected_parts[:5])
     if len(detected_parts) > 5:
         names += f"等 {len(detected_parts)} 個聲部"
     status = f"總譜已辨識：{names or '已建立背景聲部'}"
-    if not clarinet_part_id:
-        status += "；請選擇哪一軌是 Clarinet 3"
+    if not part_id:
+        status += with_part("；請選擇哪一軌是{part}", song_instrument_id(manifest))
     return {
         "totalMusicXml": total_music_xml,
         "hasBackgroundDraft": bool(detected_parts),
         "detectedParts": detected_parts,
-        "clarinetPartId": clarinet_part_id,
+        "partId": part_id,
         "backgroundStatus": status,
         "backgroundNeedsSource": False,
     }
@@ -4884,7 +5000,7 @@ def process_background(project: Path) -> None:
         save_manifest(
             project,
             backgroundProcessing=True,
-            backgroundStatus="正在建立總譜其他分部；最多約六分鐘，Clarinet 3 可先播放…",
+            backgroundStatus=with_part("正在建立總譜其他分部；最多約六分鐘，{part}可先播放…", song_instrument_id(manifest)),
         )
         updates = build_background(project, manifest)
         save_manifest(
@@ -4919,12 +5035,13 @@ def process_song(project: Path, job: ProcessingJob | None = None) -> None:
         part_pdf = _nullable_str(manifest.get("partPdf")) or _nullable_str(manifest.get("pdf"))
         if not part_pdf:
             part_pdf = normalize_manifest(project, manifest)["partPdf"]
+        instrument_id = song_instrument_id(manifest)
         if not part_pdf:
-            raise RuntimeError("找不到 Clarinet 3 分部譜 PDF")
+            raise RuntimeError(with_part("找不到{part}分部譜 PDF", instrument_id))
         part_pages = render_pdf(project / part_pdf, project / "pages")
         if job is not None and job.cancelled.is_set():
             raise ProcessingCancelled("辨識已取消")
-        save_manifest(project, pageUrls=part_pages, status="recognizing", statusText="正在辨識 Clarinet 3 音符…")
+        save_manifest(project, pageUrls=part_pages, status="recognizing", statusText=with_part("正在辨識{part}音符…", instrument_id))
         page_files = ordered_page_files(project / "pages")
         music_xml, measure_map = run_homr(project, page_files, "clarinet3", job=job)
         if job is not None and job.cancelled.is_set():
@@ -5084,14 +5201,15 @@ def delete_song(project: Path) -> None:
 
 
 def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
+    recognizing = with_part("正在辨識{part}音符…", song_instrument_id(manifest))
     total_pages = len(manifest.get("pageUrls") or [])
     if total_pages < 1:
-        return "正在辨識 Clarinet 3 音符…"
+        return recognizing
     # homr transcribes one rendered page at a time and writes each result
     # beside its image, so finished exports are the progress counter.
     finished = len(list((project / "clarinet3-homr").glob("page-*.musicxml")))
     current_page = min(total_pages, finished + 1)
-    return f"正在辨識 Clarinet 3 音符…{current_page}/{total_pages} 頁"
+    return f"{recognizing}{current_page}/{total_pages} 頁"
 
 
 @synchronized(MANIFEST_LOCK)
@@ -5115,7 +5233,7 @@ def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None
         try:
             detected_parts = extract_score_parts(project / manifest["totalMusicXml"])
             updates["detectedParts"] = detected_parts
-            updates["clarinetPartId"] = likely_clarinet_three(detected_parts)
+            updates["partId"] = likely_own_part(detected_parts, song_instrument_id(manifest))
         except Exception:
             pass
     if (
@@ -5874,7 +5992,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 queued = save_manifest(
                     project,
                     status="queued",
-                    statusText="準備重新辨識 Clarinet 3…",
+                    statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
                     error=None,
                 )
                 start_song_processing(project)
@@ -5883,11 +6001,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             if action == "import-background":
                 self.handle_background_import(project)
                 return
-            if action == "select-clarinet":
+            if action == "select-part":
                 try:
                     body = self.read_json()
                     part_id = str(body.get("partId") or "").strip()
-                    self.json_response(normalize_manifest(project, select_background_clarinet(project, part_id)))
+                    self.json_response(normalize_manifest(project, select_background_part(project, part_id)))
                 except Exception as error:
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
@@ -6003,7 +6121,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 raise ValueError("片段設定格式不正確")
             video = ensure_youtube_video(library, video_id)
             if not video.get("songId"):
-                raise ValueError("請先把影片配對到 Clarinet 3 樂譜")
+                raise ValueError("請先把影片配對到樂譜")
             try:
                 start = float(raw_segment.get("startSeconds"))
                 end = float(raw_segment.get("endSeconds"))
@@ -6074,7 +6192,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             raw = buffer.getvalue()
             filename = str(getattr(field, "filename", "total-score.musicxml"))
             payload = uploaded_musicxml(raw, filename)
-            manifest = save_manifest(project, **store_background_musicxml(project, payload))
+            instrument_id = song_instrument_id(load_manifest(project))
+            manifest = save_manifest(project, **store_background_musicxml(project, payload, instrument_id))
             self.json_response(normalize_manifest(project, manifest))
         except Exception as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
@@ -6095,9 +6214,10 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             self._request_body_consumed = remaining == 0
             if remaining != 0:
                 self.close_connection = True
+            instrument_id = requested_instrument(form.getfirst("instrument", ""))
             part_field = form["part"] if "part" in form else None
             if part_field is None or not getattr(part_field, "file", None):
-                raise ValueError("請選擇 Clarinet 3 分部譜 PDF")
+                raise ValueError(with_part("請選擇{part}分部譜 PDF", instrument_id))
             page_start_value = form.getfirst("pageStart", "")
             page_end_value = form.getfirst("pageEnd", "")
 
@@ -6109,7 +6229,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 parse_youtube_url(youtube_url)
             folder_id = str(form.getfirst("folderId", "") or "").strip() or None
             if folder_id:
-                ensure_folder_exists(folder_id)
+                ensure_folder_accepts(folder_id, instrument_id)
 
             with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
                 staged_part = Path(staging_directory) / "clarinet3-original.pdf"
@@ -6125,8 +6245,17 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 project = LIBRARY / song_id
 
                 if (project / "manifest.json").is_file():
-                    assign_imported_song(song_id, folder_id, song_is_new=False)
                     existing = load_manifest(project)
+                    existing_instrument = song_instrument_id(existing)
+                    if existing_instrument != instrument_id:
+                        # The song id is the selected pages' hash: the same pages cannot be two songs.
+                        existing_label = INSTRUMENTS[existing_instrument].label
+                        raise ValueError(
+                            f"這份 PDF 已經在「{existing_label}」曲庫裡，"
+                            + with_part("不能再匯入成{part}；", instrument_id)
+                            + f"請切換到「{existing_label}」找它"
+                        )
+                    assign_imported_song(song_id, folder_id, instrument_id, song_is_new=False)
                     updates: dict[str, Any] = {}
                     if title_field.strip():
                         updates["title"] = title
@@ -6150,7 +6279,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 # FOLDERS_LOCK keeps a concurrent folder write from dropping the
                 # new assignment while the song has no manifest yet.
                 with FOLDERS_LOCK:
-                    assign_imported_song(song_id, folder_id, song_is_new=True)
+                    assign_imported_song(song_id, folder_id, instrument_id, song_is_new=True)
                     project.mkdir(parents=True, mode=0o775, exist_ok=True)
                     part_path = project / "clarinet3-original.pdf"
                     staged_part.replace(part_path)
@@ -6160,7 +6289,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         "schemaVersion": 1,
                         "id": song_id,
                         "title": title,
-                        "instrument": "B-flat Clarinet 3",
+                        "instrument": instrument_id,
                         "createdAt": now_iso(),
                         "updatedAt": now_iso(),
                         "status": "queued",

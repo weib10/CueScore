@@ -152,7 +152,8 @@ class FolderNameAndCreateTests(FoldersTestCase):
         self.assertEqual(payload["assignments"], {})
         self.assertEqual(set(payload), {"folders", "assignments"})
         for folder in payload["folders"]:
-            self.assertEqual(set(folder), {"id", "name", "createdAt"})
+            self.assertEqual(set(folder), {"id", "name", "createdAt", "instrument"})
+            self.assertEqual(folder["instrument"], "clarinet3")  # none asked for
         # The file stores the same order, a schema version, and no "order" field.
         stored = self.stored()
         self.assertEqual(stored["schemaVersion"], 1)
@@ -927,10 +928,14 @@ class ImportFolderTests(FoldersTestCase):
             self.addCleanup(patcher.stop)
         self.song_id = hashlib.sha256(self.PDF).hexdigest()[:16]
 
-    def import_pdf(self, folder_id: str | None | bool = False, *, pdf: bytes | None = None) -> tuple[int, Any]:
+    def import_pdf(
+        self, folder_id: str | None | bool = False, *, pdf: bytes | None = None, instrument: str | None = None,
+    ) -> tuple[int, Any]:
         fields = {"title": "合成樂譜", "pageStart": "1", "pageEnd": "1"}
         if folder_id is not False:
             fields["folderId"] = folder_id or ""
+        if instrument is not None:
+            fields["instrument"] = instrument
         parts = []
         for name, value in fields.items():
             parts.append(
@@ -1068,6 +1073,139 @@ class ImportFolderTests(FoldersTestCase):
         self.assertEqual(self.folders_path.read_bytes(), b"{ broken")
         status, payload = self.import_pdf("0123456789abcdef", pdf=self.PDF + b"another")
         self.assertEqual(status, 400)  # no such folder while the file is unreadable
+
+    # -- instruments ---------------------------------------------------------
+    def stored_manifest(self) -> dict[str, Any]:
+        return json.loads((self.library / self.song_id / "manifest.json").read_text(encoding="utf-8"))
+
+    def test_a_new_song_is_stored_for_the_instrument_it_was_imported_for(self) -> None:
+        status, payload = self.import_pdf(instrument="cello")
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(payload["song"]["instrument"], "cello")
+        self.assertEqual(self.stored_manifest()["instrument"], "cello")
+
+    def test_an_import_without_an_instrument_is_a_clarinet3_song(self) -> None:
+        status, payload = self.import_pdf()
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(self.stored_manifest()["instrument"], "clarinet3")
+
+    def test_an_unknown_instrument_is_a_400_and_nothing_is_imported(self) -> None:
+        status, payload = self.import_pdf(instrument="kazoo")
+        self.assertEqual(status, 400)
+        self.assertIn("聲部", payload["error"])
+        self.assertFalse((self.library / self.song_id).exists())
+        server.start_song_processing.assert_not_called()
+
+    def test_the_same_pages_cannot_become_a_song_of_another_instrument(self) -> None:
+        self.assertEqual(self.import_pdf(instrument="cello")[0], 202)
+        before = self.manifest_hashes()
+        status, payload = self.import_pdf()  # the same PDF, as Clarinet 3
+        self.assertEqual(status, 400)
+        self.assertIn("「大提琴」曲庫", payload["error"])
+        self.assertIn("Clarinet 3", payload["error"])
+        self.assertEqual(self.manifest_hashes(), before)
+        server.start_song_processing.assert_called_once()
+        # The same instrument still finds its song.
+        manifest = self.stored_manifest()
+        manifest.update(status="confirmed", musicXml="clarinet3.musicxml")
+        (self.library / self.song_id / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        status, payload = self.import_pdf(instrument="cello")
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["existing"])
+
+    def test_an_import_only_goes_into_a_folder_of_its_own_instrument(self) -> None:
+        clarinet_folder = self.create("合奏 A")
+        status, payload = self.import_pdf(clarinet_folder, instrument="cello")
+        self.assertEqual(status, 400)
+        self.assertIn("大提琴", payload["error"])
+        self.assertFalse((self.library / self.song_id).exists())
+        status, payload = self.post("/api/folders/create", {"name": "弦樂", "instrument": "cello"})
+        self.assertEqual(status, 200, payload)
+        cello_folder = payload["folders"][-1]["id"]
+        status, payload = self.import_pdf(cello_folder, instrument="cello")
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(self.stored()["assignments"], {self.song_id: cello_folder})
+
+
+class InstrumentFolderTests(FoldersTestCase):
+    """Each instrument has its own folders; a folder stored without an instrument is a Clarinet 3 folder."""
+
+    def make_cello_song(self, song_id: str) -> None:
+        self.make_song(song_id)
+        path = self.library / song_id / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["instrument"] = "cello"
+        path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    def create_for(self, name: str, instrument: str) -> str:
+        status, payload = self.post("/api/folders/create", {"name": name, "instrument": instrument})
+        self.assertEqual(status, 200, payload)
+        return payload["folders"][-1]["id"]
+
+    def test_a_folder_belongs_to_the_instrument_it_was_created_for(self) -> None:
+        clarinet = self.create("合奏 A")
+        cello = self.create_for("合奏 A", "cello")  # the same name is free for another instrument
+        by_id = {folder["id"]: folder for folder in self.songs_payload()["folders"]["folders"]}
+        self.assertEqual(by_id[clarinet]["instrument"], "clarinet3")
+        self.assertEqual(by_id[cello]["instrument"], "cello")
+        status, payload = self.post("/api/folders/create", {"name": "合奏 a", "instrument": "cello"})
+        self.assertEqual(status, 400)
+        self.assertIn("同名", payload["error"])
+        # A rename checks names within the folder's own instrument.
+        other = self.create("獨奏")
+        status, _ = self.post(f"/api/folders/{other}/rename", {"name": "合奏 A"})
+        self.assertEqual(status, 400)
+        status, _ = self.post(f"/api/folders/{cello}/rename", {"name": "獨奏"})
+        self.assertEqual(status, 200)
+
+    def test_an_unknown_instrument_is_refused(self) -> None:
+        status, payload = self.post("/api/folders/create", {"name": "合奏 A", "instrument": "kazoo"})
+        self.assertEqual(status, 400)
+        self.assertIn("聲部", payload["error"])
+        self.assertFalse(self.folders_path.exists())
+
+    def test_a_stored_folder_without_a_known_instrument_is_a_clarinet3_folder(self) -> None:
+        self.write_folders_file({"schemaVersion": 1, "folders": [
+            {"id": "0123456789abcdef", "name": "舊資料夾", "createdAt": "2026-01-01T00:00:00+00:00"},
+            {"id": "0123456789abcde0", "name": "怪資料夾", "createdAt": "2026-01-01T00:00:00+00:00",
+             "instrument": "kazoo"},
+        ], "assignments": {}})
+        before = self.folders_path.read_bytes()
+        folders = self.songs_payload()["folders"]["folders"]
+        self.assertEqual([folder["instrument"] for folder in folders], ["clarinet3", "clarinet3"])
+        self.assertEqual(self.folders_path.read_bytes(), before)  # reading never rewrites the file
+
+    def test_a_song_only_goes_into_a_folder_of_its_own_instrument(self) -> None:
+        self.make_cello_song(SONG_B)
+        clarinet = self.create("合奏 A")
+        cello = self.create_for("弦樂", "cello")
+        status, payload = self.post(f"/api/songs/{SONG_B}/folder", {"folderId": clarinet})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"], "「合奏 A」是 Clarinet 3 的資料夾，不能放大提琴的曲目")
+        status, payload = self.post(f"/api/songs/{SONG_A}/folder", {"folderId": cello})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"], "「弦樂」是大提琴的資料夾，不能放 Clarinet 3 的曲目")
+        self.assertFalse(self.stored()["assignments"])
+        self.assertEqual(self.post(f"/api/songs/{SONG_B}/folder", {"folderId": cello})[0], 200)
+        self.assertEqual(self.post(f"/api/songs/{SONG_A}/folder", {"folderId": clarinet})[0], 200)
+        self.assertEqual(self.stored()["assignments"], {SONG_B: cello, SONG_A: clarinet})
+
+    def test_reorder_moves_one_instruments_folders_and_leaves_the_others_where_they_are(self) -> None:
+        first, cello_one, second, cello_two = (
+            self.create("合奏 A"), self.create_for("弦樂 1", "cello"),
+            self.create("合奏 B"), self.create_for("弦樂 2", "cello"),
+        )
+        status, payload = self.post("/api/folders/reorder", {"ids": [cello_two, cello_one], "instrument": "cello"})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual([f["id"] for f in self.stored()["folders"]], [first, cello_two, second, cello_one])
+        # Without an instrument the ids are the Clarinet 3 folders, as before instruments.
+        status, _ = self.post("/api/folders/reorder", {"ids": [second, first]})
+        self.assertEqual(status, 200)
+        self.assertEqual([f["id"] for f in self.stored()["folders"]], [second, cello_two, first, cello_one])
+        # A list with another instrument's folder in it is refused and changes nothing.
+        status, _ = self.post("/api/folders/reorder", {"ids": [second, first, cello_one]})
+        self.assertEqual(status, 400)
+        self.assertEqual([f["id"] for f in self.stored()["folders"]], [second, cello_two, first, cello_one])
 
 
 if __name__ == "__main__":
