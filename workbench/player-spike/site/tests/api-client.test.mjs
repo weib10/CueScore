@@ -54,7 +54,7 @@ test("exports one function per endpoint and nothing else", async () => {
     "postPair",
     "postPracticeStatus",
     "postRetrySong",
-    "postSelectClarinet",
+    "postSelectPart",
     "postSongAction",
     "postYouTube",
     "renameFolder",
@@ -114,51 +114,52 @@ test("postPair: POST /api/pair with a JSON code", async () => {
   });
 });
 
-test("postImport: POST /api/import sends the FormData as-is, with no headers", async () => {
+const makeForm = () => {
+  const fields = new Map([["title", "Synthetic"]]);
+  return { fields, set: (name, value) => fields.set(name, value) };
+};
+
+test("postImport: POST /api/import sends the import form as its body, with no headers", async () => {
   const { api, calls, replies } = await loadApiClient();
   replies.push(jsonReply({ existing: false }));
-  const form = { synthetic: "form-data" };
-  await api.postImport(form);
+  const form = makeForm();
+  await api.postImport(form, "clarinet3");
   assert.equal(calls[0].url, "/api/import");
   assert.deepEqual(Object.keys(calls[0].init).sort(), ["body", "method"]);
   assert.equal(calls[0].init.method, "POST");
   assert.equal(calls[0].init.body, form);
 });
 
-test("postImport: a folderId is added to the form, and a missing or null one leaves it alone", async () => {
+test("postImport: the instrument is always added to the form, a folderId only when given", async () => {
   const { api, calls, replies } = await loadApiClient();
-  const makeForm = () => {
-    const fields = new Map([["title", "Synthetic"]]);
-    return { fields, set: (name, value) => fields.set(name, value) };
-  };
   replies.push(jsonReply({}), jsonReply({}), jsonReply({}));
   const withFolder = makeForm();
-  await api.postImport(withFolder, "0123456789abcdef");
+  await api.postImport(withFolder, "cello", "0123456789abcdef");
   assert.equal(calls[0].url, "/api/import");
   assert.equal(calls[0].init.body, withFolder);
-  assert.deepEqual([...withFolder.fields], [["title", "Synthetic"], ["folderId", "0123456789abcdef"]]);
+  assert.deepEqual([...withFolder.fields], [["title", "Synthetic"], ["instrument", "cello"], ["folderId", "0123456789abcdef"]]);
   for (const folderId of [null, undefined]) {
     const form = makeForm();
-    await api.postImport(form, folderId);
-    assert.deepEqual([...form.fields], [["title", "Synthetic"]]);
+    await api.postImport(form, "clarinet3", folderId);
+    assert.deepEqual([...form.fields], [["title", "Synthetic"], ["instrument", "clarinet3"]]);
   }
 });
 
 const SAMPLE_FOLDERS = {
   schemaVersion: 1,
-  folders: [{ id: "0123456789abcdef", name: "合奏 A", createdAt: "2026-12-03T00:00:00+00:00" }],
+  folders: [{ id: "0123456789abcdef", name: "合奏 A", createdAt: "2026-12-03T00:00:00+00:00", instrument: "clarinet3" }],
   assignments: { "song-1": "0123456789abcdef" },
 };
 
-test("createFolder: POST /api/folders/create with a JSON name, resolving to the folders object", async () => {
+test("createFolder: POST /api/folders/create with a JSON name and instrument, resolving to the folders object", async () => {
   const { api, calls, replies } = await loadApiClient();
   replies.push(jsonReply(SAMPLE_FOLDERS));
-  const result = await api.createFolder("合奏 A");
+  const result = await api.createFolder("合奏 A", "cello");
   assert.equal(calls[0].url, "/api/folders/create");
   assert.deepEqual(plain(calls[0].init), {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ name: "合奏 A" }),
+    body: JSON.stringify({ name: "合奏 A", instrument: "cello" }),
   });
   assert.deepEqual(plain(result.data), SAMPLE_FOLDERS);
 });
@@ -187,15 +188,15 @@ test("deleteFolder: POST /api/folders/<id>/delete with an empty JSON body", asyn
   });
 });
 
-test("reorderFolders: POST /api/folders/reorder with the id list in order", async () => {
+test("reorderFolders: POST /api/folders/reorder with one instrument's id list in order", async () => {
   const { api, calls, replies } = await loadApiClient();
   replies.push(jsonReply(SAMPLE_FOLDERS));
-  await api.reorderFolders(["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"]);
+  await api.reorderFolders(["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"], "cello");
   assert.equal(calls[0].url, "/api/folders/reorder");
   assert.deepEqual(plain(calls[0].init), {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ ids: ["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"] }),
+    body: JSON.stringify({ ids: ["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"], instrument: "cello" }),
   });
 });
 
@@ -217,7 +218,7 @@ test("setSongFolder: POST /api/songs/<id>/folder with a folder id, or null for u
 test("folder calls report a failure like the others: ok false, status, and the server's message", async () => {
   const { api, replies } = await loadApiClient();
   replies.push(jsonReply({ error: "資料夾名稱重複" }, { ok: false, status: 400 }));
-  const result = await api.createFolder("合奏 A");
+  const result = await api.createFolder("合奏 A", "clarinet3");
   assert.equal(result.ok, false);
   assert.equal(result.status, 400);
   assert.equal(api.apiErrorMessage(result, "fallback"), "資料夾名稱重複");
@@ -263,11 +264,11 @@ test("postImportBackground: POST /api/songs/<id>/import-background sends the For
   assert.equal(calls[0].init.body, form);
 });
 
-test("postSelectClarinet: POST /api/songs/<id>/select-clarinet with a JSON partId", async () => {
+test("postSelectPart: POST /api/songs/<id>/select-part with a JSON partId", async () => {
   const { api, calls, replies } = await loadApiClient();
   replies.push(jsonReply({}));
-  await api.postSelectClarinet("song-5", "P3");
-  assert.equal(calls[0].url, "/api/songs/song-5/select-clarinet");
+  await api.postSelectPart("song-5", "P3");
+  assert.equal(calls[0].url, "/api/songs/song-5/select-part");
   assert.deepEqual(plain(calls[0].init), {
     method: "POST",
     headers: JSON_HEADERS,
@@ -317,7 +318,7 @@ test("a network failure rejects instead of returning a result", async () => {
 test("non-2xx: ok/status come from the response and the server's message wins over the fallback", async () => {
   const { api, replies } = await loadApiClient();
   replies.push(jsonReply({ error: "起始頁超過總頁數" }, { ok: false, status: 400 }));
-  const result = await api.postImport({});
+  const result = await api.postImport(makeForm(), "clarinet3");
   assert.equal(result.ok, false);
   assert.equal(result.status, 400);
   assert.equal(api.apiErrorMessage(result, "新增失敗"), "起始頁超過總頁數");

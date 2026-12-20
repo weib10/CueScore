@@ -5,6 +5,7 @@
  * up and the tests exercise them directly.
  */
 import type { FoldersState } from "./apiClient";
+import { parseInstrumentId, type InstrumentId } from "./instruments";
 import {
   normalizePracticeStatus,
   practiceStatusRank,
@@ -20,6 +21,7 @@ export const UNFILED_FOLDER = "unfiled";
 /** The least a song needs to be filtered and sorted (a SongManifest fits). */
 export type ListedSong = {
   id: string;
+  instrument?: InstrumentId;
   title?: string;
   status?: string;
   practiceStatus?: unknown;
@@ -51,9 +53,11 @@ export function normalizeFoldersState(value: unknown): FoldersState {
   if (Array.isArray(raw.folders)) {
     for (const entry of raw.folders) {
       if (!entry || typeof entry !== "object") continue;
-      const { id, name, createdAt } = entry as { id?: unknown; name?: unknown; createdAt?: unknown };
+      const { id, name, createdAt, instrument } = entry as { id?: unknown; name?: unknown; createdAt?: unknown; instrument?: unknown };
       if (typeof id !== "string" || !id || typeof name !== "string") continue;
-      folders.push({ id, name, createdAt: typeof createdAt === "string" ? createdAt : "" });
+      folders.push({
+        id, name, createdAt: typeof createdAt === "string" ? createdAt : "", instrument: parseInstrumentId(instrument),
+      });
     }
   }
   const assignments: Record<string, string> = {};
@@ -65,6 +69,19 @@ export function normalizeFoldersState(value: unknown): FoldersState {
   const state: FoldersState = { folders, assignments };
   if (typeof raw.schemaVersion === "number") state.schemaVersion = raw.schemaVersion;
   return state;
+}
+
+/*
+ * The library shows one instrument at a time: every filter, count and folder list below works on
+ * that instrument's songs and folders, taken out by these two.
+ */
+export function instrumentSongs<S extends ListedSong>(songs: readonly S[], instrument: InstrumentId): S[] {
+  return songs.filter((song) => parseInstrumentId(song.instrument) === instrument);
+}
+
+/** The instrument's folders.  Assignments stay whole: a song of another instrument is simply not listed. */
+export function instrumentFolders(state: FoldersState, instrument: InstrumentId): FoldersState {
+  return { ...state, folders: state.folders.filter((folder) => folder.instrument === instrument) };
 }
 
 /**

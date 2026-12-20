@@ -165,7 +165,8 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     console,
     URLSearchParams,
     FormData: class FakeFormData {
-      constructor() { this.fields = []; }
+      // A test's stand-in form element may carry its fields as `syntheticFields`.
+      constructor(form) { this.fields = form?.syntheticFields ? [...form.syntheticFields] : []; }
       append(name, value) { this.fields.push([name, value]); }
       set(name, value) { this.fields = this.fields.filter(([field]) => field !== name); this.fields.push([name, value]); }
       get(name) { return this.fields.find(([field]) => field === name)?.[1] ?? null; }
@@ -855,7 +856,7 @@ test("normalizeSongManifest safely normalizes missing pageUrls, pdf fallback, nu
     musicXml: "clarinet3.musicxml",
     totalMusicXml: "",
     measureMap: null,
-    clarinetPartId: null,
+    partId: null,
     detectedParts: [
       null,
       { name: "Missing Id" },
@@ -875,7 +876,8 @@ test("normalizeSongManifest safely normalizes missing pageUrls, pdf fallback, nu
   assert.equal(normalized.totalPdf, null);
   assert.equal(normalized.totalMusicXml, null);
   assert.equal(normalized.measureMap, null);
-  assert.equal(normalized.clarinetPartId, null);
+  assert.equal(normalized.partId, null);
+  assert.equal(normalized.instrument, "clarinet3");
   assert.equal(normalized.detectedParts.length, 2);
   assert.deepEqual(normalized.detectedParts[0], {
     id: "P1",
@@ -1200,13 +1202,13 @@ test("LRU cache skips text reads and re-parsing on ETag hit, syncs practiceStatu
   assert.equal(player.props.data.song.musicXml, "<score-partwise>v2-editeD</score-partwise>");
 });
 
-test("LRU cache evicts least-recently-used songs past capacity 4 and clears on delete, retry-song, import-background, and select-clarinet", async () => {
+test("LRU cache evicts least-recently-used songs past capacity 4 and clears on delete, retry-song, import-background, and select-part", async () => {
   const makeSongs = () => Array.from({ length: 6 }, (_, idx) => ({
     ...reviewedSong,
     id: `song-${idx + 1}`,
     title: `曲目 ${idx + 1}`,
     totalMusicXml: "total.musicxml",
-    clarinetPartId: "P1",
+    partId: "P1",
     detectedParts: [
       { id: "P1", name: "Clarinet 3" },
       { id: "P2", name: "Clarinet 2" },
@@ -1220,7 +1222,7 @@ test("LRU cache evicts least-recently-used songs past capacity 4 and clears on d
       if (target === "/api/songs") return jsonResponse({ songs: songsList, canWrite: true });
       if (target.endsWith("/clarinet3.musicxml")) return textResponse(`<score-partwise>${target}</score-partwise>`, { etag: `"${target}"` });
       if (target.endsWith("/total.musicxml")) return textResponse(`<score-partwise>bg-${target}</score-partwise>`, { etag: `"bg-${target}"` });
-      return jsonResponse({ ok: true, clarinetPartId: "P2" });
+      return jsonResponse({ ok: true, partId: "P2" });
     },
   });
   await settled();
@@ -1260,12 +1262,12 @@ test("LRU cache evicts least-recently-used songs past capacity 4 and clears on d
   await openAndBack(4);
   assert.equal(library.parsedSongs.length, 8, "song-4 was evicted when song-1 re-entered");
 
-  // Explicit invalidation 1: select-clarinet on song-3 (currently cached)
+  // Explicit invalidation 1: select-part on song-3 (currently cached)
   const select3 = findElement(openSheetByTitle(library, "曲目 3"), (node) => node.type === "select" && String(node.props.id).startsWith("cuescore-part-"));
   await select3.props.onChange({ target: { value: "P2" } });
   await settled();
   await openAndBack(3);
-  assert.equal(library.parsedSongs.length, 9, "select-clarinet must invalidate cache for that songId");
+  assert.equal(library.parsedSongs.length, 9, "select-part must invalidate cache for that songId");
 
   // Explicit invalidation 2: import-background on song-3
   const bgInput = findElement(openSheetByTitle(library, "曲目 3"), (node) => node.type === "input" && node.props.type === "file");
@@ -1403,9 +1405,14 @@ test("SongDataLruCache, manifestParseSignature, and contentFingerprint uphold ca
     "practiceStatus alone must not invalidate parse signature",
   );
   assert.notEqual(
-    manifestParseSignature({ ...reviewedSong, clarinetPartId: "P9" }),
+    manifestParseSignature({ ...reviewedSong, partId: "P9" }),
     baseSig,
-    "clarinetPartId change must invalidate parse signature",
+    "partId change must invalidate parse signature",
+  );
+  assert.notEqual(
+    manifestParseSignature({ ...reviewedSong, instrument: "cello" }),
+    baseSig,
+    "an instrument change must invalidate parse signature (it transposes the part)",
   );
   assert.notEqual(
     manifestParseSignature({ ...reviewedSong, bpm: 120 }),
@@ -1706,6 +1713,108 @@ test("import: the folder being viewed is the default and goes to the server as f
   assert.ok(findByText(toastNode(tree), "已加入「獨奏」，PC 正在辨識 Clarinet 3"));
 });
 
+test("instruments: the switch shows one instrument's songs and folders, and new songs and folders are that instrument's", async () => {
+  const storage = memoryStorage({ "library-folder": FOLDER_A });
+  const posted = [];
+  const songs = [
+    { ...reviewedSong, id: "c1", title: "單簧管曲" },  // no instrument: Clarinet 3, as before instruments
+    { ...reviewedSong, id: "v1", title: "大提琴曲", instrument: "cello" },
+  ];
+  const folders = {
+    folders: [
+      { id: FOLDER_A, name: "合奏 A", createdAt: "2026-12-03T00:00:00+00:00" },
+      { id: FOLDER_B, name: "弦樂", createdAt: "2026-12-03T00:00:01+00:00", instrument: "cello" },
+    ],
+    assignments: { c1: FOLDER_A, v1: FOLDER_B },
+  };
+  const library = await renderLibrary({
+    storage,
+    handleRequest: async (url, options) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs, canWrite: true, folders });
+      if (target === "/api/import") {
+        posted.push({ target, instrument: options.body.get("instrument"), folderId: options.body.get("folderId") });
+        return jsonResponse({ ok: true });
+      }
+      posted.push({ target, body: JSON.parse(options.body) });
+      return jsonResponse(folders);
+    },
+  });
+  await settled();
+  const switchButton = (tree, label) => findElement(
+    findElement(tree, (node) => node.props?.role === "group" && node.props["aria-label"] === "聲部"),
+    (node) => node.type === "button" && node.props.children === label,
+  );
+  let tree = library.rerender();
+  assert.equal(switchButton(tree, "Clarinet 3").props["aria-pressed"], true, "Clarinet 3 is the default");
+  assert.equal(folderChip(tree, "合奏 A").props["aria-pressed"], true, "the remembered folder is a Clarinet 3 folder");
+  assert.deepEqual(cardTitlesIn(tree), ["單簧管曲"]);
+  assert.equal(folderChip(tree, "弦樂"), null, "the cello's folder is not offered");
+
+  switchButton(tree, "大提琴").props.onClick();
+  tree = library.rerender();
+  assert.equal(switchButton(tree, "大提琴").props["aria-pressed"], true);
+  assert.equal(storage.values["library-instrument"], "cello", "the device remembers the instrument");
+  assert.equal(folderChip(tree, "全部").props["aria-pressed"], true, "another instrument starts at 全部");
+  assert.deepEqual(cardTitlesIn(tree), ["大提琴曲"]);
+  assert.ok(folderChip(tree, "弦樂"));
+  assert.equal(folderChip(tree, "合奏 A"), null);
+  assert.ok(findByText(folderChip(tree, "全部"), 1), "the counts are the cello's");
+
+  // Importing adds a cello song, and the dialog says so.
+  findElement(tree, (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+  tree = library.rerender();
+  const dialog = findElement(tree, (node) => node.type === "form" && node.props.className === "import-modal");
+  assert.ok(findByText(dialog, "匯入大提琴樂譜"));
+  assert.ok(findByText(dialog, "大提琴分部譜 PDF"));
+  const importFolders = findElement(dialog, (node) => node.type === "select" && node.props.id === "cuescore-import-folder");
+  assert.deepEqual(findElements(importFolders, (node) => node.type === "option").map((node) => node.props.children), ["未分類", "弦樂"]);
+  await dialog.props.onSubmit({ preventDefault() {}, currentTarget: dialog });
+  await settled();
+  assert.deepEqual(posted.shift(), { target: "/api/import", instrument: "cello", folderId: null });
+  assert.ok(findByText(toastNode(library.rerender()), "已加入曲庫，PC 正在辨識大提琴"));
+
+  // A new folder is the cello's too.
+  findElement(library.rerender(), (node) => node.type === "button" && node.props.className === "manage-folders-button").props.onClick();
+  const createForm = findElement(library.rerender(), (node) => node.type === "form" && node.props.className === "manage-folder-new");
+  await createForm.props.onSubmit({ preventDefault() {}, currentTarget: { syntheticFields: [["name", "弦樂 2"]], reset() {} } });
+  await settled();
+  assert.deepEqual(posted.shift(), { target: "/api/folders/create", body: { name: "弦樂 2", instrument: "cello" } });
+  findElement(library.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "關閉").props.onClick();
+
+  // Back to Clarinet 3: only its songs again.
+  switchButton(library.rerender(), "Clarinet 3").props.onClick();
+  tree = library.rerender();
+  assert.deepEqual(cardTitlesIn(tree), ["單簧管曲"]);
+  assert.equal(storage.values["library-instrument"], "clarinet3");
+});
+
+test("instruments: a link to another instrument's song opens it and shows that instrument's library", async () => {
+  const songs = [
+    { ...reviewedSong, id: "c1", title: "單簧管曲" },
+    { ...reviewedSong, id: "v1", title: "大提琴曲", instrument: "cello" },
+  ];
+  const library = await renderLibrary({
+    hash: "#song=v1",
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs, canWrite: true });
+      if (target.endsWith("/clarinet3.musicxml")) return textResponse("<score-partwise/>");
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  library.rerender();
+  await settledAfterPaint();
+  const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.ok(player, "the linked song opens");
+  assert.equal(player.props.data.song.songId, "v1");
+  assert.equal(library.parsedCalls[0].manifest.instrument, "cello");
+  player.props.onBack();
+  await settled();
+  assert.deepEqual(cardTitlesIn(library.rerender()), ["大提琴曲"], "going back shows the cello's library");
+});
+
 test("a row says something about its song only while it is processing, failed or waiting for a choice", async () => {
   const songs = [
     { ...reviewedSong, id: "ready", title: "完成曲" },
@@ -1748,7 +1857,7 @@ test("a row says something about its song only while it is processing, failed or
   assert.equal(notes("待選聲部的曲").length, 1, "a score waits for the choice of its Clarinet 3 part");
   assert.ok(findByText(notes("待選聲部的曲")[0], "請在「⋯」選單選出總譜裡的 Clarinet 3 聲部"));
   const partsSheet = openSheetByTitle(library, "待選聲部的曲");
-  assert.ok(findElement(partsSheet, (node) => node.type === "select" && node.props.name === "clarinetPart-parts"), "the part picker is in the sheet");
+  assert.ok(findElement(partsSheet, (node) => node.type === "select" && node.props.name === "part-parts"), "the part picker is in the sheet");
 });
 
 test("a device that may not write is offered only what can be looked at: the total score PDF", async () => {

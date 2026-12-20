@@ -59,6 +59,7 @@ const twoBarScore = {
     songId: "two-bar",
     title: "Two Bar Test",
     subtitle: "Clarinet 3",
+    instrument: "clarinet3",
     bpm: 80,
     totalBeats: 8,
     pdfUrl: "/score.pdf",
@@ -73,14 +74,14 @@ const twoBarScore = {
     { printedMeasureId: "m1", printedNumber: 1, pageIndex: 0, rect: { x: 0.1, y: 0.1, width: 0.4, height: 0.1 } },
     { printedMeasureId: "m2", printedNumber: 2, pageIndex: 0, rect: { x: 0.5, y: 0.1, width: 0.4, height: 0.1 } },
   ],
-  clarinetEvents: [],
+  partEvents: [],
   backgroundEvents: [],
   metronomeEvents: [],
 };
 
-async function mountPracticePlayer(props) {
+async function mountPracticePlayer(props, { stored = {} } = {}) {
   const listeners = new Map();
-  const storedValues = new Map();
+  const storedValues = new Map(Object.entries(stored));
   const fakeWindow = {
     location: { origin: "http://192.168.0.10:3000" },
     addEventListener: (type, handler) => {
@@ -128,8 +129,8 @@ async function mountPracticePlayer(props) {
     cancelUnusedPreloads() {}
     async preload() { this.prepared = true; }
     async prepare() { this.prepared = true; }
-    setVolumes(clarinet, background, metronome) {
-      this.volumesHistory.push({ clarinet, background, metronome });
+    setVolumes(part, background, metronome) {
+      this.volumesHistory.push({ part, background, metronome });
     }
     async play(options) {
       this.playCalls += 1;
@@ -175,7 +176,7 @@ async function mountPracticePlayer(props) {
     ["./TotalScoreReview", syntheticModule(context, { TotalScoreReview: totalScoreType })],
     ["./testSong", syntheticModule(context, {
       backgroundEvents: [],
-      clarinetEvents: [],
+      partEvents: [],
       measureRects: [],
       metronomeEvents: [],
       testSong: {},
@@ -454,6 +455,37 @@ test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores vo
   assert.equal(restoredSlider.props.value, 0.75, "unmute should restore previous non-zero volume");
 });
 
+test("7b. a cello song's mixer and transport say 大提琴, and a volume saved as clarinetVolume still loads", async () => {
+  const celloScore = { ...twoBarScore, song: { ...twoBarScore.song, songId: "cello-song", instrument: "cello", subtitle: "大提琴" } };
+  const rendered = await mountPracticePlayer({ data: celloScore });
+  let tree = rendered.rerender();
+  const slider = findElement(tree, (node) => node.type === "input" && node.props["aria-label"] === "大提琴音量");
+  assert.ok(slider, "the part's slider is named after the instrument");
+  assert.equal(slider.props.name, "partVolume");
+  assert.ok(findElement(tree, (node) => node.type === "button" && node.props["aria-label"] === "靜音大提琴"));
+  assert.ok(findElement(tree, (node) => node.type === "label" && findByText(node, "大提琴")), "the mixer's row is labelled 大提琴");
+  assert.ok(findElement(tree, (node) => node.type === "small" && node.props.children === "大提琴"), "and so is the transport");
+  assert.equal(findElement(tree, (node) => /Clarinet/.test(String(node.props?.["aria-label"] ?? ""))), null, "nothing says Clarinet");
+  slider.props.onChange({ target: { value: "0.6" } });
+  rendered.rerender();
+  assert.equal(JSON.parse(rendered.storedValues.get("practice-settings:cello-song")).partVolume, 0.6);
+
+  // A Clarinet 3 song whose settings were saved before songs had an instrument.
+  const legacy = await mountPracticePlayer({ data: twoBarScore }, {
+    stored: { "practice-settings:two-bar": JSON.stringify({ version: 2, playbackBpm: 80, clarinetVolume: 0.4, backgroundVolume: 0.5 }) },
+  });
+  tree = legacy.rerender();
+  assert.equal(findElement(tree, (node) => node.props?.["aria-label"] === "Clarinet 3 音量").props.value, 0.4);
+  findElement(tree, (node) => node.type === "button" && node.props["aria-label"] === "靜音 Clarinet 3").props.onClick();
+  tree = legacy.rerender();
+  findElement(tree, (node) => node.type === "button" && node.props["aria-label"] === "取消靜音 Clarinet 3").props.onClick();
+  tree = legacy.rerender();
+  assert.equal(findElement(tree, (node) => node.props?.["aria-label"] === "Clarinet 3 音量").props.value, 0.4, "unmute returns to the saved volume");
+  const saved = JSON.parse(legacy.storedValues.get("practice-settings:two-bar"));
+  assert.equal(saved.partVolume, 0.4);
+  assert.equal("clarinetVolume" in saved, false, "settings are saved under the new name");
+});
+
 test("8. keyboard ArrowRight/ArrowLeft step measures and Space is ignored while TotalScoreReview is open", async () => {
   const rendered = await mountPracticePlayer({ data: twoBarScore });
   const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
@@ -539,7 +571,8 @@ test("9. import modal isolates errors inside modal and resets state on close", a
   };
   const context = vm.createContext({
     console, setTimeout, clearTimeout, window: fakeWindow,
-    FormData: class FakeFormData {},
+    // postImport adds the instrument (and a chosen folder) to the form.
+    FormData: class FakeFormData { set() {} },
     fetch: async (url) => {
       if (String(url) === "/api/songs") return { ok: true, status: 200, json: async () => ({ songs: [], canWrite: true }) };
       if (String(url) === "/api/import") return { ok: false, status: 400, json: async () => ({ error: "起始頁超過總頁數" }) };
@@ -636,8 +669,9 @@ test("9. import modal isolates errors inside modal and resets state on close", a
 });
 
 test("10. URL hash routing syncs open song, back navigation, and initial deep link", async () => {
+  // Already in normalizeSongManifest's shape: the harness's songParser passes manifests through.
   const readySong = {
-    id: "song-1", title: "Test Song", status: "review", statusText: "ok",
+    id: "song-1", instrument: "clarinet3", title: "Test Song", status: "review", statusText: "ok",
     practiceStatus: "todo", pageUrls: ["/p1.png"], musicXml: "c3.xml",
     measureMap: null, totalMusicXml: null, detectedParts: [],
   };

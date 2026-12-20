@@ -1,4 +1,5 @@
 import type { LibraryFolder } from "../site/app/apiClient";
+import { withPart } from "../site/app/instruments";
 import { BUSY_SONG_STATUSES } from "../site/app/libraryFilter";
 import {
   normalizePracticeStatus,
@@ -33,7 +34,7 @@ type LibrarySongSheetProps = {
 
 /**
  * Everything a song can do besides being opened, in the ⋯ sheet of its row: practice status,
- * folder, total score, Clarinet 3 part, cancel or retry recognition, and 刪除曲目 as the last item.
+ * folder, total score, which full-score part is its own, cancel or retry recognition, and 刪除曲目 as the last item.
  * It rises from the bottom on the phone and is a small dialog elsewhere. With no write access it
  * offers only what can be looked at. Holds no state.
  */
@@ -57,8 +58,8 @@ export function LibrarySongSheet({
   const busy = BUSY_SONG_STATUSES.has(song.status);
   const failed = song.status === "error" || song.status === "cancelled";
   const practiceStatus = normalizePracticeStatus(song.practiceStatus);
-  const selectedPart = song.clarinetPartId
-    ? song.detectedParts?.find((part) => part.id === song.clarinetPartId)
+  const selectedPart = song.partId
+    ? song.detectedParts?.find((part) => part.id === song.partId)
     : undefined;
   const partSelectId = `cuescore-part-${song.id}`;
   const backgroundInputId = `cuescore-background-${song.id}`;
@@ -107,20 +108,20 @@ export function LibrarySongSheet({
             </select>
           </label>
         )}
-        {song.totalMusicXml && <p className="song-sheet-note">{song.backgroundStatus || "總譜背景已加入，可與 Clarinet 3 同時播放"}</p>}
+        {song.totalMusicXml && <p className="song-sheet-note">{song.backgroundStatus || withPart("總譜背景已加入，可與{part}同時播放", song.instrument)}</p>}
         {canWrite && song.totalMusicXml && Boolean(song.detectedParts?.length) && (
           <label className="song-sheet-block" htmlFor={partSelectId}>
             <span className="song-sheet-label">
               {selectedPart
-                ? `Clarinet 3 聲部（目前：${selectedPart.name}，可隨時切換）`
-                : song.clarinetPartId
-                  ? "Clarinet 3 聲部（可隨時切換）"
-                  : "總譜裡哪一軌是 Clarinet 3？"}
+                ? `${withPart("{part}聲部", song.instrument)}（目前：${selectedPart.name}，可隨時切換）`
+                : song.partId
+                  ? withPart("{part}聲部（可隨時切換）", song.instrument)
+                  : withPart("總譜裡哪一軌是{part}？", song.instrument)}
             </span>
             <select
               id={partSelectId}
-              name={`clarinetPart-${song.id}`}
-              value={song.clarinetPartId ?? ""}
+              name={`part-${song.id}`}
+              value={song.partId ?? ""}
               disabled={locked}
               onChange={(event) => onSelectPart(event.target.value)}
             >

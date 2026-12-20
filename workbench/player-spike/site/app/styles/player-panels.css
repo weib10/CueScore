@@ -117,7 +117,7 @@ input[type="range"] { accent-color: var(--teal); }
   color: var(--dark-warning-text, #9a4e1f);
 }
 .track-dot { width: 9px; height: 9px; border-radius: 3px; }
-.track-dot.clarinet { background: var(--teal); }
+.track-dot.part { background: var(--teal); }
 .track-dot.ensemble { background: var(--warm); }
 .track-unavailable {
   display: flex; align-items: center; gap: 9px; margin: 10px 0 12px; padding: 11px 12px;

@@ -82,7 +82,7 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
     access(new URL("../public/pdf.worker.min.mjs", import.meta.url)),
     access(new URL("../public/audio/clarinet-sprite.wav", import.meta.url)),
     access(new URL("../public/audio/MS-Basic-LICENSE.md", import.meta.url)),
-    ...["piccolo", "flute", "oboe", "bassoon", "sax", "trumpet", "horn", "trombone", "tuba", "electric-bass", "electric-guitar", "timpani"]
+    ...["piccolo", "flute", "oboe", "bassoon", "sax", "trumpet", "horn", "trombone", "tuba", "electric-bass", "electric-guitar", "timpani", "cello"]
       .map((name) => access(new URL(`../public/audio/instruments/${name}.wav`, import.meta.url))),
   ]);
   assert.match(source, /performanceOrder = \[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9/);
@@ -91,7 +91,7 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
   assert.match(audio, /scheduleSampledInstrument/);
   assert.match(audio, /url: "\/audio\/clarinet-sprite\.wav"/);
   assert.match(audio, /createStereoPanner/);
-  assert.match(audio, /clarinet \* 1\.06/);
+  assert.match(audio, /part \* 1\.06/);
   assert.match(audio, /background \* \.43/);
   assert.match(audio, /normalizedTempoMap\(options\.tempoMap, options\.bpm\)/);
   assert.match(audio, /scoreSecondsAtBeat\(clippedStart/);

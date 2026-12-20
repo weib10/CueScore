@@ -186,7 +186,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     })],
     ["./testSong", syntheticModule(context, {
       backgroundEvents: [],
-      clarinetEvents: [],
+      partEvents: [],
       measureRects: [],
       metronomeEvents: [],
       testSong: {},
@@ -238,10 +238,10 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
 test("score tempo can be fine-tuned in one BPM steps", async () => {
   const rendered = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -272,10 +272,10 @@ test("unpaired playlist videos are not offered as audio for the open score", asy
   };
   const { tree } = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -302,10 +302,10 @@ test("an unpaired video is attached only after explicit confirmation", async () 
   };
   const rendered = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "The Bandwagon", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -368,10 +368,10 @@ test("only an explicit list choice changes the selected YouTube video", async ()
   };
   const { tree, youtubePlayerType } = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -408,10 +408,10 @@ test("YouTube and score playback can run at the same time", async () => {
   };
   const { audioEngines, tree, rerender, youtubePlayerType } = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -463,10 +463,10 @@ test("the YouTube list can be searched without losing the current selection", as
   };
   const { tree, rerender } = await renderPracticePlayer({
     data: {
-      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      song: { songId: "song", title: "Test", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
       timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
       measureRects: [],
-      clarinetEvents: [],
+      partEvents: [],
       backgroundEvents: [],
       metronomeEvents: [],
     },
@@ -489,10 +489,10 @@ test("the YouTube list can be searched without losing the current selection", as
 });
 
 const soloScore = {
-  song: { songId: "song", title: "Test", subtitle: "Clarinet 3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+  song: { songId: "song", title: "Test", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
   timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
   measureRects: [],
-  clarinetEvents: [],
+  partEvents: [],
   backgroundEvents: [],
   metronomeEvents: [],
 };

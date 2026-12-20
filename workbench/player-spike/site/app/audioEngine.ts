@@ -4,7 +4,7 @@ import type { NoteEvent, TempoPoint } from "./testSong";
 type SampleBankId =
   | "clarinet" | "piccolo" | "flute" | "oboe" | "bassoon" | "sax"
   | "trumpet" | "horn" | "trombone" | "tuba"
-  | "electric-bass" | "electric-guitar" | "timpani";
+  | "electric-bass" | "electric-guitar" | "timpani" | "cello";
 
 type SampleBank = {
   url: string;
@@ -13,7 +13,12 @@ type SampleBank = {
   soundSeconds: number;
   gain: number;
   cutoff: number;
+  /** Seconds the note takes to reach full level, and to fade at its end (a slurred note uses its own short ones). */
+  attack: number;
+  release: number;
 };
+
+type Envelope = Partial<Pick<SampleBank, "attack" | "release">>;
 
 const notes = (start: number, end: number): number[] => {
   const result: number[] = [];
@@ -21,13 +26,22 @@ const notes = (start: number, end: number): number[] => {
   return result;
 };
 
-const shortBank = (slug: Exclude<SampleBankId, "clarinet">, start: number, end: number, gain: number, cutoff: number): SampleBank => ({
+const shortBank = (
+  slug: Exclude<SampleBankId, "clarinet">,
+  start: number,
+  end: number,
+  gain: number,
+  cutoff: number,
+  envelope: Envelope = {},
+): SampleBank => ({
   url: `/audio/instruments/${slug}.wav`,
   midiNotes: notes(start, end),
   strideSeconds: 2,
   soundSeconds: 4 / 3,
   gain,
   cutoff,
+  attack: envelope.attack ?? .014,
+  release: envelope.release ?? .14,
 });
 
 const sampleBanks: Record<SampleBankId, SampleBank> = {
@@ -38,6 +52,8 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
     soundSeconds: 8,
     gain: 3.25,
     cutoff: 8800,
+    attack: .014,
+    release: .14,
   },
   piccolo: shortBank("piccolo", 60, 100, 3, 10500),
   flute: shortBank("flute", 56, 96, 2.8, 9800),
@@ -48,14 +64,22 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   horn: shortBank("horn", 32, 80, 2.2, 7200),
   trombone: shortBank("trombone", 28, 72, 1.55, 6800),
   tuba: shortBank("tuba", 20, 64, 1.45, 5200),
-  "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800),
-  "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200),
-  timpani: shortBank("timpani", 32, 64, 3, 5000),
+  "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800, { attack: .006 }),
+  "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200, { attack: .006 }),
+  timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
+  // A bowed string speaks and dies away more slowly than a reed.
+  cello: shortBank("cello", 36, 80, 2.25, 6800, { attack: .035, release: .22 }),
 };
 
+/**
+ * The samples a note plays with, from its General MIDI program (counted from 1, as MusicXML
+ * writes it).  The song's own part carries its instrument's program (songParser sets it), so
+ * Clarinet 3 plays the clarinet and 大提琴 the cello, and so does such a part in the background.
+ */
 function sampleBankFor(event: NoteEvent): SampleBankId | null {
-  if (event.track === "clarinet" || event.midiProgram === 72) return "clarinet";
   const program = event.midiProgram ?? 0;
+  if (program === 72) return "clarinet";
+  if (program === 43) return "cello";
   if (program === 73) return "piccolo";
   if (program === 74) return "flute";
   if (program === 69) return "oboe";
@@ -106,7 +130,9 @@ function isAbortError(error: unknown): boolean {
 
 export class PracticeAudioEngine {
   private context: AudioContext | null = null;
-  private clarinetGain: GainNode | null = null;
+  private partGain: GainNode | null = null;
+  /** Clarinet 3's own colour: its notes reach partGain through this filter. */
+  private clarinetPresence: BiquadFilterNode | null = null;
   private backgroundGain: GainNode | null = null;
   private metronomeGain: GainNode | null = null;
   private activeNodes = new Set<AudioScheduledSourceNode>();
@@ -116,7 +142,7 @@ export class PracticeAudioEngine {
   private failedBanks = new Set<SampleBankId>();
   private abortControllers = new Map<SampleBankId, AbortController>();
   private contextGeneration = 0;
-  private lastVolumes: { clarinet: number; background: number; metronome: number } | null = null;
+  private lastVolumes: { part: number; background: number; metronome: number } | null = null;
   private readonly decodeTimeoutMs: number;
   private schedulerTimer: number | null = null;
   private queuedEvents: NoteEvent[] = [];
@@ -163,10 +189,7 @@ export class PracticeAudioEngine {
     await this.loadRequestedBanks(events, true);
   }
 
-  /**
-   * Abort in-flight downloads for accompaniment banks not required by the
-   * active score. Clarinet is always retained because every score needs it.
-   */
+  /** Abort in-flight downloads for banks the active score does not need. */
   cancelUnusedPreloads(activeEvents: NoteEvent[] = []): void {
     const keep = this.requestedBanks(activeEvents);
     for (const [bankId, controller] of Array.from(this.abortControllers.entries())) {
@@ -197,7 +220,8 @@ export class PracticeAudioEngine {
     this.abortControllers.clear();
     this.contextGeneration += 1;
     this.context = null;
-    this.clarinetGain = null;
+    this.partGain = null;
+    this.clarinetPresence = null;
     this.backgroundGain = null;
     this.metronomeGain = null;
     this.periodicWave = null;
@@ -207,7 +231,7 @@ export class PracticeAudioEngine {
   }
 
   private requestedBanks(events: NoteEvent[]): Set<SampleBankId> {
-    const requested = new Set<SampleBankId>(["clarinet"]);
+    const requested = new Set<SampleBankId>();
     for (const event of events) {
       const bank = sampleBankFor(event);
       if (bank) requested.add(bank);
@@ -237,23 +261,23 @@ export class PracticeAudioEngine {
       compressor.connect(masterGain);
       masterGain.connect(this.context.destination);
 
-      this.clarinetGain = this.context.createGain();
+      this.partGain = this.context.createGain();
       this.backgroundGain = this.context.createGain();
       this.metronomeGain = this.context.createGain();
       if (this.lastVolumes) {
-        this.clarinetGain.gain.value = this.lastVolumes.clarinet * 1.06;
+        this.partGain.gain.value = this.lastVolumes.part * 1.06;
         this.backgroundGain.gain.value = this.lastVolumes.background * .43;
         this.metronomeGain.gain.value = this.lastVolumes.metronome * .34;
       }
 
-      // Keep the soloist centred and present without making the ensemble harsh.
-      const clarinetPresence = this.context.createBiquadFilter();
-      clarinetPresence.type = "peaking";
-      clarinetPresence.frequency.value = 1850;
-      clarinetPresence.Q.value = .75;
-      clarinetPresence.gain.value = 2.5;
-      this.clarinetGain.connect(clarinetPresence);
-      clarinetPresence.connect(compressor);
+      this.partGain.connect(compressor);
+      // Keep the clarinet soloist centred and present without making the ensemble harsh.
+      this.clarinetPresence = this.context.createBiquadFilter();
+      this.clarinetPresence.type = "peaking";
+      this.clarinetPresence.frequency.value = 1850;
+      this.clarinetPresence.Q.value = .75;
+      this.clarinetPresence.gain.value = 2.5;
+      this.clarinetPresence.connect(this.partGain);
 
       const backgroundTone = this.context.createBiquadFilter();
       backgroundTone.type = "lowpass";
@@ -270,11 +294,11 @@ export class PracticeAudioEngine {
     }
   }
 
-  setVolumes(clarinet: number, background: number, metronome: number): void {
-    this.lastVolumes = { clarinet, background, metronome };
+  setVolumes(part: number, background: number, metronome: number): void {
+    this.lastVolumes = { part, background, metronome };
     if (!this.context || (this.context.state as string) === "closed") return;
     const now = this.context.currentTime;
-    this.clarinetGain?.gain.setTargetAtTime(clarinet * 1.06, now, .025);
+    this.partGain?.gain.setTargetAtTime(part * 1.06, now, .025);
     this.backgroundGain?.gain.setTargetAtTime(background * .43, now, .025);
     this.metronomeGain?.gain.setTargetAtTime(metronome * .34, now, .02);
   }
@@ -490,12 +514,14 @@ export class PracticeAudioEngine {
 
   private scheduleNote(event: NoteEvent, when: number, duration: number): void {
     if (!this.context) return;
-    const output = event.track === "clarinet"
-      ? this.clarinetGain
+    const sampleBank = sampleBankFor(event);
+    // The clarinet colour (presence, the fallback's tone and envelope) is for Clarinet 3's own part only.
+    const clarinetSolo = event.track === "part" && sampleBank === "clarinet";
+    const output = clarinetSolo ? this.clarinetPresence
+      : event.track === "part" ? this.partGain
       : event.track === "background" ? this.backgroundGain : this.metronomeGain;
     if (!output) return;
 
-    const sampleBank = sampleBankFor(event);
     if (sampleBank && this.scheduleSampledInstrument(sampleBank, event, when, duration, output)) return;
 
     const frequency = 440 * 2 ** ((event.midi - 69) / 12);
@@ -510,10 +536,10 @@ export class PracticeAudioEngine {
       : event.instrumentFamily === "woodwind" ? 3800
       : event.instrumentFamily === "keyboard" ? 4600
       : 2600;
-    filter.frequency.value = event.track === "clarinet" ? Math.min(6200, 2800 + frequency * 4) : backgroundFilter;
-    filter.Q.value = event.track === "clarinet" ? 1.4 : event.instrumentFamily === "brass" ? 1.1 : .7;
+    filter.frequency.value = clarinetSolo ? Math.min(6200, 2800 + frequency * 4) : backgroundFilter;
+    filter.Q.value = clarinetSolo ? 1.4 : event.instrumentFamily === "brass" ? 1.1 : .7;
 
-    if (event.track === "clarinet" && this.periodicWave) {
+    if (clarinetSolo && this.periodicWave) {
       oscillator.setPeriodicWave(this.periodicWave);
     } else if (event.track === "metronome") {
       oscillator.type = "square";
@@ -532,8 +558,8 @@ export class PracticeAudioEngine {
     const backgroundAttack = event.instrumentFamily === "strings" ? .055
       : event.instrumentFamily === "brass" ? .025
       : .018;
-    const attack = event.legato ? .008 : event.track === "clarinet" ? .032 : backgroundAttack;
-    const normalRelease = event.track === "clarinet" ? .12 : event.instrumentFamily === "strings" ? .28 : .2;
+    const attack = event.legato ? .008 : clarinetSolo ? .032 : backgroundAttack;
+    const normalRelease = clarinetSolo ? .12 : event.instrumentFamily === "strings" ? .28 : .2;
     const release = Math.min(event.legato ? .045 : normalRelease, duration * .35);
     const peak = event.velocity * (event.ensembleGain ?? 1);
     envelope.gain.setValueAtTime(.0001, when);
@@ -599,8 +625,8 @@ export class PracticeAudioEngine {
     warmth.frequency.value = Math.min(definition.cutoff, definition.cutoff * .65 + event.midi * 28);
     warmth.Q.value = .3;
 
-    const attack = event.legato ? .006 : bankId === "electric-guitar" || bankId === "electric-bass" ? .006 : .014;
-    const release = Math.min(event.legato ? .06 : bankId === "timpani" ? .28 : .14, duration * .4);
+    const attack = event.legato ? .006 : definition.attack;
+    const release = Math.min(event.legato ? .06 : definition.release, duration * .4);
     const peak = Math.max(.05, event.velocity * definition.gain * (event.ensembleGain ?? 1));
     envelope.gain.setValueAtTime(.0001, when);
     envelope.gain.exponentialRampToValueAtTime(peak, when + Math.min(attack, duration * .22));

@@ -13,7 +13,7 @@ import {
   postPair,
   postPracticeStatus,
   postRetrySong,
-  postSelectClarinet,
+  postSelectPart,
   postSongAction,
   postYouTube,
   renameFolder,
@@ -30,6 +30,8 @@ import {
   defaultImportFolderId,
   folderCounts as countFolders,
   heldVisibleSongs,
+  instrumentFolders,
+  instrumentSongs,
   normalizeFoldersState,
   practiceCounts as countPractice,
   readRememberedFolder,
@@ -44,6 +46,12 @@ import {
   type SongSectionKey,
   type SongSectionMap,
 } from "../site/app/libraryFilter";
+import {
+  readRememberedInstrument,
+  withPart,
+  writeRememberedInstrument,
+  type InstrumentId,
+} from "../site/app/instruments";
 import type { DevBaseline } from "../site/app/measureCompare";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
 import { useLayoutMode } from "../site/app/useLayoutMode";
@@ -166,13 +174,14 @@ export class SongDataLruCache<T> {
 export function manifestParseSignature(manifest: SongManifest): string {
   return JSON.stringify({
     id: manifest.id,
+    instrument: manifest.instrument,
     title: manifest.title,
     bpm: manifest.bpm,
     bpmIsFallback: Boolean(manifest.bpmIsFallback),
     musicXml: manifest.musicXml ?? null,
     measureMap: manifest.measureMap ?? null,
     totalMusicXml: manifest.totalMusicXml ?? null,
-    clarinetPartId: manifest.clarinetPartId ?? null,
+    partId: manifest.partId ?? null,
     partPdf: manifest.partPdf ?? "",
     totalPdf: manifest.totalPdf ?? null,
     pageUrls: Array.isArray(manifest.pageUrls) ? manifest.pageUrls : [],
@@ -369,7 +378,8 @@ export function LibraryApp() {
   ));
   // Developer mode only: the build the server runs, shown in a corner of the library and the player.
   const [devBuild, setDevBuild] = useState<DevBuild | null>(null);
-  const [songs, setSongs] = useState<SongManifest[]>([]);
+  // Every instrument's songs and folders, as the server lists them; `songs` and `folders` below are the shown instrument's.
+  const [librarySongs, setSongs] = useState<SongManifest[]>([]);
   const [youtubeLibrary, setYouTubeLibrary] = useState<YouTubeLibrary>(emptyYouTubeLibrary);
   const [canWrite, setCanWrite] = useState(false);
   const [pairingRequired, setPairingRequired] = useState(false);
@@ -405,8 +415,14 @@ export function LibraryApp() {
   const [returnFocusSongId, setReturnFocusSongId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string; visible: boolean }>({ id: 0, text: "", visible: false });
   const [error, setError] = useState("");
-  const [folders, setFoldersState] = useState<FoldersState>(EMPTY_FOLDERS);
+  const [libraryFolders, setFoldersState] = useState<FoldersState>(EMPTY_FOLDERS);
   const [foldersError, setFoldersError] = useState("");
+  // The instrument whose library this device shows (the switch in the header).
+  const [instrument, setInstrument] = useState<InstrumentId>(() => readRememberedInstrument(libraryStorage()));
+  const instrumentRef = useRef(instrument);
+  instrumentRef.current = instrument;
+  const songs = useMemo(() => instrumentSongs(librarySongs, instrument), [instrument, librarySongs]);
+  const folders = useMemo(() => instrumentFolders(libraryFolders, instrument), [instrument, libraryFolders]);
   const [folderSelection, setFolderSelection] = useState<FolderSelection>(ALL_FOLDERS);
   // The search box text, and the query the list uses: the two differ only while an IME is composing.
   const [searchText, setSearchText] = useState("");
@@ -446,7 +462,7 @@ export function LibraryApp() {
   if (!songCacheRef.current) {
     songCacheRef.current = new SongDataLruCache<SongCacheEntry>(DEFAULT_SONG_CACHE_LIMIT);
   }
-  songsRef.current = songs;
+  songsRef.current = librarySongs;
   activeSongIdRef.current = activeSong?.manifest?.id ?? null;
 
   const invalidateSongCache = useCallback((songId: string) => {
@@ -471,8 +487,19 @@ export function LibraryApp() {
   const applyFolders = useCallback((value: unknown) => {
     const next = normalizeFoldersState(value);
     setFoldersState(next);
-    setFolderSelection((current) => validFolderSelection(current, next.folders));
+    setFolderSelection((current) => validFolderSelection(current, instrumentFolders(next, instrumentRef.current).folders));
     return next;
+  }, []);
+
+  /** Show another instrument's library.  Its folders are its own, so the view starts at 全部. */
+  const chooseInstrument = useCallback((next: InstrumentId) => {
+    if (next === instrumentRef.current) return;
+    instrumentRef.current = next;
+    writeRememberedInstrument(libraryStorage(), next);
+    setInstrument(next);
+    setFolderSelection(ALL_FOLDERS);
+    writeRememberedFolder(libraryStorage(), ALL_FOLDERS);
+    setMenuSongId(null);
   }, []);
 
   const openSongMenu = useCallback((songId: string) => {
@@ -572,7 +599,7 @@ export function LibraryApp() {
       setFoldersError(typeof data.foldersError === "string" ? data.foldersError : "");
       if (!folderRestoredRef.current) {
         folderRestoredRef.current = true;
-        setFolderSelection(readRememberedFolder(libraryStorage(), nextFolders.folders));
+        setFolderSelection(readRememberedFolder(libraryStorage(), instrumentFolders(nextFolders, instrumentRef.current).folders));
       }
       if (resortOnLoadRef.current) {
         resortOnLoadRef.current = false;
@@ -621,7 +648,8 @@ export function LibraryApp() {
       .catch(() => { if (!cancelled) setDevBuild(devBuildFromHealth(null)); });
     return () => { cancelled = true; };
   }, [devMode]);
-  const hasBusySong = useMemo(() => songs.some((song) => BUSY_SONG_STATUSES.has(song.status)), [songs]);
+  // Every instrument's songs: one still being recognized keeps the list refreshing whichever library shows.
+  const hasBusySong = useMemo(() => librarySongs.some((song) => BUSY_SONG_STATUSES.has(song.status)), [librarySongs]);
   useEffect(() => {
     if (!hasBusySong) return;
     const timer = window.setInterval(() => void refreshSongs(), 2500);
@@ -633,7 +661,7 @@ export function LibraryApp() {
     options?: { signal?: AbortSignal; isCurrent?: () => boolean },
   ): Promise<PracticeSongData | null> => {
     if (!manifest.musicXml || !["review", "confirmed"].includes(manifest.status)) {
-      throw new Error("這份譜尚未完成 Clarinet 3 辨識");
+      throw new Error(withPart("這份譜尚未完成{part}辨識", manifest.instrument));
     }
     const isCurrent = options?.isCurrent ?? (() => true);
     const musicXmlUrl = resolveSongAssetUrl(manifest.id, manifest.musicXml);
@@ -799,11 +827,14 @@ export function LibraryApp() {
     initialHashAppliedRef.current = true;
     const targetId = readSongHash();
     if (!targetId) return;
-    const match = songs.find((song) => (
+    // A link to a song opens it whichever instrument's library is showing, and shows that library.
+    const match = librarySongs.find((song) => (
       song.id === targetId && Boolean(song.musicXml) && ["review", "confirmed"].includes(song.status)
     ));
-    if (match) void openImportedSong(match);
-  }, [libraryLoaded, openImportedSong, pairingRequired, songs]);
+    if (!match) return;
+    chooseInstrument(match.instrument);
+    void openImportedSong(match);
+  }, [chooseInstrument, libraryLoaded, librarySongs, openImportedSong, pairingRequired]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -820,6 +851,7 @@ export function LibraryApp() {
       ));
       cancelPendingOpen();
       if (match) {
+        chooseInstrument(match.instrument);
         void openImportedSong(match);
       } else {
         setActiveSong(null);
@@ -831,7 +863,7 @@ export function LibraryApp() {
       window.removeEventListener?.("hashchange", handleHashChange);
       window.removeEventListener?.("popstate", handleHashChange);
     };
-  }, [cancelPendingOpen, openImportedSong]);
+  }, [cancelPendingOpen, chooseInstrument, openImportedSong]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -871,14 +903,14 @@ export function LibraryApp() {
     try {
       const folderId = importFolderId && folders.folders.some((folder) => folder.id === importFolderId) ? importFolderId : null;
       const folderName = folders.folders.find((folder) => folder.id === folderId)?.name;
-      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget), folderId);
+      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget), instrument, folderId);
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "新增失敗"));
       if (result?.youtubeLibrary) setYouTubeLibrary(normalizeYouTubeLibrary(result.youtubeLibrary));
       closeImportModal();
       showToast(result?.existing
         ? (folderName ? `這份譜已經在曲庫裡，已放進「${folderName}」` : "這份譜已經在曲庫裡")
-        : (folderName ? `已加入「${folderName}」，PC 正在辨識 Clarinet 3` : "已加入曲庫，PC 正在辨識 Clarinet 3"));
+        : `${folderName ? `已加入「${folderName}」` : "已加入曲庫"}，${withPart("PC 正在辨識{part}", instrument)}`);
       // A new song is sorted into place rather than appended after the held cards.
       resortOnLoadRef.current = true;
       await refreshSongs();
@@ -1046,9 +1078,9 @@ export function LibraryApp() {
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法匯入總譜"));
       invalidateSongCache(manifest.id);
-      showToast(result?.clarinetPartId
+      showToast(result?.partId
         ? `已為「${manifest.title}」加入總譜背景`
-        : "總譜已匯入；請再選擇總譜裡的 Clarinet 3 聲部");
+        : withPart("總譜已匯入；請再選擇總譜裡的{part}聲部", manifest.instrument));
       await refreshSongs();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "無法匯入總譜");
@@ -1058,20 +1090,21 @@ export function LibraryApp() {
     }
   };
 
-  const selectClarinetPart = (manifest: SongManifest, partId: string) => {
-    if (!partId || partId === manifest.clarinetPartId) return Promise.resolve();
+  /** Choose which part of the full score is the song's own, so the background leaves it out. */
+  const selectPart = (manifest: SongManifest, partId: string) => {
+    if (!partId || partId === manifest.partId) return Promise.resolve();
     return runSongAction(
       manifest.id,
-      "正在設定 Clarinet 3 聲部…",
+      withPart("正在設定{part}聲部…", manifest.instrument),
       () => {
         invalidateSongCache(manifest.id);
-        return postSelectClarinet<{ error?: string }>(manifest.id, partId);
+        return postSelectPart<{ error?: string }>(manifest.id, partId);
       },
       () => {
         invalidateSongCache(manifest.id);
-        return `已設定「${manifest.title}」的 Clarinet 3 聲部，播放時不會重複`;
+        return `已設定「${manifest.title}」${withPart("的{part}聲部，播放時不會重複", manifest.instrument)}`;
       },
-      "無法設定 Clarinet 3 聲部",
+      withPart("無法設定{part}聲部", manifest.instrument),
     );
   };
 
@@ -1107,7 +1140,7 @@ export function LibraryApp() {
   const assignments = folders.assignments;
   const folderList = folders.folders;
   const listFilter = useMemo(() => ({ folder: folderSelection, practice: practiceFilter, query: searchQuery }), [folderSelection, practiceFilter, searchQuery]);
-  const listKey = `${folderSelection}\n${practiceFilter}\n${searchQuery}`;
+  const listKey = `${instrument}\n${folderSelection}\n${practiceFilter}\n${searchQuery}`;
   // BUG-4: the cards stay where they are while the filter is unchanged, so a practice-status or folder
   // change on a card moves no card. A new folder, pill or search (a new listKey), an import and a reload
   // sort the list again; heldOrder is then re-taken from that sort by the effect below.
@@ -1236,7 +1269,7 @@ export function LibraryApp() {
     const form = event.currentTarget;
     const name = folderNameField(form);
     if (!name) { setFolderDialogMessage(""); setFolderDialogError("請輸入資料夾名稱"); return; }
-    const created = await runFolderRequest(() => createFolder<FoldersState & { error?: string }>(name), () => `已建立「${name}」`, "無法建立資料夾");
+    const created = await runFolderRequest(() => createFolder<FoldersState & { error?: string }>(name, instrument), () => `已建立「${name}」`, "無法建立資料夾");
     if (!created) return;
     form.reset();
     const list = manageListRef.current;
@@ -1270,7 +1303,7 @@ export function LibraryApp() {
     const to = from + step;
     if (from < 0 || to < 0 || to >= ids.length) return;
     [ids[from], ids[to]] = [ids[to], ids[from]];
-    void runFolderRequest(() => reorderFolders<FoldersState & { error?: string }>(ids), () => "", "無法調整順序");
+    void runFolderRequest(() => reorderFolders<FoldersState & { error?: string }>(ids, instrument), () => "", "無法調整順序");
   };
 
   // One place decides whether the screen is busy, so no async path can leave
@@ -1354,6 +1387,8 @@ export function LibraryApp() {
     <ErrorBoundary>
       <main className="library-app" data-layout={layoutMode}>
       <LibraryHeader
+        instrument={instrument}
+        onInstrumentChange={chooseInstrument}
         pairingCode={pairingCode}
         canWrite={canWrite}
         busy={anyTaskRunning}
@@ -1465,7 +1500,7 @@ export function LibraryApp() {
         )}
 
         {libraryLoaded && !pairingRequired && sections.length === 0 && <div className="song-grid">
-          {!songs.length && <LibraryEmptyLibraryCard canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
+          {!songs.length && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
           {songs.length > 0 && !visibleSongs.length && (
             <LibraryNoMatchCard
@@ -1500,6 +1535,7 @@ export function LibraryApp() {
 
       {showImport && (
         <LibraryImportDialog
+          instrument={instrument}
           importing={importing}
           readingPdf={readingPdf}
           sourcePageCount={sourcePageCount}
@@ -1539,7 +1575,7 @@ export function LibraryApp() {
           onPracticeStatus={(status) => { closeSongMenu(menuSong.id); void setPracticeStatus(menuSong, status); }}
           onFolderChange={(folderId) => { closeSongMenu(menuSong.id); void moveSongToFolder(menuSong, folderId); }}
           onReviewScore={() => { closeSongMenu(menuSong.id); setReviewScore(menuSong); }}
-          onSelectPart={(partId) => { closeSongMenu(menuSong.id); void selectClarinetPart(menuSong, partId); }}
+          onSelectPart={(partId) => { closeSongMenu(menuSong.id); void selectPart(menuSong, partId); }}
           onImportBackground={(file) => { closeSongMenu(menuSong.id); void importBackground(menuSong, file); }}
           onCancel={() => { closeSongMenu(menuSong.id); void manageSong(menuSong, "cancel"); }}
           onRetry={() => { closeSongMenu(menuSong.id); void retrySong(menuSong); }}

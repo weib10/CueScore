@@ -10,6 +10,7 @@ import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
+import { INSTRUMENTS, type InstrumentId } from "./instruments";
 import { LocalTransportCard } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
 import { measureBoxes, printedNumbers, type DevBoxLayer } from "./measureBoxes";
@@ -39,7 +40,7 @@ import { TotalScoreReview } from "./TotalScoreReview";
 import { normalizePracticeStatus, type PracticeStatus } from "./practiceStatus";
 import {
   backgroundEvents,
-  clarinetEvents,
+  partEvents,
   measureRects,
   metronomeEvents,
   testSong,
@@ -67,6 +68,8 @@ export type PracticeSongData = {
     songId: string;
     title: string;
     subtitle: string;
+    /** The part being practised: it names the part's mix slider and picks nothing else here. */
+    instrument: InstrumentId;
     bpm: number;
     scoreTempoAvailable?: boolean;
     totalBeats: number;
@@ -81,7 +84,7 @@ export type PracticeSongData = {
   };
   timeline: MeasureOccurrence[];
   measureRects: MeasureRect[];
-  clarinetEvents: NoteEvent[];
+  partEvents: NoteEvent[];
   backgroundEvents: NoteEvent[];
   metronomeEvents: NoteEvent[];
 };
@@ -139,7 +142,7 @@ const defaultSongData: PracticeSongData = {
   song: { ...testSong, hasBackground: true, practiceStatus: "practicing" },
   timeline,
   measureRects,
-  clarinetEvents,
+  partEvents,
   backgroundEvents,
   metronomeEvents,
 };
@@ -222,13 +225,15 @@ export function PracticePlayer({
   devBuild = null,
   devBaseline = null,
 }: PracticePlayerProps) {
-  const { song, timeline, measureRects, clarinetEvents, backgroundEvents, metronomeEvents } = data;
+  const { song, timeline, measureRects, partEvents, backgroundEvents, metronomeEvents } = data;
+  const instrument = INSTRUMENTS[song.instrument];
+  const recognizedSubtitle = `${instrument.subtitle} · 辨識五線譜`;
   const idPrefix = useId();
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
   const hasRecognizedScore = devMode && Boolean(song.musicXml?.trim());
   const allEvents = useMemo(
-    () => [...clarinetEvents, ...backgroundEvents, ...metronomeEvents],
-    [clarinetEvents, backgroundEvents, metronomeEvents],
+    () => [...partEvents, ...backgroundEvents, ...metronomeEvents],
+    [partEvents, backgroundEvents, metronomeEvents],
   );
   const engineRef = useRef<PracticeAudioEngine | null>(null);
   const youtubeRef = useRef<YouTubePlayerHandle | null>(null);
@@ -250,7 +255,7 @@ export function PracticePlayer({
   const metronomeRequest = useRef(0);
   const metronomeActiveRef = useRef(false);
   const metronomeSettingsRef = useRef<MetronomeSettings | null>(null);
-  const lastClarinetVolumeRef = useRef(1);
+  const lastPartVolumeRef = useRef(1);
   const lastBackgroundVolumeRef = useRef(defaultBackgroundVolume);
   const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
@@ -274,7 +279,7 @@ export function PracticePlayer({
   const [youtubePlaying, setYouTubePlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
   const [speed, setSpeed] = useState(1);
-  const [clarinetVolume, setClarinetVolume] = useState(1);
+  const [partVolume, setPartVolume] = useState(1);
   const [backgroundVolume, setBackgroundVolume] = useState(defaultBackgroundVolume);
   const [metronomeOn, setMetronomeOn] = useState(false);
   const [metronomeSession, setMetronomeSession] = useState<{ songId: string; settings: MetronomeSettings } | null>(null);
@@ -417,16 +422,16 @@ export function PracticePlayer({
   }, [backgroundEvents, currentOccurrence]);
 
   const saveSettings = useCallback((next?: Partial<{
-    speed: number; playbackBpm: number; clarinetVolume: number; backgroundVolume: number;
+    speed: number; playbackBpm: number; partVolume: number; backgroundVolume: number;
     metronomeOn: boolean; displayMode: DisplayMode | null;
   }>) => {
     // displayMode is the person's choice only (null when they have not made one), never the screen's default.
     const value = {
-      version: practiceSettingsVersion, speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn,
+      version: practiceSettingsVersion, speed, playbackBpm, partVolume, backgroundVolume, metronomeOn,
       displayMode: displayModeChoice, ...next,
     };
     localStorage.setItem(`practice-settings:${song.songId}`, JSON.stringify(value));
-  }, [speed, playbackBpm, clarinetVolume, backgroundVolume, metronomeOn, displayModeChoice, song.songId]);
+  }, [speed, playbackBpm, partVolume, backgroundVolume, metronomeOn, displayModeChoice, song.songId]);
 
   useEffect(() => {
     try {
@@ -445,9 +450,11 @@ export function PracticePlayer({
       const nextSpeed = boundedPlaybackBpm(savedBpm, song.bpm) / Math.max(1, song.bpm);
       setSpeed(nextSpeed);
       speedRef.current = nextSpeed;
-      if (typeof value.clarinetVolume === "number") {
-        setClarinetVolume(value.clarinetVolume);
-        if (value.clarinetVolume > 0) lastClarinetVolumeRef.current = value.clarinetVolume;
+      // Settings saved before songs had an instrument call the part's volume clarinetVolume.
+      const savedPartVolume = typeof value.partVolume === "number" ? value.partVolume : value.clarinetVolume;
+      if (typeof savedPartVolume === "number") {
+        setPartVolume(savedPartVolume);
+        if (savedPartVolume > 0) lastPartVolumeRef.current = savedPartVolume;
       }
       if (typeof value.backgroundVolume === "number") {
         setBackgroundVolume(value.backgroundVolume);
@@ -520,10 +527,10 @@ export function PracticePlayer({
     } finally {
       if (downloading) { audioLoadingRef.current = false; setAudioLoading(false); }
     }
-    engine.setVolumes(clarinetVolume, backgroundVolume, metronomeOn ? 1 : 0);
+    engine.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
     setAudioReady(true);
     return engine;
-  }, [allEvents, clarinetVolume, backgroundVolume, metronomeOn]);
+  }, [allEvents, partVolume, backgroundVolume, metronomeOn]);
 
   useEffect(() => {
     // Warm the instrument samples while the score is being read, so the first
@@ -568,10 +575,10 @@ export function PracticePlayer({
     const engine = await ensureEngine();
     if (request !== scorePlayRequest.current) return false;
     const stopBeat = loopRef.current.end ?? song.totalBeats;
-    engine.setVolumes(clarinetVolume, backgroundVolume, metronomeOn ? 1 : 0);
+    engine.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
     await engine.play({ bpm: song.bpm, speed: nextSpeed, startBeat: beat, stopBeat, events: allEvents, tempoMap: song.tempoMap });
     return request === scorePlayRequest.current;
-  }, [allEvents, backgroundVolume, clarinetVolume, ensureEngine, metronomeOn, song.bpm, song.tempoMap, song.totalBeats]);
+  }, [allEvents, backgroundVolume, partVolume, ensureEngine, metronomeOn, song.bpm, song.tempoMap, song.totalBeats]);
 
   const animate = useCallback(function tick() {
     const engine = engineRef.current;
@@ -916,15 +923,15 @@ export function PracticePlayer({
     }
   };
 
-  const toggleClarinetMute = () => {
-    if (clarinetVolume > 0) {
-      lastClarinetVolumeRef.current = clarinetVolume;
-      setClarinetVolume(0);
-      saveSettings({ clarinetVolume: 0 });
+  const togglePartMute = () => {
+    if (partVolume > 0) {
+      lastPartVolumeRef.current = partVolume;
+      setPartVolume(0);
+      saveSettings({ partVolume: 0 });
     } else {
-      const restored = lastClarinetVolumeRef.current > 0 ? lastClarinetVolumeRef.current : 1;
-      setClarinetVolume(restored);
-      saveSettings({ clarinetVolume: restored });
+      const restored = lastPartVolumeRef.current > 0 ? lastPartVolumeRef.current : 1;
+      setPartVolume(restored);
+      saveSettings({ partVolume: restored });
     }
   };
 
@@ -1019,10 +1026,10 @@ export function PracticePlayer({
     writeStoredZoom(zoom);
   };
 
-  const changeClarinetVolume = (value: number) => {
-    if (value > 0) lastClarinetVolumeRef.current = value;
-    setClarinetVolume(value);
-    saveSettings({ clarinetVolume: value });
+  const changePartVolume = (value: number) => {
+    if (value > 0) lastPartVolumeRef.current = value;
+    setPartVolume(value);
+    saveSettings({ partVolume: value });
   };
 
   const changeBackgroundVolume = (value: number) => {
@@ -1033,7 +1040,7 @@ export function PracticePlayer({
 
   const toggleScoreMetronome = () => {
     const next = !metronomeOn; setMetronomeOn(next); saveSettings({ metronomeOn: next });
-    engineRef.current?.setVolumes(clarinetVolume, backgroundVolume, next ? 1 : 0);
+    engineRef.current?.setVolumes(partVolume, backgroundVolume, next ? 1 : 0);
   };
 
   const handleYouTubeReady = ({ duration, rates, title }: { duration: number; rates: number[]; title: string }) => {
@@ -1059,8 +1066,8 @@ export function PracticePlayer({
   };
 
   useEffect(() => {
-    engineRef.current?.setVolumes(clarinetVolume, backgroundVolume, metronomeOn ? 1 : 0);
-  }, [clarinetVolume, backgroundVolume, metronomeOn]);
+    engineRef.current?.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
+  }, [partVolume, backgroundVolume, metronomeOn]);
 
   useEffect(() => () => {
     scorePlayRequest.current++;
@@ -1242,6 +1249,7 @@ export function PracticePlayer({
           </ScoreHeader>
           <ScoreToolbar
             subtitle={song.subtitle}
+            recognizedSubtitle={recognizedSubtitle}
             scoreView={scoreView}
             hasRecognizedScore={hasRecognizedScore}
             totalPdfUrl={song.totalPdfUrl}
@@ -1334,6 +1342,7 @@ export function PracticePlayer({
           <div className="drawer-panel" data-panel="mix" {...drawerPanelProps("mix")}>
           <LocalTransportCard
             idPrefix={idPrefix}
+            partLabel={instrument.label}
             currentOccurrence={currentOccurrence}
             currentBeat={currentBeat}
             totalBeats={song.totalBeats}
@@ -1357,14 +1366,15 @@ export function PracticePlayer({
 
           <MixCard
             idPrefix={idPrefix}
-            clarinetVolume={clarinetVolume}
+            instrument={instrument.id}
+            partVolume={partVolume}
             backgroundVolume={backgroundVolume}
             hasBackground={song.hasBackground}
             automaticLead={automaticLead}
             metronomeOn={metronomeOn}
-            onClarinetVolumeChange={changeClarinetVolume}
+            onPartVolumeChange={changePartVolume}
             onBackgroundVolumeChange={changeBackgroundVolume}
-            onToggleClarinetMute={toggleClarinetMute}
+            onTogglePartMute={togglePartMute}
             onToggleBackgroundMute={toggleBackgroundMute}
             onToggleMetronome={toggleScoreMetronome}
           />
@@ -1442,6 +1452,7 @@ export function PracticePlayer({
               onChangePracticeStatus={canManageLibrary && onPracticeStatusChange ? changePracticeStatus : undefined}
               practiceStatusError={practiceStatusError}
               subtitle={song.subtitle}
+              recognizedSubtitle={recognizedSubtitle}
               scoreView={scoreView}
               hasRecognizedScore={hasRecognizedScore}
               totalPdfUrl={song.totalPdfUrl}

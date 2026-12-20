@@ -1,4 +1,5 @@
-export type TrackName = "clarinet" | "background" | "metronome";
+/** "part" is the song's own part (the instrument being practised), "background" the rest of the full score. */
+export type TrackName = "part" | "background" | "metronome";
 
 export type InstrumentFamily =
   | "woodwind"
@@ -104,7 +105,7 @@ function triad(root: number): number[] {
   return [root, root + (minor ? 3 : 4), root + 7];
 }
 
-export const clarinetEvents: NoteEvent[] = [];
+export const partEvents: NoteEvent[] = [];
 export const backgroundEvents: NoteEvent[] = [];
 export const metronomeEvents: NoteEvent[] = [];
 
@@ -112,12 +113,14 @@ timeline.forEach((occurrence, occurrenceIndex) => {
   const printedIndex = occurrence.printedNumber - 1;
   let cursor = occurrence.startBeat;
   writtenMelody[printedIndex].forEach(([writtenMidi, durationBeats]) => {
-    clarinetEvents.push({
+    partEvents.push({
       startBeat: cursor,
       durationBeats,
       midi: writtenMidi - 2,
       velocity: .78,
-      track: "clarinet",
+      track: "part",
+      instrumentFamily: "woodwind",
+      midiProgram: 72,
     });
     cursor += durationBeats;
   });
@@ -157,6 +160,7 @@ export const testSong = {
   songId: "gate2-human-verified-v1",
   title: "播放核心測試曲",
   subtitle: "Clarinet 3 in B♭ · 人工確認測試資料",
+  instrument: "clarinet3" as const,
   bpm: 84,
   totalBeats: timeline[timeline.length - 1].endBeat,
   tempoMap: [{ beat: 0, bpm: 84 }],

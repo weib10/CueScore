@@ -1,4 +1,5 @@
 import type { LibraryFolder } from "../site/app/apiClient";
+import { withPart } from "../site/app/instruments";
 import { BUSY_SONG_STATUSES } from "../site/app/libraryFilter";
 import { normalizePracticeStatus, practiceStatusLabel, type PracticeStatus } from "../site/app/practiceStatus";
 import type { SongManifest } from "./songParser";
@@ -79,7 +80,7 @@ export function LibrarySongCard({
     pageCount > 0 ? `${pageCount} 頁` : null,
     song.totalMusicXml ? "有總譜" : null,
   ].filter((part): part is string => Boolean(part));
-  const needsPart = canWrite && Boolean(song.totalMusicXml) && Boolean(song.detectedParts?.length) && !song.clarinetPartId;
+  const needsPart = canWrite && Boolean(song.totalMusicXml) && Boolean(song.detectedParts?.length) && !song.partId;
   // What the song is doing is told only when it is not simply ready.
   const note = busy || failed || !song.musicXml ? song.statusText : "";
   const hasMenu = canWrite || Boolean(song.totalPdf);
@@ -98,7 +99,7 @@ export function LibrarySongCard({
         {metaParts.length > 0 && <p className="song-row-meta">{metaParts.join(" · ")}</p>}
         {note && <p className={`song-row-note${failed ? " is-error" : ""}`}>{note}</p>}
         {song.error && <p className="song-row-note is-error song-error">{song.error}</p>}
-        {needsPart && <p className="song-row-note is-warning">請在「⋯」選單選出總譜裡的 Clarinet 3 聲部</p>}
+        {needsPart && <p className="song-row-note is-warning">{withPart("請在「⋯」選單選出總譜裡的{part}聲部", song.instrument)}</p>}
         {busy && <div className="processing-line"><span /></div>}
       </div>
       {chip && <span className={`song-status ${chip.tone}`}>{chip.label}</span>}

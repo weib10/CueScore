@@ -12,6 +12,8 @@ type PracticeScorePanelProps = {
   onChangePracticeStatus?: (status: PracticeStatus) => void;
   practiceStatusError: string;
   subtitle: string;
+  /** The title while the recognized score shows. */
+  recognizedSubtitle: string;
   scoreView: ScoreView;
   hasRecognizedScore: boolean;
   totalPdfUrl?: string;
@@ -39,6 +41,7 @@ export function PracticeScorePanel({
   onChangePracticeStatus,
   practiceStatusError,
   subtitle,
+  recognizedSubtitle,
   scoreView,
   hasRecognizedScore,
   totalPdfUrl,
@@ -79,7 +82,7 @@ export function PracticeScorePanel({
           <span>{hasRecognizedScore ? "樂譜來源" : "樂譜"}</span>
           {hasRecognizedScore && <small>{recognized ? "辨識樂譜草稿" : "原始分部譜"}</small>}
         </div>
-        <p className="drawer-score-title">{recognized ? "Clarinet 3 in B♭ · 辨識五線譜" : subtitle}</p>
+        <p className="drawer-score-title">{recognized ? recognizedSubtitle : subtitle}</p>
         {hasRecognizedScore && (
           <div className="segmented drawer-segmented" role="group" aria-label="樂譜來源切換">
             <button

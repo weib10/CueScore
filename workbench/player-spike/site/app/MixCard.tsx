@@ -1,28 +1,33 @@
+import { INSTRUMENTS, withPart, type InstrumentId } from "./instruments";
+
 type MixCardProps = {
   idPrefix: string;
-  clarinetVolume: number;
+  /** The part being practised; it names the first slider. */
+  instrument: InstrumentId;
+  partVolume: number;
   backgroundVolume: number;
   hasBackground?: boolean;
   automaticLead: string | null;
   metronomeOn: boolean;
-  onClarinetVolumeChange: (volume: number) => void;
+  onPartVolumeChange: (volume: number) => void;
   onBackgroundVolumeChange: (volume: number) => void;
-  onToggleClarinetMute: () => void;
+  onTogglePartMute: () => void;
   onToggleBackgroundMute: () => void;
   onToggleMetronome: () => void;
 };
 
-/** Score mix: Clarinet 3 and ensemble volume with mute, the automatic lead, and the score metronome. Holds no state. */
+/** Score mix: the part's and the ensemble's volume with mute, the automatic lead, and the score metronome. Holds no state. */
 export function MixCard({
   idPrefix,
-  clarinetVolume,
+  instrument,
+  partVolume,
   backgroundVolume,
   hasBackground,
   automaticLead,
   metronomeOn,
-  onClarinetVolumeChange,
+  onPartVolumeChange,
   onBackgroundVolumeChange,
-  onToggleClarinetMute,
+  onTogglePartMute,
   onToggleBackgroundMute,
   onToggleMetronome,
 }: MixCardProps) {
@@ -31,26 +36,26 @@ export function MixCard({
       <div className="section-heading"><span>樂譜混音</span><small>播放中可調整</small></div>
       <div className="slider-row">
         <div className="slider-head">
-          <label htmlFor={`${idPrefix}-clarinet-volume`}><b className="track-dot clarinet" />Clarinet 3</label>
+          <label htmlFor={`${idPrefix}-part-volume`}><b className="track-dot part" />{INSTRUMENTS[instrument].label}</label>
           <button
             type="button"
-            className={`mute-button${clarinetVolume === 0 ? " is-muted" : ""}`}
-            aria-pressed={clarinetVolume === 0}
-            aria-label={clarinetVolume === 0 ? "取消靜音 Clarinet 3" : "靜音 Clarinet 3"}
-            onClick={onToggleClarinetMute}
-          >{clarinetVolume === 0 ? "已靜音" : "靜音"}</button>
-          <output>{Math.round(clarinetVolume * 100)}%</output>
+            className={`mute-button${partVolume === 0 ? " is-muted" : ""}`}
+            aria-pressed={partVolume === 0}
+            aria-label={withPart(partVolume === 0 ? "取消靜音{part}" : "靜音{part}", instrument)}
+            onClick={onTogglePartMute}
+          >{partVolume === 0 ? "已靜音" : "靜音"}</button>
+          <output>{Math.round(partVolume * 100)}%</output>
         </div>
         <input
-          id={`${idPrefix}-clarinet-volume`}
-          name="clarinetVolume"
+          id={`${idPrefix}-part-volume`}
+          name="partVolume"
           type="range"
           min="0"
           max="1"
           step=".01"
-          value={clarinetVolume}
-          aria-label="Clarinet 3 音量"
-          onChange={(event) => onClarinetVolumeChange(Number(event.target.value))}
+          value={partVolume}
+          aria-label={withPart("{part}音量", instrument)}
+          onChange={(event) => onPartVolumeChange(Number(event.target.value))}
         />
       </div>
       {hasBackground ? (

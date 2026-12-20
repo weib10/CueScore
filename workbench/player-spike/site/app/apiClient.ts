@@ -3,15 +3,19 @@
  * function per endpoint.  Adding an endpoint means adding one small function
  * that calls `requestJson` (or `fetchSongAsset` for static files).
  *
- * This module has no imports on purpose: the library UI (portable-src) imports
- * from site/app, never the other way around, so response shapes are supplied
- * by the caller as type parameters.
+ * This module has no run-time imports on purpose: the library UI (portable-src)
+ * imports from site/app, never the other way around, so response shapes are
+ * supplied by the caller as type parameters.
  */
+import type { InstrumentId } from "./instruments";
 
 export type ApiErrorBody = { error?: string };
 
-/** One library folder as the server stores it (ids are made by the server, 16 hex characters). */
-export type LibraryFolder = { id: string; name: string; createdAt: string };
+/**
+ * One library folder as the server stores it (ids are made by the server, 16 hex characters).
+ * Each instrument has its own folders, and a song only goes into a folder of its own instrument.
+ */
+export type LibraryFolder = { id: string; name: string; createdAt: string; instrument: InstrumentId };
 
 /**
  * The server's normalized folder state.  `folders` is in display order; `assignments`
@@ -86,10 +90,12 @@ export const fetchSongs = <T>() => requestJson<T>("/api/songs", { cache: "no-sto
 export const postPair = <T>(code: string) => postJson<T>("/api/pair", { code });
 
 /**
- * POST /api/import: add a score.  `body` is the import form's FormData.  `folderId`
- * puts the song in that folder; leave it out (or null) to send the form unchanged.
+ * POST /api/import: add a score of `instrument`.  `body` is the import form's FormData.
+ * `folderId` puts the song in that folder (one of the instrument's); leave it out (or null)
+ * for none.
  */
-export function postImport<T>(body: FormData, folderId?: string | null) {
+export function postImport<T>(body: FormData, instrument: InstrumentId, folderId?: string | null) {
+  body.set("instrument", instrument);
   if (folderId) body.set("folderId", folderId);
   return requestJson<T>("/api/import", { method: "POST", body });
 }
@@ -114,13 +120,15 @@ export const postImportBackground = <T>(songId: string, body: FormData) => (
   requestJson<T>(`/api/songs/${songId}/import-background`, { method: "POST", body })
 );
 
-/** POST /api/songs/<id>/select-clarinet: choose the Clarinet 3 part in the full score. */
-export const postSelectClarinet = <T>(songId: string, partId: string) => (
-  postJson<T>(`/api/songs/${songId}/select-clarinet`, { partId })
+/** POST /api/songs/<id>/select-part: choose which part of the full score is the song's own part. */
+export const postSelectPart = <T>(songId: string, partId: string) => (
+  postJson<T>(`/api/songs/${songId}/select-part`, { partId })
 );
 
-/** POST /api/folders/create: add a folder at the end of the list. */
-export const createFolder = <T = FoldersState>(name: string) => postJson<T>("/api/folders/create", { name });
+/** POST /api/folders/create: add a folder of `instrument` at the end of the list. */
+export const createFolder = <T = FoldersState>(name: string, instrument: InstrumentId) => (
+  postJson<T>("/api/folders/create", { name, instrument })
+);
 
 /** POST /api/folders/<id>/rename. */
 export const renameFolder = <T = FoldersState>(folderId: string, name: string) => (
@@ -130,8 +138,13 @@ export const renameFolder = <T = FoldersState>(folderId: string, name: string) =
 /** POST /api/folders/<id>/delete: removes the folder and its assignments, never a song. */
 export const deleteFolder = <T = FoldersState>(folderId: string) => postJson<T>(`/api/folders/${folderId}/delete`, {});
 
-/** POST /api/folders/reorder: `ids` must be every existing folder id, in the new order. */
-export const reorderFolders = <T = FoldersState>(ids: string[]) => postJson<T>("/api/folders/reorder", { ids });
+/**
+ * POST /api/folders/reorder: `ids` must be every folder id of `instrument`, in the new order;
+ * the other instruments' folders keep their places.
+ */
+export const reorderFolders = <T = FoldersState>(ids: string[], instrument: InstrumentId) => (
+  postJson<T>("/api/folders/reorder", { ids, instrument })
+);
 
 /** POST /api/songs/<id>/folder: move a song into a folder, or to unfiled with null. */
 export const setSongFolder = <T = FoldersState>(songId: string, folderId: string | null) => (

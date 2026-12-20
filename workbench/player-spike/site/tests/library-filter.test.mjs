@@ -4,8 +4,8 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 
-// Compile practiceStatus.ts and libraryFilter.ts for real (type-only imports vanish,
-// "./practiceStatus" resolves to the compiled module).
+// Compile practiceStatus.ts, instruments.ts and libraryFilter.ts for real (type-only imports vanish,
+// "./practiceStatus" and "./instruments" resolve to the compiled modules).
 async function loadLibraryFilter() {
   const context = vm.createContext({});
   const compile = async (file) => {
@@ -20,10 +20,15 @@ async function loadLibraryFilter() {
   const practiceModule = new vm.SourceTextModule(practice.javascript, { context, identifier: practice.url.href });
   await practiceModule.link(() => { throw new Error("practiceStatus.ts must not import anything"); });
   await practiceModule.evaluate();
+  const instruments = await compile("instruments.ts");
+  const instrumentsModule = new vm.SourceTextModule(instruments.javascript, { context, identifier: instruments.url.href });
+  await instrumentsModule.link(() => { throw new Error("instruments.ts must not import anything at run time"); });
+  await instrumentsModule.evaluate();
   const filter = await compile("libraryFilter.ts");
   const filterModule = new vm.SourceTextModule(filter.javascript, { context, identifier: filter.url.href });
   await filterModule.link((specifier) => {
     if (specifier === "./practiceStatus") return practiceModule;
+    if (specifier === "./instruments") return instrumentsModule;
     throw new Error(`Unexpected import in libraryFilter.ts: ${specifier}`);
   });
   await filterModule.evaluate();
@@ -328,14 +333,46 @@ test("normalizeFoldersState: keeps well-formed folders and assignments, drops th
   assert.deepEqual(plain(lib.normalizeFoldersState({ folders: "x", assignments: [] })), { folders: [], assignments: {} });
   const state = lib.normalizeFoldersState({
     schemaVersion: 1,
-    folders: [FOLDERS[0], null, { id: 5, name: "bad" }, { id: FOLDER_B, name: "獨奏" }],
+    folders: [
+      FOLDERS[0], null, { id: 5, name: "bad" }, { id: FOLDER_B, name: "獨奏" },
+      { id: "cccccccccccccccc", name: "弦樂", instrument: "cello" },
+      { id: "dddddddddddddddd", name: "怪", instrument: "kazoo" },
+    ],
     assignments: { s1: FOLDER_A, s2: 7, s3: "" },
   });
+  // A folder without a known instrument is a Clarinet 3 folder, as on the server.
   assert.deepEqual(plain(state), {
     schemaVersion: 1,
-    folders: [FOLDERS[0], { id: FOLDER_B, name: "獨奏", createdAt: "" }],
+    folders: [
+      { ...FOLDERS[0], instrument: "clarinet3" },
+      { id: FOLDER_B, name: "獨奏", createdAt: "", instrument: "clarinet3" },
+      { id: "cccccccccccccccc", name: "弦樂", createdAt: "", instrument: "cello" },
+      { id: "dddddddddddddddd", name: "怪", createdAt: "", instrument: "clarinet3" },
+    ],
     assignments: { s1: FOLDER_A },
   });
+});
+
+test("instrumentSongs and instrumentFolders: one instrument's library, a song without an instrument being Clarinet 3", () => {
+  const songs = [
+    { id: "c1", title: "單簧管曲" },
+    { id: "v1", title: "大提琴曲", instrument: "cello" },
+    { id: "c2", title: "另一首", instrument: "clarinet3" },
+  ];
+  assert.deepEqual(ids(lib.instrumentSongs(songs, "clarinet3")), ["c1", "c2"]);
+  assert.deepEqual(ids(lib.instrumentSongs(songs, "cello")), ["v1"]);
+  const state = lib.normalizeFoldersState({
+    folders: [
+      { id: FOLDER_A, name: "合奏", instrument: "clarinet3" },
+      { id: "cccccccccccccccc", name: "弦樂", instrument: "cello" },
+      { id: FOLDER_B, name: "獨奏" },
+    ],
+    assignments: { c1: FOLDER_A, v1: "cccccccccccccccc" },
+  });
+  const cello = lib.instrumentFolders(state, "cello");
+  assert.deepEqual(plain(cello.folders.map((folder) => folder.id)), ["cccccccccccccccc"]);
+  assert.deepEqual(plain(cello.assignments), plain(state.assignments));
+  assert.deepEqual(plain(lib.instrumentFolders(state, "clarinet3").folders.map((folder) => folder.id)), [FOLDER_A, FOLDER_B]);
 });
 
 test("songSectionKey: songs being processed form their own group, the rest follow their practice status", () => {

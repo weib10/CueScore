@@ -5,6 +5,8 @@ type DisplayMode = "page" | "continuous";
 
 type ScoreToolbarProps = {
   subtitle: string;
+  /** The title while the recognized score shows. */
+  recognizedSubtitle: string;
   scoreView: ScoreView;
   hasRecognizedScore: boolean;
   totalPdfUrl?: string;
@@ -25,6 +27,7 @@ type ScoreToolbarProps = {
 /** The bar above the score: which score is showing, the metronome, total score, score source and measure boxes (developer mode only) and page mode. Holds no state. */
 export function ScoreToolbar({
   subtitle,
+  recognizedSubtitle,
   scoreView,
   hasRecognizedScore,
   totalPdfUrl,
@@ -44,7 +47,7 @@ export function ScoreToolbar({
     <div className="score-toolbar">
       <div>
         <span className="eyebrow">{scoreView === "recognized" && hasRecognizedScore ? "辨識樂譜草稿" : "原始分部譜"}</span>
-        <strong>{scoreView === "recognized" && hasRecognizedScore ? "Clarinet 3 in B♭ · 辨識五線譜" : subtitle}</strong>
+        <strong>{scoreView === "recognized" && hasRecognizedScore ? recognizedSubtitle : subtitle}</strong>
       </div>
       <div className="score-toolbar-controls">
         <button type="button" className="quiet-button metronome-trigger" ref={metronomeButtonRef}

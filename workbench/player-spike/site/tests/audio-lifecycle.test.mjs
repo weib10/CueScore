@@ -86,6 +86,13 @@ function makeAudioParam(initial = 0) {
   };
 }
 
+/** An audio node that remembers what it was connected to. */
+function connectable(node) {
+  node.targets = [];
+  node.connect = (target) => { node.targets.push(target); return target; };
+  return node;
+}
+
 function createAudioHarness({
   fetchImpl,
   decodeImpl,
@@ -110,6 +117,7 @@ function createAudioHarness({
       this.gainNodes = [];
       this.oscillators = [];
       this.bufferSources = [];
+      this.filters = [];
       this.decodeCalls = 0;
       contexts.push(this);
     }
@@ -126,23 +134,24 @@ function createAudioHarness({
     }
 
     createGain() {
-      const node = { gain: makeAudioParam(1), connect() {} };
+      const node = connectable({ gain: makeAudioParam(1) });
       this.gainNodes.push(node);
       return node;
     }
 
     createBiquadFilter() {
-      return {
+      const node = connectable({
         type: "lowpass",
         frequency: makeAudioParam(1000),
         Q: makeAudioParam(1),
         gain: makeAudioParam(0),
-        connect() {},
-      };
+      });
+      this.filters.push(node);
+      return node;
     }
 
     createStereoPanner() {
-      return { pan: makeAudioParam(0), connect() {} };
+      return connectable({ pan: makeAudioParam(0) });
     }
 
     createPeriodicWave(real, imag, opts) {
@@ -319,7 +328,7 @@ async function createPlayerSession(harness, audioNamespace) {
     ["./TotalScoreReview", syntheticModule(harness.context, { TotalScoreReview: function FakeTotalScore() {} })],
     ["./testSong", syntheticModule(harness.context, {
       backgroundEvents: [],
-      clarinetEvents: [],
+      partEvents: [],
       measureRects: [],
       metronomeEvents: [],
       testSong: {},
@@ -368,6 +377,7 @@ function makeSongData(songId, backgroundEvents = []) {
       songId,
       title: `Synthetic ${songId}`,
       subtitle: "Clarinet 3",
+      instrument: "clarinet3",
       bpm: 96,
       totalBeats: 4,
       pdfUrl: `/${songId}.pdf`,
@@ -377,8 +387,9 @@ function makeSongData(songId, backgroundEvents = []) {
       { occurrenceId: `${songId}-m1`, printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 },
     ],
     measureRects: [],
-    clarinetEvents: [
-      { startBeat: 0, durationBeats: 1, midi: 60, velocity: 0.8, track: "clarinet" },
+    partEvents: [
+      // songParser gives the own part its instrument's GM program: 72 plays the clarinet samples.
+      { startBeat: 0, durationBeats: 1, midi: 60, velocity: 0.8, track: "part", midiProgram: 72, instrumentFamily: "woodwind" },
     ],
     backgroundEvents,
     metronomeEvents: [],
@@ -430,7 +441,7 @@ test("10 consecutive song switches reuse one AudioContext and decode each bank o
   const loadedBanks = new Set();
   for (let i = 0; i < songs.length; i += 1) {
     const data = songs[i];
-    const allEvents = [...data.clarinetEvents, ...data.backgroundEvents, ...data.metronomeEvents];
+    const allEvents = [...data.partEvents, ...data.backgroundEvents, ...data.metronomeEvents];
     const needed = new Set(["clarinet"]);
     for (const ev of data.backgroundEvents) {
       if (ev.midiProgram === 74) needed.add("flute");
@@ -487,7 +498,7 @@ test("disposeSharedAudioEngine closes AudioContext cleanly and pagehide handles 
   assert.equal(harness.listenerCount("pagehide"), 1, "pagehide listener must register once");
 
   // bfcache pagehide (persisted === true) must only stop, never close the context.
-  await engine1.play({ bpm: 90, speed: 1, startBeat: 0, stopBeat: 4, events: [makeSongData("p1").clarinetEvents[0]] });
+  await engine1.play({ bpm: 90, speed: 1, startBeat: 0, stopBeat: 4, events: [makeSongData("p1").partEvents[0]] });
   const playingSource = harness.contexts[0].bufferSources[0];
   assert.ok(playingSource && playingSource.started && playingSource.immediateStopCalls === 0);
   harness.dispatchWindowEvent("pagehide", { persisted: true });
@@ -563,12 +574,12 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   const fluteCall1 = abortHarness.fetchCalls.find((c) => c.url === "/audio/instruments/flute.wav");
   assert.equal(fluteCall1.aborted, true, "unmounting must abort unused accompaniment fetch");
   assert.equal(
-    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.clarinetEvents, ...fluteSong.backgroundEvents]),
+    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.partEvents, ...fluteSong.backgroundEvents]),
     false,
     "aborted bank must not report prepared",
   );
   assert.equal(
-    abortAudio.getSharedAudioEngine().isPrepared(fluteSong.clarinetEvents),
+    abortAudio.getSharedAudioEngine().isPrepared(fluteSong.partEvents),
     true,
     "clarinet stays prepared across accompaniment abort",
   );
@@ -583,7 +594,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
     "player recovers from prior abort without getting stuck loading",
   );
   assert.equal(
-    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.clarinetEvents, ...fluteSong.backgroundEvents]),
+    abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.partEvents, ...fluteSong.backgroundEvents]),
     true,
   );
   mounted2.unmount();
@@ -615,6 +626,8 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   });
   const retryAudio = await loadAudioModule(retryHarness);
   const retrySession = await createPlayerSession(retryHarness, retryAudio);
+  // A Clarinet 3 part: the bank these attempts fetch is the one its notes need.
+  const clarinetPart = makeSongData("retry").partEvents;
 
   // Attempt 1 (AbortError) via PracticePlayer mount: audioLoading must settle back to false.
   const m1 = retrySession.mount({ data: makeSongData("retry-1") });
@@ -624,7 +637,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
     findElement(t1, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
     "AbortError must not leave audioLoading stuck",
   );
-  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(), false);
+  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(clarinetPart), false);
   m1.unmount();
 
   // Attempt 2 (Network TypeError) via next song mount: audioLoading settles back to false.
@@ -635,16 +648,16 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
     findElement(t2, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜"),
     "Network error must not leave audioLoading stuck",
   );
-  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(), false);
+  assert.equal(retryAudio.getSharedAudioEngine().isPrepared(clarinetPart), false);
   m2.unmount();
 
   // Attempt 3 (HTTP 503) via preload(), followed by Attempt 4 (HTTP 200) via prepare().
   const engine = retryAudio.getSharedAudioEngine();
-  await engine.preload();
-  assert.equal(engine.isPrepared(), false);
-  await engine.prepare();
+  await engine.preload(clarinetPart);
+  assert.equal(engine.isPrepared(clarinetPart), false);
+  await engine.prepare(clarinetPart);
   assert.equal(clarinetAttempt, 4);
-  assert.equal(engine.isPrepared(), true, "bank must succeed once network recovers");
+  assert.equal(engine.isPrepared(clarinetPart), true, "bank must succeed once network recovers");
 });
 
 test("decodeAudioData timeout prevents hanging spinner and falls back to synth playback", async () => {
@@ -660,10 +673,10 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
   const engine = new directAudio.PracticeAudioEngine({ decodeTimeoutMs: 50 });
 
   const startMs = Date.now();
-  await engine.preload([makeSongData("timeout-direct").clarinetEvents[0]]);
+  await engine.preload([makeSongData("timeout-direct").partEvents[0]]);
   const elapsedMs = Date.now() - startMs;
   assert.ok(elapsedMs < 1000, `preload should resolve quickly after 50ms timeout (took ${elapsedMs}ms)`);
-  assert.equal(engine.isPrepared(), false, "timed-out bank is not marked prepared");
+  assert.equal(engine.isPrepared(makeSongData("timeout-direct").partEvents), false, "timed-out bank is not marked prepared");
   assert.equal(directHarness.decodeCalls.length, 1);
 
   // Playing right after decode timeout must immediately fall back to synth without re-stalling on decodeAudioData.
@@ -672,7 +685,7 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
     speed: 1,
     startBeat: 0,
     stopBeat: 4,
-    events: [makeSongData("timeout-direct").clarinetEvents[0]],
+    events: [makeSongData("timeout-direct").partEvents[0]],
   });
   assert.equal(directHarness.decodeCalls.length, 1, "play immediately after failed preload uses synth fallback without stalling again");
   assert.equal(directHarness.contexts[0].oscillators.length, 1, "synth fallback must schedule oscillator note");
@@ -682,15 +695,15 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
 
   // Once decodeAudioData recovers, prepare() retries and switches back to sampled playback.
   hangDecode = false;
-  await engine.prepare([makeSongData("timeout-direct").clarinetEvents[0]]);
-  assert.equal(engine.isPrepared(), true);
+  await engine.prepare([makeSongData("timeout-direct").partEvents[0]]);
+  assert.equal(engine.isPrepared(makeSongData("timeout-direct").partEvents), true);
   assert.equal(directHarness.decodeCalls.length, 2);
   await engine.play({
     bpm: 100,
     speed: 1,
     startBeat: 0,
     stopBeat: 4,
-    events: [makeSongData("timeout-direct").clarinetEvents[0]],
+    events: [makeSongData("timeout-direct").partEvents[0]],
   });
   assert.equal(directHarness.contexts[0].bufferSources.length, 1, "recovered bank schedules AudioBufferSourceNode");
   engine.dispose();
@@ -716,11 +729,46 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
   mounted.unmount();
 });
 
+test("the own part plays its instrument's samples, and only Clarinet 3's own part takes the clarinet colour", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  // songParser gives the own part its instrument's GM program: 43 for 大提琴, 72 for Clarinet 3.
+  const celloPart = { startBeat: 0, durationBeats: 1, midi: 48, velocity: .8, track: "part", midiProgram: 43, instrumentFamily: "strings" };
+  const celloInBackground = { ...celloPart, track: "background", partId: "P5", partName: "Violoncello" };
+  const clarinetPart = makeSongData("colour").partEvents[0];
+  const clarinetInBackground = { ...clarinetPart, track: "background", partId: "P4", partName: "Clarinet 1" };
+
+  await engine.prepare([celloPart, celloInBackground]);
+  assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello.wav"], "a cello part needs only the cello samples");
+  assert.equal(engine.isPrepared([celloPart]), true);
+  assert.equal(engine.isPrepared([clarinetPart]), false, "the clarinet samples are not loaded for a cello song");
+
+  const context = harness.contexts[0];
+  const presence = context.filters.find((filter) => filter.type === "peaking");
+  const [partGain, backgroundGain] = [context.gainNodes[1], context.gainNodes[2]];
+  assert.deepEqual(presence.targets, [partGain], "the clarinet colour feeds the part's volume");
+  const routesOf = async (event) => {
+    const before = context.gainNodes.length;
+    await engine.play({ bpm: 120, speed: 1, startBeat: 0, stopBeat: 4, events: [event] });
+    engine.stop();
+    return context.gainNodes.slice(before).flatMap((node) => node.targets)
+      .flatMap((target) => (target.pan ? target.targets : [target]));
+  };
+  assert.deepEqual(await routesOf(celloPart), [partGain], "大提琴 goes to the part's volume without the clarinet colour");
+  assert.deepEqual(await routesOf(clarinetPart), [presence], "Clarinet 3 goes through its colour");
+  assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/clarinet-sprite.wav"));
+  assert.deepEqual(await routesOf(clarinetInBackground), [backgroundGain], "a clarinet in the background has no solo colour");
+  assert.deepEqual(await routesOf(celloInBackground), [backgroundGain], "and plays the cello samples there");
+  assert.equal(context.bufferSources.length, 4, "every note found its samples");
+  audio.disposeSharedAudioEngine();
+});
+
 test("Safari interrupted state resumes in place and closed state rebuilds AudioContext", async () => {
   const harness = createAudioHarness();
   const audio = await loadAudioModule(harness);
   const engine = audio.getSharedAudioEngine();
-  const songEvents = makeSongData("safari-state").clarinetEvents;
+  const songEvents = makeSongData("safari-state").partEvents;
 
   await engine.preload(songEvents);
   engine.setVolumes(0.75, 0.5, 1);
@@ -746,8 +794,8 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
   assert.equal(harness.contexts[1].state, "running");
   assert.equal(harness.fetchCalls.length, 2, "rebuilt AudioContext must reload sample buffers");
   assert.equal(engine.isPrepared(songEvents), true);
-  // Check preserved gain values on rebuilt AudioContext (index 0 is masterGain, 1..3 are clarinet/background/metronome).
-  assert.ok(Math.abs(harness.contexts[1].gainNodes[1].gain.value - 0.75 * 1.06) < 1e-6, "clarinet volume preserved on rebuild");
+  // Check preserved gain values on rebuilt AudioContext (index 0 is masterGain, 1..3 are part/background/metronome).
+  assert.ok(Math.abs(harness.contexts[1].gainNodes[1].gain.value - 0.75 * 1.06) < 1e-6, "part volume preserved on rebuild");
   assert.ok(Math.abs(harness.contexts[1].gainNodes[2].gain.value - 0.5 * 0.43) < 1e-6, "background volume preserved on rebuild");
   assert.ok(Math.abs(harness.contexts[1].gainNodes[3].gain.value - 1 * 0.34) < 1e-6, "metronome volume preserved on rebuild");
   audio.disposeSharedAudioEngine();

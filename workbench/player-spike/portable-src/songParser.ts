@@ -1,3 +1,4 @@
+import { INSTRUMENTS, isOwnPart, parseInstrumentId, withPart, type InstrumentId } from "../site/app/instruments";
 import type { PracticeSongData } from "../site/app/PracticePlayer";
 import { normalizePracticeStatus, type PracticeStatus } from "../site/app/practiceStatus";
 import type {
@@ -33,6 +34,8 @@ export type ScorePartInfo = {
 export type SongManifest = {
   id: string;
   title: string;
+  /** The part this song is practised on; its library shows only its own instrument's songs. */
+  instrument: InstrumentId;
   status: "queued" | "rendering" | "recognizing" | "review" | "confirmed" | "cancelled" | "error";
   statusText: string;
   practiceStatus?: PracticeStatus;
@@ -53,7 +56,8 @@ export type SongManifest = {
   backgroundNeedsSource?: boolean;
   backgroundStatus?: string;
   detectedParts?: ScorePartInfo[];
-  clarinetPartId?: string | null;
+  /** The full-score part that is the song's own part, so the background leaves it out. */
+  partId?: string | null;
   legacyBackgroundEnabled?: boolean;
   error?: string | null;
 };
@@ -170,6 +174,7 @@ export function normalizeSongManifest(raw: unknown): SongManifest {
   return {
     id,
     title,
+    instrument: parseInstrumentId(record.instrument),
     status,
     statusText,
     practiceStatus,
@@ -193,7 +198,8 @@ export function normalizeSongManifest(raw: unknown): SongManifest {
     backgroundNeedsSource: Boolean(record.backgroundNeedsSource),
     backgroundStatus: typeof record.backgroundStatus === "string" ? record.backgroundStatus : undefined,
     detectedParts: normalizeDetectedParts(record.detectedParts),
-    clarinetPartId: nonEmptyString(record.clarinetPartId),
+    // Before songs had an instrument this was clarinetPartId; a partId the server sends wins, even a null one.
+    partId: nonEmptyString(Object.prototype.hasOwnProperty.call(record, "partId") ? record.partId : record.clarinetPartId),
     legacyBackgroundEnabled: Boolean(record.legacyBackgroundEnabled),
     error: nonEmptyString(record.error),
   };
@@ -1377,15 +1383,6 @@ export function attachMeasureIdentities(
   return groups;
 }
 
-function isClarinetThree(info: ScorePartInfo): boolean {
-  const value = [info.name, info.abbreviation, info.instrumentName].filter(Boolean).join(" ").toLocaleLowerCase();
-  return [
-    /(?:3rd|third|3)\s*(?:b[♭b]\s*)?(?:cl(?:arinet)?|klarinette)/,
-    /(?:cl(?:arinet)?|klarinette)\s*(?:in\s*b[♭b]\s*)?(?:3rd|third|3)/,
-    /單簧管\s*(?:第\s*)?3/,
-  ].some((pattern) => pattern.test(value));
-}
-
 function backgroundMeasureFor(
   part: ParsedPart,
   mainMeasure: ParsedMeasure,
@@ -1487,35 +1484,38 @@ export function songDataFromMusicXml(
   options: SongDataOptions = {},
 ): PracticeSongData {
   const normalizedManifest = normalizeSongManifest(manifest);
-  // Clarinet 3 is always a B-flat transposing part, even when OMR labels it as "Voice".
-  const clarinetScore = parseScore(xmlText, -2);
-  const clarinetPart = clarinetScore.parts[0];
-  if (!clarinetPart?.measures.length) throw new Error("MusicXML 裡找不到 Clarinet 3 聲部或小節");
+  const instrument = INSTRUMENTS[normalizedManifest.instrument];
+  // The part transposes by its instrument (Clarinet 3 is always in B♭), even when OMR labels it as "Voice".
+  const partScore = parseScore(xmlText, instrument.transposeSemitones);
+  const ownPart = partScore.parts[0];
+  if (!ownPart?.measures.length) throw new Error(withPart("MusicXML 裡找不到{part}聲部或小節", instrument.id));
+  // Whatever the OMR named it, the part is played by its instrument: the GM program picks its samples.
+  const ownPartInfo: ScorePartInfo = { ...ownPart.info, midiProgram: instrument.midiProgram, instrumentFamily: instrument.family };
 
-  const order = performanceOrder(clarinetPart.measures);
+  const order = performanceOrder(ownPart.measures);
   const timeline: MeasureOccurrence[] = [];
-  const clarinetEvents: NoteEvent[] = [];
+  const partEvents: NoteEvent[] = [];
   const backgroundEvents: NoteEvent[] = [];
   const metronomeEvents: NoteEvent[] = [];
   const tempoMap: TempoPoint[] = [];
-  const clarinetTies = new Map<string, TieState>();
+  const partTies = new Map<string, TieState>();
   let beat = 0;
-  const scoreTempo = clarinetScore.firstTempo ?? (normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm);
+  const scoreTempo = partScore.firstTempo ?? (normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm);
   const baseTempo = scoreTempo ?? legacyPlaybackBpm;
   const passCounts = new Map<number, number>();
 
   let backgroundParts: ParsedPart[] = [];
   if (options.backgroundXmlText) {
     const backgroundScore = parseScore(options.backgroundXmlText);
-    const excludedId = normalizedManifest.clarinetPartId
-      ?? backgroundScore.parts.find((part) => isClarinetThree(part.info))?.info.id;
+    const excludedId = normalizedManifest.partId
+      ?? backgroundScore.parts.find((part) => isOwnPart(part.info, instrument.id))?.info.id;
     backgroundParts = backgroundScore.parts.filter((part) => part.info.id !== excludedId);
   }
   const backgroundTies = new Map<string, TieState>();
   const backgroundLabelIndexCache = new WeakMap<ParsedPart, Map<string, ParsedMeasure>>();
 
   order.forEach((measureIndex, occurrenceIndex) => {
-    const measure = clarinetPart.measures[measureIndex];
+    const measure = ownPart.measures[measureIndex];
     const pass = (passCounts.get(measureIndex) ?? 0) + 1;
     passCounts.set(measureIndex, pass);
     timeline.push({
@@ -1541,12 +1541,12 @@ export function songDataFromMusicXml(
         tempoMap.push({ beat: tempoBeat, bpm: tempo.bpm });
       }
     }
-    appendNotes(clarinetEvents, clarinetTies, measure.notes, {
+    appendNotes(partEvents, partTies, measure.notes, {
       baseBeat: beat,
       measureDuration: measure.duration,
       sourceMeasureIndex: measureIndex,
-      part: clarinetPart.info,
-      track: "clarinet",
+      part: ownPartInfo,
+      track: "part",
     });
 
     for (const part of backgroundParts) {
@@ -1584,11 +1584,11 @@ export function songDataFromMusicXml(
   const rawRects = options.measureMap?.measures?.length
     ? homrWeightedRects(
       options.measureMap,
-      homrMusicRects(options.measureMap, clarinetPart.measures.map((measure) => measure.systemHeader)),
-      homrMeasureContents(clarinetPart.measures, options.measureMap.measures.length),
+      homrMusicRects(options.measureMap, ownPart.measures.map((measure) => measure.systemHeader)),
+      homrMeasureContents(ownPart.measures, options.measureMap.measures.length),
     )
-    : fallbackRawMeasureRects(clarinetScore, clarinetPart.measures);
-  const measureRects = attachMeasureIdentities(clarinetPart.measures, rawRects);
+    : fallbackRawMeasureRects(partScore, ownPart.measures);
+  const measureRects = attachMeasureIdentities(ownPart.measures, rawRects);
   const hasBackground = backgroundEvents.length > 0;
   const backgroundStatus = hasBackground
     ? `已加入 ${backgroundParts.length} 個總譜分部`
@@ -1598,7 +1598,8 @@ export function songDataFromMusicXml(
     song: {
       songId: normalizedManifest.id,
       title: normalizedManifest.title,
-      subtitle: "Clarinet 3 in B♭ · 原始分部譜",
+      subtitle: `${instrument.subtitle} · 原始分部譜`,
+      instrument: instrument.id,
       bpm: baseTempo,
       scoreTempoAvailable: scoreTempo !== undefined,
       totalBeats: beat,
@@ -1615,7 +1616,7 @@ export function songDataFromMusicXml(
     },
     timeline,
     measureRects,
-    clarinetEvents: clarinetEvents.sort((a, b) => a.startBeat - b.startBeat),
+    partEvents: partEvents.sort((a, b) => a.startBeat - b.startBeat),
     backgroundEvents: backgroundEvents.sort((a, b) => a.startBeat - b.startBeat),
     metronomeEvents,
   };

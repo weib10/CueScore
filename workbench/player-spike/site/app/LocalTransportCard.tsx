@@ -3,6 +3,8 @@ import type { MeasureOccurrence } from "./testSong";
 
 type LocalTransportCardProps = {
   idPrefix: string;
+  /** The part being practised, shown under the measure number on the first pass. */
+  partLabel: string;
   currentOccurrence: MeasureOccurrence;
   currentBeat: number;
   totalBeats: number;
@@ -21,6 +23,7 @@ type LocalTransportCardProps = {
 /** Score playback: current measure, time, position slider and the transport buttons. Holds no state. */
 export function LocalTransportCard({
   idPrefix,
+  partLabel,
   currentOccurrence,
   currentBeat,
   totalBeats,
@@ -37,7 +40,7 @@ export function LocalTransportCard({
 }: LocalTransportCardProps) {
   return (
     <section className="now-card local-transport-card">
-      <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : "Clarinet 3"}</small></div>
+      <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
       <div className="time-readout">
         <strong>{formatSeconds(localTime)}</strong>
         <span>/ {formatSeconds(localTotalTime)}</span>
