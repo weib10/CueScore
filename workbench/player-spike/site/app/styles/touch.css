@@ -289,9 +289,11 @@
 .library-app[data-layout="mobile"] .library-header { min-height: 66px; padding: max(9px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left)); flex-wrap: wrap; position: relative; z-index: 20; }
 .library-app[data-layout="mobile"] .brand-mark { width: 42px; height: 42px; border-radius: 14px; }
 .library-app:not([data-layout="desktop"]) .instrument-switch button { min-height: 44px; }
-/* On the phone the 聲部 switch takes a row of its own under the title and the buttons. */
-.library-app[data-layout="mobile"] .instrument-switch { order: 3; flex-basis: 100%; }
-.library-app[data-layout="mobile"] .instrument-switch button { flex: 1 1 0; }
+/* On the phone the 聲部 switch is the ⋯ menu's first item, and the instrument is named after the app's name. */
+.library-app[data-layout="mobile"] .instrument-switch.is-in-header { display: none; }
+.library-app[data-layout="mobile"] .instrument-switch.is-in-menu { display: flex; margin-bottom: 4px; }
+.library-app[data-layout="mobile"] .instrument-switch.is-in-menu button { flex: 1 1 0; min-height: 48px; }
+.library-app[data-layout="mobile"] .library-header .title-block .brand-detail { display: inline; }
 .more-menu-panel > .pairing-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; margin-bottom: 4px; padding: 8px 12px; border-radius: 10px; }
 .more-menu-panel > .pairing-code strong { font-size: 18px; }
 .library-app[data-layout="mobile"] .library-header .title-block p { font-size: 11px; }

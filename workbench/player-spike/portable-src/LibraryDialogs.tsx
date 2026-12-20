@@ -133,7 +133,7 @@ export function LibraryHelpDialog({ serverPort, ipadAccessUrl, onClose }: Librar
       <section className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
         <div className="help-heading"><div><span className="eyebrow">使用指南</span><h2 id="help-title">怎麼使用</h2></div><button aria-label="關閉使用說明" onClick={onClose}>×</button></div>
         <ol className="help-steps">
-          <li><b>選聲部與歌</b><span>曲庫上方的「Clarinet 3｜大提琴」切換聲部，每個聲部有自己的曲目和資料夾。在曲庫點曲名看譜；可用上方篩選，和曲目右邊「⋯」選單裡的練習狀態標記「練習中／待練／不練了」。</span></li>
+          <li><b>選聲部與歌</b><span>曲庫上方的「Clarinet 3｜大提琴」切換聲部（手機在「⋯」選單裡），每個聲部有自己的曲目和資料夾。在曲庫點曲名看譜；可用上方篩選，和曲目右邊「⋯」選單裡的練習狀態標記「練習中／待練／不練了」。</span></li>
           <li><b>資料夾與搜尋</b><span>上方「資料夾」一列只看某一組歌；「管理資料夾」可以建立、改名、排順序或刪除（刪掉資料夾不會刪歌）。用曲目「⋯」選單裡的「放進資料夾」把歌放進去，搜尋框打曲名就能找。</span></li>
           <li><b>總譜同播</b><span>在曲目的「⋯」選單點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。曲目要刪除也在這個選單的最後一項。</span></li>
           <li><b>配對 YouTube</b><span>在樂譜裡搜尋正確影片，點「配對到這份樂譜」；其他曲目不會出現在播放清單。</span></li>

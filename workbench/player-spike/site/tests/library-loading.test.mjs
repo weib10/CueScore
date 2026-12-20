@@ -1782,9 +1782,14 @@ test("instruments: the switch shows one instrument's songs and folders, and new 
   assert.deepEqual(posted.shift(), { target: "/api/folders/create", body: { name: "弦樂 2", instrument: "cello" } });
   findElement(library.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "關閉").props.onClick();
 
-  // Back to Clarinet 3: only its songs again.
-  switchButton(library.rerender(), "Clarinet 3").props.onClick();
+  // Back to Clarinet 3 from the ⋯ menu's copy of the switch (the phone's): only its songs again, and the menu closes.
+  const more = () => findElement(library.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "更多");
+  more().props.onClick();
+  const menu = findElement(library.rerender(), (node) => node.props?.role === "group" && node.props["aria-label"] === "更多選項");
+  assert.ok(menu, "the ⋯ menu opens");
+  switchButton(menu, "Clarinet 3").props.onClick();
   tree = library.rerender();
+  assert.equal(more().props["aria-expanded"], false, "choosing an instrument closes the menu");
   assert.deepEqual(cardTitlesIn(tree), ["單簧管曲"]);
   assert.equal(storage.values["library-instrument"], "clarinet3");
 });

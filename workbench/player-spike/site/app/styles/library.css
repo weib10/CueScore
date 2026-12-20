@@ -1,8 +1,11 @@
 .library-app { min-height: 100vh; display: flex; flex-direction: column; background: linear-gradient(145deg, var(--dark-background, #edf3ef) 0%, var(--dark-background, #f7f3e8) 100%); }
 .library-header { min-height: 78px; padding: 13px 24px; display: flex; align-items: center; gap: 14px; background: var(--dark-panel, rgba(255, 254, 251, .96)); border-bottom: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); box-shadow: 0 3px 18px rgba(39, 67, 62, .06); }
-/* The 聲部 switch: each instrument has a library of its own. */
+/* The 聲部 switch: each instrument has a library of its own. The ⋯ menu's copy and the name after the app's are the phone's (touch.css). */
 .instrument-switch { flex-shrink: 0; }
 .instrument-switch button { white-space: nowrap; }
+.instrument-switch.is-in-menu, .title-block .brand-detail { display: none; }
+/* Where the bar is short of room (an iPad held upright) the buttons on the right wrap; the name is never cut. */
+.library-app:not([data-layout="mobile"]) .library-header .title-block { flex-shrink: 0; }
 .library-actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; }
 .pairing-code { display: grid; justify-items: center; min-width: 96px; padding: 5px 10px; border: 1px solid var(--dark-border, #a9c9c2); border-radius: 12px; background: var(--dark-info-surface, #edf7f3); }
 .pairing-code span { color: var(--muted); font-size: 12px; font-weight: 750; }

@@ -1388,7 +1388,7 @@ export function LibraryApp() {
       <main className="library-app" data-layout={layoutMode}>
       <LibraryHeader
         instrument={instrument}
-        onInstrumentChange={chooseInstrument}
+        onInstrumentChange={(next) => { setMoreMenuOpen(false); chooseInstrument(next); }}
         pairingCode={pairingCode}
         canWrite={canWrite}
         busy={anyTaskRunning}
