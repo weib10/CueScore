@@ -8,13 +8,6 @@ from xml.sax.saxutils import escape
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "instrument-sample-scores"
 
-TREBLE = ("G", 2)
-BASS = ("F", 4)
-
-# (beats in a bar, tempo): a whole note, then a rest up to the bar line.
-SHORT = (6, 180)  # 4/3 s of sound every 2 s: background parts
-LONG = (5, 30)  # 8 s of sound every 10 s, like clarinet-sprite: the part being practised holds long notes
-
 SPECS = {
     "piccolo": ("Piccolo", 73, "wind.flutes.flute.piccolo", range(60, 101, 4)),
     "flute": ("Flute", 74, "wind.flutes.flute", range(56, 97, 4)),
@@ -28,7 +21,6 @@ SPECS = {
     "electric-bass": ("Electric Bass", 34, "pluck.bass.electric", range(24, 65, 4)),
     "electric-guitar": ("Electric Guitar", 28, "pluck.guitar.electric.clean", range(36, 85, 4)),
     "timpani": ("Timpani", 48, "drum.timpani", range(32, 65, 4)),
-    "cello": ("Cello", 43, "strings.cello", range(36, 81, 4), BASS, LONG),
 }
 
 PITCHES = (("C", 0), ("C", 1), ("D", 0), ("D", 1), ("E", 0), ("F", 0),
@@ -42,23 +34,19 @@ def pitch_xml(midi: int) -> str:
     return f"<pitch><step>{step}</step>{alter_xml}<octave>{midi // 12 - 1}</octave></pitch>{accidental}"
 
 
-def score_xml(name: str, program: int, sound: str, notes: range, clef: tuple[str, int] = TREBLE,
-              timing: tuple[int, int] = SHORT) -> str:
-    beats, tempo = timing
-    rest = beats - 4
-    rest_type = {1: "quarter", 2: "half"}[rest]
+def score_xml(name: str, program: int, sound: str, notes: range) -> str:
     measures = []
     for index, midi in enumerate(notes, 1):
         attributes = ""
         direction = ""
         if index == 1:
-            attributes = f"""<attributes><divisions>1</divisions><key><fifths>0</fifths></key>
-        <time><beats>{beats}</beats><beat-type>4</beat-type></time><clef><sign>{clef[0]}</sign><line>{clef[1]}</line></clef></attributes>"""
-            direction = f"""<direction placement=\"above\"><direction-type><dynamics><mf/></dynamics></direction-type>
-        <sound tempo=\"{tempo}\" dynamics=\"78\"/></direction>"""
+            attributes = """<attributes><divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>6</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"""
+            direction = """<direction placement=\"above\"><direction-type><dynamics><mf/></dynamics></direction-type>
+        <sound tempo=\"180\" dynamics=\"78\"/></direction>"""
         measures.append(f"""<measure number=\"{index}\">{attributes}{direction}
       <note>{pitch_xml(midi)}<duration>4</duration><voice>1</voice><type>whole</type></note>
-      <note><rest/><duration>{rest}</duration><voice>1</voice><type>{rest_type}</type></note>
+      <note><rest/><duration>2</duration><voice>1</voice><type>half</type></note>
     </measure>""")
     return f"""<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>
 <!DOCTYPE score-partwise PUBLIC \"-//Recordare//DTD MusicXML 4.0 Partwise//EN\" \"http://www.musicxml.org/dtds/partwise.dtd\">
@@ -72,8 +60,8 @@ def score_xml(name: str, program: int, sound: str, notes: range, clef: tuple[str
 
 def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for slug, spec in SPECS.items():
-        (OUTPUT / f"{slug}.musicxml").write_text(score_xml(*spec), encoding="utf-8", newline="\n")
+    for slug, (name, program, sound, notes) in SPECS.items():
+        (OUTPUT / f"{slug}.musicxml").write_text(score_xml(name, program, sound, notes), encoding="utf-8")
 
 
 if __name__ == "__main__":

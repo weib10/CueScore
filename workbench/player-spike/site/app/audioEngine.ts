@@ -11,12 +11,8 @@ type SampleBank = {
   midiNotes: readonly number[];
   strideSeconds: number;
   soundSeconds: number;
-  /** Where in the sample a note starts: past an onset too slow for short notes. */
-  onsetSeconds?: number;
-  /** How far each sample sounds from its MIDI note, in cents. */
-  tuningCents?: readonly number[];
-  /** Where in each sample a held note jumps back to LOOP_START_SECONDS: the waveform is the same there. */
-  loopEndSeconds?: readonly number[];
+  /** A held note's loop, for samples made to loop: one start for all, and where each sample jumps back to it. */
+  loop?: { startSeconds: number; endSeconds: readonly number[] };
   gain: number;
   cutoff: number;
   /** Seconds the note takes to reach full level, and to fade at its end (a slurred note uses its own short ones). */
@@ -26,14 +22,11 @@ type SampleBank = {
 
 type Envelope = Partial<Pick<SampleBank, "attack" | "release">>;
 
-const notes = (start: number, end: number): number[] => {
+const notes = (start: number, end: number, step = 4): number[] => {
   const result: number[] = [];
-  for (let midi = start; midi <= end; midi += 4) result.push(midi);
+  for (let midi = start; midi <= end; midi += step) result.push(midi);
   return result;
 };
-
-/** Where the loop of an 8 s sample starts. */
-const LOOP_START_SECONDS = 3;
 
 const shortBank = (
   slug: Exclude<SampleBankId, "clarinet" | "cello">,
@@ -76,24 +69,23 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800, { attack: .006 }),
   "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200, { attack: .006 }),
   timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
-  // As long as the clarinet's samples, because it is someone's own part.  The bow takes about
-  // .2 s to speak: from the very start, a sixteenth note would be some 10 dB too soft and late.
+  // A recorded solo cello (fixtures/build_cello_samples.py), because it is someone's own part.
   cello: {
     url: "/audio/instruments/cello.wav",
-    midiNotes: notes(36, 80),
-    strideSeconds: 10,
-    soundSeconds: 8,
-    onsetSeconds: .2,
-    // Measured on cello.wav; audio-lifecycle.test.mjs checks them against it.
-    tuningCents: [-8, 6, -7, -4, 2, 10, 0, 12, -2, 14, -15, -15],
-    loopEndSeconds: [
-      7.14744, 7.06336, 7.17687, 7.18204, 7.13379, 7.07288,
-      7.13138, 7.10571, 7.09782, 7.21805, 7.02707, 7.2117,
-    ],
+    midiNotes: notes(36, 84, 3),
+    strideSeconds: 5,
+    soundSeconds: 4,
+    loop: {
+      startSeconds: 1,
+      endSeconds: [
+        2.72771, 2.81252, 3.28095, 3.27211, 3.23293, 2.65220, 3.28707, 3.29914, 2.86535,
+        2.68698, 2.95728, 3.28249, 2.69900, 3.29955, 3.05315, 2.95596, 3.07882,
+      ],
+    },
     gain: 2.25,
-    cutoff: 6800,
-    attack: .035,
-    release: .22,
+    cutoff: 9000,
+    attack: .012,
+    release: .16,
   },
 };
 
@@ -625,28 +617,31 @@ export class PracticeAudioEngine {
     const source = this.context.createBufferSource();
     const envelope = this.context.createGain();
     const warmth = this.context.createBiquadFilter();
-    const sampleMidi = definition.midiNotes[sampleIndex] + (definition.tuningCents?.[sampleIndex] ?? 0) / 100;
+    const sampleMidi = definition.midiNotes[sampleIndex];
     const playbackRate = 2 ** ((event.midi - sampleMidi) / 12);
     const sampleOffset = sampleIndex * definition.strideSeconds;
-    const onset = definition.onsetSeconds ?? 0;
-    const usableDuration = (definition.soundSeconds - onset) / playbackRate;
+    const usableDuration = definition.soundSeconds / playbackRate;
 
     source.buffer = buffer;
     source.playbackRate.setValueAtTime(playbackRate, when);
     if (duration > usableDuration - .08) {
-      // Loop an integer number of fundamental cycles from the stable portion
-      // of the sample. Matching phase greatly reduces clicks on long notes.
-      const sampleFrequency = 440 * 2 ** ((sampleMidi - 69) / 12);
-      const loopStartInSample = definition.soundSeconds >= 6 ? LOOP_START_SECONDS : .38;
-      const loopEndInSample = definition.loopEndSeconds?.[sampleIndex];
-      const desiredLoopLength = definition.soundSeconds >= 6 ? 4.3 : .72;
-      const loopCycles = Math.max(1, Math.floor(sampleFrequency * desiredLoopLength));
       source.loop = true;
-      source.loopStart = sampleOffset + loopStartInSample;
-      source.loopEnd = loopEndInSample !== undefined ? sampleOffset + loopEndInSample : Math.min(
-        sampleOffset + definition.soundSeconds - .12,
-        source.loopStart + loopCycles / sampleFrequency,
-      );
+      if (definition.loop) {
+        source.loopStart = sampleOffset + definition.loop.startSeconds;
+        source.loopEnd = sampleOffset + definition.loop.endSeconds[sampleIndex];
+      } else {
+        // Loop an integer number of fundamental cycles from the stable portion
+        // of the sample. Matching phase greatly reduces clicks on long notes.
+        const sampleFrequency = 440 * 2 ** ((sampleMidi - 69) / 12);
+        const loopStartInSample = definition.soundSeconds >= 6 ? 3 : .38;
+        const desiredLoopLength = definition.soundSeconds >= 6 ? 4.3 : .72;
+        const loopCycles = Math.max(1, Math.floor(sampleFrequency * desiredLoopLength));
+        source.loopStart = sampleOffset + loopStartInSample;
+        source.loopEnd = Math.min(
+          sampleOffset + definition.soundSeconds - .12,
+          source.loopStart + loopCycles / sampleFrequency,
+        );
+      }
     }
 
     warmth.type = "lowpass";
@@ -664,7 +659,7 @@ export class PracticeAudioEngine {
     source.connect(warmth);
     warmth.connect(envelope);
     this.connectWithStereoPlacement(envelope, output, event);
-    source.start(when, sampleOffset + onset);
+    source.start(when, sampleOffset);
     source.stop(when + duration + .025);
     this.trackNode(source);
     return true;

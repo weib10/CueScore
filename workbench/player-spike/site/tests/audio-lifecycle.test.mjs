@@ -801,7 +801,7 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
   audio.disposeSharedAudioEngine();
 });
 
-test("cello notes: a short one is about as loud as a held one, all are in tune, and a held one loops without a seam", async () => {
+test("cello notes: short ones are heard, all are even and in tune, and a held one loops without a seam", async () => {
   const wav = await readFile(new URL("../public/audio/instruments/cello.wav", import.meta.url));
   const sampleRate = wav.readUInt32LE(24);
   const dataStart = wav.indexOf("data") + 8;
@@ -851,25 +851,30 @@ test("cello notes: a short one is about as loud as a held one, all are in tune, 
     return harness.contexts[0].bufferSources[before];
   };
 
+  const levels = [];
   // Every note from the open C string to a little above the highest sample.
-  for (let midi = 36; midi <= 84; midi += 1) {
+  for (let midi = 36; midi <= 88; midi += 1) {
     const short = await play(midi, .125);
-    const sampleStart = Math.floor(short.startOffset / 10) * 10;
+    const sampleStart = short.startOffset;
     assert.equal(short.loop, false);
-    const difference = level(read(short.startOffset, .125)) - level(read(sampleStart + 1, 2));
-    assert.ok(difference > -9, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
+    const heldLevel = level(read(sampleStart + 1, 1.5));
+    levels.push(heldLevel);
+    const difference = level(read(short.startOffset, .125)) - heldLevel;
+    assert.ok(difference > -7, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
 
     const held = await play(midi, 12);
     const rate = held.playbackRate.value;
-    const cents = centsFrom(read(sampleStart + 1, 6), 440 * 2 ** ((midi - 69) / 12) / rate);
+    const cents = centsFrom(read(sampleStart + .5, 2), 440 * 2 ** ((midi - 69) / 12) / rate);
     assert.ok(Math.abs(cents) < 6, `MIDI ${midi} sounds ${cents.toFixed(1)} cents off`);
 
     assert.equal(held.loop, true);
     assert.equal(held.startOffset, short.startOffset);
-    assert.ok(held.loopStart > held.startOffset && held.loopEnd < sampleStart + 8, `MIDI ${midi} loops inside its sample`);
-    assert.ok(held.loopEnd - held.loopStart > 4, `MIDI ${midi}: a long loop is not heard as a pulse`);
+    assert.ok(held.loopStart > held.startOffset && held.loopEnd < sampleStart + 4, `MIDI ${midi} loops inside its sample`);
+    assert.ok(held.loopEnd - held.loopStart > 1.5, `MIDI ${midi}: a long loop is not heard as a pulse`);
     const seam = similarity(read(held.loopStart - .02, .04), read(held.loopEnd - .02, .04));
-    assert.ok(seam > .95, `MIDI ${midi}: the loop's two ends match only ${seam.toFixed(2)}`);
+    assert.ok(seam > .98, `MIDI ${midi}: the loop's two ends match only ${seam.toFixed(2)}`);
   }
+  const spread = Math.max(...levels) - Math.min(...levels);
+  assert.ok(spread < 2, `held notes are within ${spread.toFixed(1)} dB of each other`);
   audio.disposeSharedAudioEngine();
 });

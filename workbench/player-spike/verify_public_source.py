@@ -49,7 +49,6 @@ SYNTHETIC_FIXTURE_FILES = {
     "gate2-test.mid",
     "gate2-test.musicxml",
     "instrument-sample-scores/bassoon.musicxml",
-    "instrument-sample-scores/cello.musicxml",
     "instrument-sample-scores/electric-bass.musicxml",
     "instrument-sample-scores/electric-guitar.musicxml",
     "instrument-sample-scores/flute.musicxml",
