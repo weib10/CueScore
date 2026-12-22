@@ -1,10 +1,10 @@
 {
-  "version": "20261210T135726Z-windows-native1",
+  "version": "20261222T101912Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "db9cab31fdd3a78e1214c054ac4338be37dfcee24421aca65f8fb31b19a759a9"
+      "sha256": "3334c744da460564180ed4b64c8a3060baf0225a535ed5e2bbe5558a3bd57411"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "84eadf1f67f41ae789b382700fa1a09c37bd5d5abea915dde354af988d268ffa"
+      "sha256": "1fbef6b15fb039993b8a1bdaa5a3e2d341d5504bee3d6272f658c60b0e72804d"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -48,19 +48,20 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "22656cff91f778f72db3d76addd2c0222acc23bc6ff758d3b0f4c542fe55f2ca",
-    "public-site/app.js": "528f9ccde573a2ed01e17f9fd834c2f0457ad94c54b70f2ee86304691ac00fc9",
-    "public-site/index.html": "da690929922f0f5fcf10513abeb2ee8b2379c3a5203cd5777abd11d16d248724",
+    "public-site/app.css": "98782c02970b0beb8e189b5d684bc5dd3ba6e774efeddd26d9d187a729fa7d61",
+    "public-site/app.js": "69d9907726e721b7ff57a33e2b5e208ff9c491af1e65e2ccbee383aa564194b8",
+    "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
-    "public-site/THIRD_PARTY_NOTICES.md": "24ea9353515b7114771b24cd4742c6b8edd931bd8280abf0bc6e11acf03a7b51",
-    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "add542299c9af3e08b6b9eb9f2527bc470d7ae83285e1f5eb0cc7f563eeada78",
+    "public-site/THIRD_PARTY_NOTICES.md": "6b26cc018b503548c2a87fdcaaa3cf11c2b8235ce4ab9d43c35f8d605199def9",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "b9fdbbcace3e9cca5db237e801111af85151d07f8b64a4519245678232eb0ad6",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
-    "public-site/audio/MS-Basic-LICENSE.md": "c44dd56b95d1b42850ef0eeb94964bc6ea930ff42ac7ce22a33b23d7f3dab13f",
+    "public-site/audio/MS-Basic-LICENSE.md": "11626d34a484916e836077f52730e8b97adc89a7e286675bdbffcc06a886a81c",
     "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",
     "public-site/chunks/opensheetmusicdisplay.min-GVKTV7FH.js": "711647e451cc76a0f65c39439f608f2797003df8856547757a63adcee3e98e9d",
     "public-site/chunks/pdf-DUA65AQB.js": "a3c6955edfe00abcd533c33cf4b76d9da8b2d8520a24ffc30f316126fa089ff5",
     "public-site/audio/instruments/bassoon.wav": "8eb4358dec53d968c06b45b880f1221d4f457d2032a1e3253e44c6c29bc33eb1",
+    "public-site/audio/instruments/cello-solo.wav": "5ee66affa1aa3abd91faa414b0663edb7ed89ae5ddf205cb1029389c4207a6b3",
     "public-site/audio/instruments/electric-bass.wav": "c8235401e1f4af07de755415537878b9a5e1f6b4dd1f42f18848091a4cc97841",
     "public-site/audio/instruments/electric-guitar.wav": "225fffd07709d3dce9352311926c638dccd7a9b664bfe2cacfc363a297bb026d",
     "public-site/audio/instruments/flute.wav": "57bf24b00822465ad20f4dfde91b6f6f01e6b7f1d773cb4c1d8bb477a963ca96",
