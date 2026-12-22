@@ -516,7 +516,7 @@ class SongDeletionTests(FoldersTestCase):
                 return json.loads(handle.read().decode("utf-8"))
 
         with mock.patch.object(server, "load_manifest", slow_load):
-            lister = threading.Thread(target=lambda: results.setdefault("songs", server.list_songs()))
+            lister = threading.Thread(target=lambda: results.setdefault("songs", server.list_songs()[0]))
             lister.start()
             self.assertTrue(holding.wait(10))
             deleter = threading.Thread(
@@ -713,7 +713,7 @@ class AllOrNothingDeleteTests(FoldersTestCase):
         (leftover / "pages" / "page-1.png").write_bytes(b"\x89PNG synthetic page")
 
         self.assertNotIn(leftover.name, self.listed())
-        self.assertNotIn(leftover.name, [song["id"] for song in server.list_songs()])
+        self.assertNotIn(leftover.name, [song["id"] for song in server.list_songs()[0]])
         server.recover_interrupted_jobs()
         self.assertEqual((leftover / "manifest.json").read_text(encoding="utf-8"), manifest)
         self.assert_not_addressable(leftover.name)
@@ -916,7 +916,9 @@ class AccessTests(FoldersTestCase):
         self.assertFalse(self.folders_path.exists())
 
 
-class ImportFolderTests(FoldersTestCase):
+class ImportTestCase(FoldersTestCase):
+    """Imports a synthetic PDF; the recognition an import starts is only recorded."""
+
     PDF = b"%PDF-1.4\nsynthetic score for folder tests\n%%EOF\n"
     BOUNDARY = "synthetic-folder-boundary"
 
@@ -933,12 +935,15 @@ class ImportFolderTests(FoldersTestCase):
 
     def import_pdf(
         self, folder_id: str | None | bool = False, *, pdf: bytes | None = None, instrument: str | None = None,
+        youtube_url: str | None = None,
     ) -> tuple[int, Any]:
         fields = {"title": "合成樂譜", "pageStart": "1", "pageEnd": "1"}
         if folder_id is not False:
             fields["folderId"] = folder_id or ""
         if instrument is not None:
             fields["instrument"] = instrument
+        if youtube_url is not None:
+            fields["youtubeUrl"] = youtube_url
         parts = []
         for name, value in fields.items():
             parts.append(
@@ -954,6 +959,8 @@ class ImportFolderTests(FoldersTestCase):
             headers={"Content-Type": f"multipart/form-data; boundary={self.BOUNDARY}"},
         )
 
+
+class ImportFolderTests(ImportTestCase):
     def delete_imported_song(self) -> None:
         status, _ = self.post(f"/api/songs/{self.song_id}/delete", {})
         self.assertEqual(status, 200)

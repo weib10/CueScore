@@ -76,7 +76,7 @@ class TailscaleAccessTests(unittest.TestCase):
 
     def test_verified_peer_can_read_and_write_without_pairing_or_local_mac_privileges(self) -> None:
         with mock.patch.object(server, "library_access_token") as access_token, \
-             mock.patch.object(server, "list_songs", return_value=[]), \
+             mock.patch.object(server, "list_songs", return_value=([], None)), \
              mock.patch.object(server, "load_youtube_library", return_value={}), \
              mock.patch.object(server, "homr_installation_status", return_value=(True, "shared")):
             for path in ("/api/health", "/api/songs"):
@@ -646,7 +646,7 @@ class YouTubeLibraryTests(unittest.TestCase):
         write_manifest("b933f276da742c69", total_music_xml="total-score.musicxml")
         write_manifest("512074222d9f56b3", total_music_xml="total-score.musicxml")
         write_manifest("another-song", total_music_xml="total-score.musicxml")
-        flags = {item["id"]: item["legacyBackgroundEnabled"] for item in server.list_songs()}
+        flags = {item["id"]: item["legacyBackgroundEnabled"] for item in server.list_songs()[0]}
 
         self.assertTrue(flags["b933f276da742c69"])
         self.assertTrue(flags["512074222d9f56b3"])
@@ -747,7 +747,7 @@ class YouTubeLibraryTests(unittest.TestCase):
         self.assertEqual(persisted["segments"], [])
 
     def test_songs_endpoint_reports_dynamic_ipad_url_and_port(self) -> None:
-        with mock.patch.object(server, "list_songs", return_value=[]), \
+        with mock.patch.object(server, "list_songs", return_value=([], None)), \
              mock.patch.object(server, "load_youtube_library", return_value={}), \
              mock.patch.object(server, "PORT", 3456), \
              mock.patch.object(server, "local_ipv4_addresses", side_effect=[["192.168.1.42"], ["100.70.0.1"], []]):

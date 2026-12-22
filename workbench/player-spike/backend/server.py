@@ -86,10 +86,12 @@ MANIFEST_LOCK = threading.RLock()
 YOUTUBE_LOCK = threading.RLock()
 RECOGNITION_SLOT = threading.Semaphore(1)
 YOUTUBE_LIBRARY_FILE = ROOT / "youtube-library.json"
+YOUTUBE_LIBRARY_FILE_NAME = "YouTube 設定檔"
 MAX_JSON_UPLOAD = 256 * 1024
 YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YOUTUBE_PLAYLIST_ID = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
 ACCESS_TOKEN_FILE = ROOT / "access-control.json"
+ACCESS_TOKEN_FILE_NAME = "裝置配對設定檔"
 ACCESS_COOKIE_NAME = "clarinet_session"
 PAIRING_CODE = f"{secrets.randbelow(1_000_000):06d}"
 PAIRING_WINDOW_SECONDS = 5 * 60
@@ -290,6 +292,77 @@ def replace_when_unread(temporary: Path, path: Path) -> None:
             time.sleep(.005)
 
 
+class StoredFileError(ValueError):
+    """A stored JSON file is there but could not be read, so what it holds is unknown.
+
+    ``locked``: it could not even be opened (another program holds it, say) and may be perfectly fine.
+    Otherwise its contents are damaged.
+    """
+
+    def __init__(self, what: str, *, locked: bool) -> None:
+        super().__init__(
+            f"{what}暫時讀不到（可能有別的程式正在使用它），沒有修改任何資料，請稍後再試"
+            if locked else f"{what}損壞，沒有修改任何資料"
+        )
+        self.locked = locked
+
+
+def read_json_object(path: Path, what: str) -> dict[str, Any]:
+    """The JSON object stored in `path`; `what` names the file in messages for people.
+
+    FileNotFoundError means that nothing is stored yet.  Every other failure is a StoredFileError, so a
+    caller cannot take a file it failed to read for an empty one and then save over it.
+    """
+    deadline = time.monotonic() + .25
+    while True:
+        try:
+            # utf-8-sig: Notepad and PowerShell can put a byte order mark in front.
+            value = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raise
+        except PermissionError as error:
+            # Windows also answers this in the instant another request replaces the file.
+            if time.monotonic() >= deadline:
+                raise StoredFileError(what, locked=True) from error
+            time.sleep(.005)
+            continue
+        except OSError as error:
+            raise StoredFileError(what, locked=True) from error
+        except (ValueError, RecursionError) as error:  # not UTF-8, or not JSON
+            raise StoredFileError(what, locked=False) from error
+        if not isinstance(value, dict):
+            raise StoredFileError(what, locked=False)
+        return value
+
+
+def set_aside(path: Path, what: str) -> None:
+    """Rename a damaged file, if there is one, to a free "<name>.broken-<time>", so that nothing overwrites it."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        for attempt in itertools.count():
+            target = path.with_name(f"{path.name}.broken-{stamp}" + (f"-{attempt}" if attempt else ""))
+            if not target.exists():
+                path.rename(target)
+                print(f"{path.name} is damaged: kept as {target.name}", flush=True)
+                return
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise StoredFileError(what, locked=True) from error
+
+
+def keep_if_damaged(path: Path, what: str) -> None:
+    """Call right before replacing `path`: a damaged file is set aside, one that cannot be read now stops the change."""
+    try:
+        read_json_object(path, what)
+    except FileNotFoundError:
+        pass
+    except StoredFileError as error:
+        if error.locked:
+            raise
+        set_aside(path, what)
+
+
 def empty_youtube_library() -> dict[str, Any]:
     return {
         "schemaVersion": 1,
@@ -418,19 +491,49 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
     return result
 
 
+YOUTUBE_LIBRARY_DAMAGED_MESSAGE = (
+    "YouTube 設定檔損壞，目前先不顯示影片和配對；"
+    "下次修改 YouTube 設定時，會先把損壞的舊檔另存備份再重新建立。"
+)
+
+
 def load_youtube_library() -> dict[str, Any]:
-    if not YOUTUBE_LIBRARY_FILE.is_file():
-        return empty_youtube_library()
+    """The stored settings, empty when nothing is stored yet.  A StoredFileError when they cannot be read."""
     try:
-        return normalize_youtube_library(json.loads(YOUTUBE_LIBRARY_FILE.read_text(encoding="utf-8")))
-    except (OSError, json.JSONDecodeError):
+        return normalize_youtube_library(read_json_object(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME))
+    except FileNotFoundError:
+        return empty_youtube_library()
+
+
+def youtube_library_to_change() -> dict[str, Any]:
+    """What a change starts from: empty when the file is damaged, because saving sets that file aside."""
+    try:
+        return load_youtube_library()
+    except StoredFileError as error:
+        if error.locked:
+            raise
         return empty_youtube_library()
 
 
 def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_youtube_library(value)
+    keep_if_damaged(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME)
     atomic_json(YOUTUBE_LIBRARY_FILE, normalized)
     return normalized
+
+
+def youtube_library_fields(new_link: str = "") -> dict[str, Any]:
+    """The settings as a response gives them, after adding `new_link` if there is one.
+
+    When that fails they are null, not an empty library, and the reason goes with them.
+    """
+    try:
+        return {"youtubeLibrary": configure_youtube_url(new_link) if new_link else load_youtube_library()}
+    except StoredFileError as error:
+        message = str(error) if error.locked else YOUTUBE_LIBRARY_DAMAGED_MESSAGE
+    except OSError:
+        message = f"{YOUTUBE_LIBRARY_FILE_NAME}暫時無法寫入（可能有別的程式正在使用它），請稍後再試"
+    return {"youtubeLibrary": None, "youtubeLibraryError": message}
 
 
 # ---------------------------------------------------------------------------
@@ -451,8 +554,9 @@ FOLDERS_LOCK = threading.RLock()
 FOLDER_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
 MAX_FOLDERS = 50
 MAX_FOLDER_NAME_LENGTH = 40
+FOLDERS_FILE_NAME = "資料夾設定檔"
 FOLDERS_BROKEN_MESSAGE = (
-    "資料夾設定檔損壞或無法讀取，目前先把所有曲目顯示為未分類；"
+    "資料夾設定檔損壞，目前先把所有曲目顯示為未分類；"
     "下次修改資料夾時，會先把損壞的舊檔另存備份再重新建立。"
 )
 
@@ -518,17 +622,18 @@ def parse_folders_value(value: Any) -> dict[str, Any] | None:
 
 
 def read_folders_raw() -> tuple[dict[str, Any], bool]:
-    """Read folders.json as stored.  The flag is True when it exists but is unusable."""
+    """Read folders.json as stored.  The flag is True when it is damaged.
+
+    A file that cannot be read right now may be fine, so that is a StoredFileError instead.
+    """
     empty: dict[str, Any] = {"folders": [], "assignments": {}}
     try:
-        text = folders_file().read_text(encoding="utf-8")
+        parsed = parse_folders_value(read_json_object(folders_file(), FOLDERS_FILE_NAME))
     except FileNotFoundError:
         return empty, False
-    except (OSError, UnicodeDecodeError):
-        return empty, True
-    try:
-        parsed = parse_folders_value(json.loads(text))
-    except (json.JSONDecodeError, RecursionError):
+    except StoredFileError as error:
+        if error.locked:
+            raise
         return empty, True
     return (empty, True) if parsed is None else (parsed, False)
 
@@ -546,27 +651,20 @@ def live_folders_state(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_folders() -> tuple[dict[str, Any], str | None]:
-    """The filtered folders object for clients, plus a message when the file is broken."""
+    """The filtered folders object for clients, plus a message when the file cannot be read."""
     with FOLDERS_LOCK:
-        raw, broken = read_folders_raw()
+        try:
+            raw, broken = read_folders_raw()
+        except StoredFileError as error:
+            return {"folders": [], "assignments": {}}, str(error)
         return live_folders_state(raw), (FOLDERS_BROKEN_MESSAGE if broken else None)
 
 
 def quarantine_broken_folders_file() -> None:
-    path = folders_file()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    for attempt in range(100):
-        target = path.with_name(f"{path.name}.broken-{stamp}" + (f"-{attempt}" if attempt else ""))
-        if target.exists():
-            continue
-        try:
-            path.rename(target)
-        except FileNotFoundError:
-            return
-        except OSError as error:
-            raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR) from error
-        return
-    raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR)
+    try:
+        set_aside(folders_file(), FOLDERS_FILE_NAME)
+    except StoredFileError as error:
+        raise FolderError("無法保存損壞的資料夾設定檔，沒有修改任何資料", HTTPStatus.INTERNAL_SERVER_ERROR) from error
 
 
 def mutate_folders(change: Any, *, only_if_changed: bool = False) -> dict[str, Any]:
@@ -574,11 +672,17 @@ def mutate_folders(change: Any, *, only_if_changed: bool = False) -> dict[str, A
 
     A broken file is renamed aside (never overwritten) right before the write.
     With ``only_if_changed`` nothing is written unless the stored file would
-    actually differ (a broken file reads as empty, so it is left alone), so
-    internal clean-ups never create or move files needlessly.
+    actually differ (a broken file reads as empty, so it is left alone, and so
+    is one that cannot be read right now), so internal clean-ups never create
+    or move files needlessly.
     """
     with FOLDERS_LOCK:
-        raw, broken = read_folders_raw()
+        try:
+            raw, broken = read_folders_raw()
+        except StoredFileError:
+            if only_if_changed:
+                return {"folders": [], "assignments": {}}
+            raise
         state = live_folders_state(raw)
         change(state)
         if only_if_changed and state == raw:
@@ -642,7 +746,9 @@ def ensure_folder_name_is_free(
 
 
 def ensure_folder_accepts(folder_id: str, instrument_id: str) -> None:
-    find_folder_for(load_folders()[0], folder_id, instrument_id)
+    with FOLDERS_LOCK:
+        raw, _ = read_folders_raw()
+    find_folder_for(raw, folder_id, instrument_id)
 
 
 def instrument_of_song(song_id: str) -> str:
@@ -657,7 +763,7 @@ def instrument_of_song(song_id: str) -> str:
             manifest = load_manifest(LIBRARY / song_id)
     except (OSError, ValueError) as error:
         raise ValueError("讀不到這首歌的資料，請稍後再試") from error
-    return song_instrument_id(manifest) if isinstance(manifest, dict) else DEFAULT_INSTRUMENT
+    return song_instrument_id(manifest)
 
 
 def create_folder(name: Any, instrument: Any = None) -> dict[str, Any]:
@@ -852,7 +958,7 @@ def configure_youtube_url(url: str, song_id: str | None = None) -> dict[str, Any
     """
     del song_id
     source = parse_youtube_url(url)
-    library = load_youtube_library()
+    library = youtube_library_to_change()
     if source["kind"] == "playlist":
         playlist_id = str(source["playlistId"])
         library["playlist"] = {
@@ -1034,7 +1140,7 @@ def unbind_youtube_video(
 
 
 def load_manifest(project: Path) -> dict[str, Any]:
-    return json.loads((project / "manifest.json").read_text(encoding="utf-8"))
+    return read_json_object(project / "manifest.json", "這首曲目的資料檔")
 
 
 def normalize_practice_status(value: Any) -> str:
@@ -1388,15 +1494,19 @@ def request_origin_is_safe(
 
 
 def library_access_token() -> str:
-    """Load or create the long-lived token used by paired home devices."""
+    """Load or create the long-lived token used by paired home devices.
+
+    A new token makes every device pair again, so one is made only when none is stored or the stored one is
+    damaged (that file is kept).  A file that cannot be read right now is a StoredFileError, and the next
+    request tries again.
+    """
 
     global _ACCESS_TOKEN
     with ACCESS_TOKEN_LOCK:
         if _ACCESS_TOKEN:
             return _ACCESS_TOKEN
         try:
-            value = json.loads(ACCESS_TOKEN_FILE.read_text(encoding="utf-8"))
-            token = str(value.get("token") or "")
+            token = str(read_json_object(ACCESS_TOKEN_FILE, ACCESS_TOKEN_FILE_NAME).get("token") or "")
             if len(token) >= 32:
                 try:
                     os.chmod(ACCESS_TOKEN_FILE, 0o660)
@@ -1404,8 +1514,12 @@ def library_access_token() -> str:
                     pass
                 _ACCESS_TOKEN = token
                 return token
-        except (OSError, json.JSONDecodeError, AttributeError):
+        except FileNotFoundError:
             pass
+        except StoredFileError as error:
+            if error.locked:
+                raise
+        set_aside(ACCESS_TOKEN_FILE, ACCESS_TOKEN_FILE_NAME)
         token = secrets.token_urlsafe(32)
         atomic_json(ACCESS_TOKEN_FILE, {"schemaVersion": 1, "token": token})
         os.chmod(ACCESS_TOKEN_FILE, 0o660)
@@ -5222,7 +5336,10 @@ def delete_song(project: Path) -> None:
     with YOUTUBE_LOCK:
         # Deletes rename under this lock, so every leftover seen here is final.
         leftovers = deleted_song_folders()
-        library = load_youtube_library()
+        try:
+            library = youtube_library_to_change()
+        except StoredFileError as error:
+            raise RuntimeError(SONG_YOUTUBE_SAVE_FAILED_MESSAGE) from error
         changed = False
         for video in library["videos"].values():
             song_ids = video_song_ids(video)
@@ -5278,8 +5395,7 @@ def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
 @synchronized(MANIFEST_LOCK)
 def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     # The caller's snapshot may predate a background job or another device.
-    raw = load_manifest(project)
-    manifest = dict(raw) if isinstance(raw, dict) else {}
+    manifest = load_manifest(project)
     updates: dict[str, Any] = {}
     if manifest.get("musicXml") and not manifest.get("measureMap"):
         omr_candidates = sorted(
@@ -5322,28 +5438,75 @@ def song_manifest_paths() -> list[Path]:
     return [path for path in LIBRARY.glob("*/manifest.json") if is_song_folder_name(path.parent.name)]
 
 
-def list_songs() -> list[dict[str, Any]]:
+TITLE_FIELD = re.compile(rb'"title"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+def name_of_unlisted_song(project: Path) -> str:
+    """The song's folder, after its title if a damaged manifest still shows it.
+
+    It often does: the file was cut off, or saved in the PC's old Chinese encoding.
+    """
+    try:
+        found = TITLE_FIELD.search((project / "manifest.json").read_bytes())
+    except OSError:
+        found = None
+    for encoding in ("utf-8", "cp950") if found else ():
+        try:
+            return f"「{json.loads(found[1].decode(encoding))}」（{project.name}）"
+        except ValueError:
+            continue
+    return project.name
+
+
+def unlisted_songs_message(damaged: list[str], locked: list[str]) -> str | None:
+    def names(songs: list[str]) -> str:
+        return "、".join(songs[:5]) + ("…" if len(songs) > 5 else "")
+
+    sentences = []
+    if damaged:
+        sentences.append(
+            f"有 {len(damaged)} 首曲目的資料檔損壞，沒有列在下面：{names(damaged)}。"
+            "樂譜檔案都還在 PC 上，修好曲目資料夾裡的 manifest.json 就會回來。"
+        )
+    if locked:
+        sentences.append(
+            f"有 {len(locked)} 首曲目暫時讀不到（可能有別的程式正在使用它的檔案），請稍後重新整理：{names(locked)}。"
+        )
+    return "".join(sentences) or None
+
+
+def list_songs() -> tuple[list[dict[str, Any]], str | None]:
+    """Every song that can be read, newest first, plus a message about the ones that cannot."""
     LIBRARY.mkdir(parents=True, exist_ok=True)
     songs: list[dict[str, Any]] = []
+    damaged: list[str] = []
+    locked: list[str] = []
     for manifest_path in song_manifest_paths():
+        project = manifest_path.parent
         try:
-            songs.append(refresh_derived_assets(manifest_path.parent))
-        except (OSError, json.JSONDecodeError):
-            continue
-    return sorted(songs, key=lambda item: item.get("createdAt", ""), reverse=True)
+            songs.append(refresh_derived_assets(project))
+        except FileNotFoundError:
+            continue  # deleted while the others were being read
+        except Exception as error:
+            # Whatever is wrong with one song, the others are still listed.
+            print(f"song {project.name} not listed: {error!r}", flush=True)
+            in_use = error.locked if isinstance(error, StoredFileError) else isinstance(error, OSError)
+            (locked if in_use else damaged).append(name_of_unlisted_song(project))
+    songs.sort(key=lambda item: item.get("createdAt", ""), reverse=True)
+    return songs, unlisted_songs_message(damaged, locked)
 
 
 def recover_interrupted_jobs() -> None:
     for manifest_path in song_manifest_paths():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if manifest.get("status") in {"queued", "rendering", "recognizing"}:
+            manifest = load_manifest(manifest_path.parent)
+            if manifest.get("status") in ("queued", "rendering", "recognizing"):
                 manifest["status"] = "error"
                 manifest["statusText"] = "上次處理被中斷，請重新加入這份譜"
                 manifest["error"] = "PC 在辨識完成前關閉"
                 atomic_json(manifest_path, manifest)
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, ValueError):
+            continue  # the listing says which song this is; the server must start for the others
 
 
 def ensure_shared_library_permissions() -> None:
@@ -5535,7 +5698,14 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 )
                 return
             method = getattr(self, mname)
-            method()
+            try:
+                method()
+            except StoredFileError as error:
+                # Files are read before anything is answered. Without this the device only sees a dropped connection.
+                self.json_response(
+                    {"error": str(error)},
+                    HTTPStatus.SERVICE_UNAVAILABLE if error.locked else HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
             self.wfile.flush()
         except TimeoutError:
             self.close_connection = True
@@ -5929,16 +6099,19 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 return
             is_host = is_this_host_client(self.client_address[0])
             folders, folders_error = load_folders()
+            songs, songs_error = list_songs()
             payload = {
-                "songs": list_songs(),
+                "songs": songs,
                 "canWrite": self.has_library_access(),
                 "canControlHost": is_host,
                 "pairingCode": PAIRING_CODE if is_host else None,
                 "port": PORT,
                 "ipadUrl": ipad_access_url(PORT),
-                "youtubeLibrary": load_youtube_library(),
+                **youtube_library_fields(),
                 "folders": folders,
             }
+            if songs_error:
+                payload["songsError"] = songs_error
             if folders_error:
                 payload["foldersError"] = folders_error
             self.json_response(payload)
@@ -6091,7 +6264,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             resolved_videos = {}
             if action == "sync-playlist":
                 # Slow network title lookups must not hold the mutation lock.
-                snapshot = load_youtube_library()
+                snapshot = youtube_library_to_change()
                 playlist_snapshot = snapshot.get("playlist")
                 sync_youtube_playlist(snapshot, body.get("videoIds"), body.get("titles"))
                 resolve_youtube_titles(snapshot)
@@ -6099,7 +6272,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             elif action == "source":
                 url = str(body.get("url") or "")
                 parsed_source = parse_youtube_url(url)
-                snapshot = load_youtube_library()
+                snapshot = youtube_library_to_change()
                 source_video_id = parsed_source.get("videoId")
                 if source_video_id:
                     ensure_youtube_video(snapshot, source_video_id)
@@ -6129,7 +6302,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
 
     @synchronized(YOUTUBE_LOCK)
     def _apply_youtube_action(self, action, body, playlist_snapshot, resolved_videos) -> None:
-        library = load_youtube_library()
+        library = youtube_library_to_change()
         if action == "source":
             library = configure_youtube_url(str(body.get("url") or ""))
             if self._merge_resolved_titles(library, resolved_videos):
@@ -6326,14 +6499,13 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
                         updates.update(status="queued", statusText="重新開始本機處理…", error=None)
                         existing = save_manifest(project, **updates)
-                        youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
+                        youtube_fields = youtube_library_fields(youtube_url)
                         start_song_processing(project)
-                        self.json_response({"song": normalize_manifest(project, existing), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)
+                        self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_fields}, HTTPStatus.ACCEPTED)
                         return
                     if updates:
                         existing = save_manifest(project, **updates)
-                    youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
-                    self.json_response({"song": normalize_manifest(project, existing), "existing": True, "youtubeLibrary": youtube_library})
+                    self.json_response({"song": normalize_manifest(project, existing), "existing": True, **youtube_library_fields(youtube_url)})
                     return
 
                 # A previously rejected upload may have left an otherwise empty
@@ -6370,9 +6542,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         "error": None,
                     }
                     atomic_json(project / "manifest.json", manifest)
-                youtube_library = configure_youtube_url(youtube_url) if youtube_url else load_youtube_library()
+                youtube_fields = youtube_library_fields(youtube_url)
                 start_song_processing(project)
-                self.json_response({"song": normalize_manifest(project, manifest), "existing": False, "youtubeLibrary": youtube_library}, HTTPStatus.ACCEPTED)
+                self.json_response({"song": normalize_manifest(project, manifest), "existing": False, **youtube_fields}, HTTPStatus.ACCEPTED)
         except Exception as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 
