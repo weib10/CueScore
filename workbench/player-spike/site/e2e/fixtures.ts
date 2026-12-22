@@ -141,6 +141,8 @@ export const test = base.extend<{ offlineGuard: string[]; pageErrorGuard: string
       errors.push(`${error.name}: ${error.message}`);
     });
     await provide(errors);
+    // The library asks for /api/songs again by itself. A test that ends during such a request must not fail in its route handler.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     expect(errors, "uncaught JavaScript errors on the page").toEqual([]);
   }, { auto: true }],
 });
