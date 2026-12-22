@@ -181,6 +181,10 @@ const boundedPlaybackBpm = (value: number, fallback: number, songBpm: number): n
   return Math.max(minimumPlaybackBpm, Math.min(maximumPlaybackBpm(songBpm), rounded));
 };
 
+/** How fast this BPM is. The song's own tempo is exactly 1, also when it is no whole number: nobody chose another. */
+const speedForBpm = (bpm: number, songBpm: number): number =>
+  bpm === boundedPlaybackBpm(songBpm, songBpm, songBpm) ? 1 : bpm / Math.max(1, songBpm);
+
 const beatToScoreSeconds = (beat: number, tempoMap: TempoPoint[] | undefined, fallbackBpm: number): number => {
   const target = Math.max(0, Number.isFinite(beat) ? beat : 0);
   const fallback = Number.isFinite(fallbackBpm) && fallbackBpm > 0 ? fallbackBpm : 76;
@@ -459,7 +463,7 @@ export function PracticePlayer({
       const savedBpm = value.speed === 1 ? song.bpm : typeof value.playbackBpm === "number"
         ? value.playbackBpm
         : typeof value.speed === "number" ? song.bpm * value.speed : song.bpm;
-      const nextSpeed = boundedPlaybackBpm(savedBpm, song.bpm, song.bpm) / Math.max(1, song.bpm);
+      const nextSpeed = speedForBpm(boundedPlaybackBpm(savedBpm, song.bpm, song.bpm), song.bpm);
       setSpeed(nextSpeed);
       speedRef.current = nextSpeed;
       // Settings saved before songs had an instrument call the part's volume clarinetVolume.
@@ -721,7 +725,7 @@ export function PracticePlayer({
 
   const changeBpm = useCallback((value: number) => {
     const nextBpm = boundedPlaybackBpm(value, playbackBpm, song.bpm);
-    const next = nextBpm / Math.max(1, song.bpm);
+    const next = speedForBpm(nextBpm, song.bpm);
     if (localPlayingRef.current && engineRef.current) beatRef.current = engineRef.current.currentBeat();
     speedRef.current = next;
     setSpeed(next);
@@ -1157,8 +1161,9 @@ export function PracticePlayer({
   const safeSpeed = Math.max(.05, speed);
   // What the reset buttons go back to: 原速 only when the score gives a tempo.
   const songTempo = {
-    bpm: song.bpm,
-    label: `${song.scoreTempoAvailable === false ? "預設" : "原速"} ${song.bpm} BPM${song.printedTempo ? `（${song.printedTempo}）` : ""}`,
+    bpm: boundedPlaybackBpm(song.bpm, song.bpm, song.bpm),
+    label: `${song.scoreTempoAvailable === false ? "預設" : "原速"} ${Math.round(song.bpm)} BPM`,
+    printed: song.printedTempo,
   };
   const localTime = beatToScoreSeconds(currentBeat, song.tempoMap, song.bpm) / safeSpeed;
   const localTotalTime = beatToScoreSeconds(song.totalBeats, song.tempoMap, song.bpm) / safeSpeed;

@@ -140,12 +140,14 @@ input[type="range"] { accent-color: var(--teal); }
   color: var(--teal-dark); font-size: 13px; font-weight: 850; font-variant-numeric: tabular-nums;
 }
 .speed-slider { width: 100%; margin: 0; }
-.speed-ticks { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.speed-ticks { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.speed-ticks > span { flex: none; }
 .reset-bpm-button {
   min-height: 32px; border: 1px solid var(--line); border-radius: 999px;
   background: var(--dark-control, #f4f6f2); color: var(--teal-dark);
-  padding: 4px 10px; font-size: 12px; font-weight: 750; white-space: nowrap;
+  padding: 4px 10px; font-size: 12px; font-weight: 750;
 }
+.reset-bpm-button span { white-space: nowrap; } /* the printed mark goes to a second line as a whole */
 .speed-preserved { margin-top: 11px; color: var(--dark-success-text, #467b59); font-size: 12px; }
 .speed-preserved span { margin-right: 6px; font-weight: 900; }
 

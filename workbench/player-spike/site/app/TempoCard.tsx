@@ -1,5 +1,5 @@
-/** The song's own tempo (or the player's default) and what to call it, e.g. "原速 80 BPM". */
-export type SongTempo = { bpm: number; label: string };
+/** The song's own tempo (or the player's default), what to call it ("原速 80 BPM"), and the mark as printed when that is in other notes. */
+export type SongTempo = { bpm: number; label: string; printed?: string };
 
 type TempoCardProps = {
   idPrefix: string;
@@ -32,7 +32,7 @@ export function TempoCard({ idPrefix, playbackBpm, maximumBpm, songTempo, onChan
       </div>
       <div className="speed-ticks">
         <span>30 BPM</span>
-        <button type="button" className="reset-bpm-button" onClick={() => onChangeBpm(songTempo.bpm)}>{songTempo.label}</button>
+        <button type="button" className="reset-bpm-button" onClick={() => onChangeBpm(songTempo.bpm)}>{songTempo.label}{songTempo.printed && <span>（{songTempo.printed}）</span>}</button>
         <span>{maximumBpm} BPM</span>
       </div>
       <div className="speed-preserved"><span>✓</span>速度改變時音高保持不變</div>

@@ -147,6 +147,7 @@
 .tempo-panel-value b { font-size: 26px; }
 .tempo-panel-value small { color: var(--muted); font-size: 11px; font-weight: 800; }
 .popover-panel .tempo-panel-reset { width: 100%; min-height: 44px; font-weight: 800; }
+.tempo-panel-reset small { display: block; font-size: 12px; font-weight: 700; }
 
 .practice-app:not([data-layout="desktop"]) { overflow: clip; }
 .practice-app:not([data-layout="desktop"]) .workspace { display: block; position: relative; flex: 1; min-height: 0; overflow: hidden; overflow: clip; }

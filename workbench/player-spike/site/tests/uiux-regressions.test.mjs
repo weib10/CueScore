@@ -452,7 +452,7 @@ test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores vo
 });
 
 const resetButton = (tree) => findElement(tree, (node) => node.type === "button" && node.props?.className === "reset-bpm-button");
-const wording = (node) => [node.props.children].flat(9).join("");
+const wording = (node) => [node?.props ? node.props.children : node].flat(9).map((child) => (child?.props ? wording(child) : child || "")).join("");
 
 test("7a. a score without a tempo says 預設, a printed one 原速, in the note it is printed in", async () => {
   const show = async (song) => wording(resetButton((await mountPracticePlayer({ data: { ...twoBarScore, song: { ...twoBarScore.song, ...song } } })).rerender()));
@@ -471,6 +471,22 @@ test("7a. a song faster than 240 plays at its own tempo", async () => {
   assert.equal(slider().value, 270);
   resetButton(rendered.rerender()).props.onClick();
   assert.equal(slider().value, 264);
+});
+
+test("7a. a tempo that is no whole number is still the song's own, not a speed someone chose", async () => {
+  const song = { ...twoBarScore.song, bpm: 94.5, scoreTempoAvailable: true, printedTempo: "附點四分音符 = 63", tempoMap: [{ beat: 0, bpm: 94.5 }] };
+  const saved = (rendered) => JSON.parse(rendered.storedValues.get("practice-settings:two-bar"));
+  const slider = (rendered) => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜 BPM").props;
+  const rendered = await mountPracticePlayer({ data: { ...twoBarScore, song } });
+  assert.equal(wording(resetButton(rendered.rerender())), "原速 95 BPM（附點四分音符 = 63）");
+  slider(rendered).onChange({ target: { value: "100" } });
+  assert.equal(saved(rendered).speed, 100 / 94.5);
+  resetButton(rendered.rerender()).props.onClick();
+  assert.equal(saved(rendered).speed, 1);
+  // The rounded BPM an earlier version stored for it was not chosen either.
+  const older = await mountPracticePlayer({ data: { ...twoBarScore, song: { ...song, bpm: 94.5 } } }, { stored: { "practice-settings:two-bar": JSON.stringify({ version: 6, speed: 95 / 94.5, playbackBpm: 95 }) } });
+  slider(older).onChange({ target: { value: "95" } });
+  assert.equal(saved(older).speed, 1);
 });
 
 test("7a. a speed nobody changed follows the score when its tempo is corrected; a chosen BPM stays", async () => {

@@ -561,4 +561,6 @@ test("the first tempo mark keeps the note it is printed in, unless that is a qua
   assert.deepEqual(parse(mark("half", 0, 132)), [264, "二分音符 = 132", true]);
   assert.deepEqual(parse(mark("quarter", 1, 72, 108)), [108, "附點四分音符 = 72", true]);
   assert.deepEqual(parse(mark("quarter", 0, 63, 63)), [63, undefined, true]);
+  // A mark that does not say what is played is no explanation of it.
+  assert.deepEqual(parse(mark("half", 0, 132, 120)), [120, undefined, true]);
 });

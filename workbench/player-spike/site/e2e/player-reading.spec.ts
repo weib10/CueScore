@@ -342,6 +342,16 @@ test.describe("the iPad and phone player", () => {
     const panel = tempoPanel(page);
     await expect(panel).toBeVisible();
     await expect(panel.getByRole("button", { name: /原速/ })).toBeDisabled();
+    // This song's tempo is printed in dotted quarters: the longest wording the button has to hold, and nothing may move for it.
+    const textOutside = () => panel.getByRole("button", { name: /原速/ }).evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      return [...text.getClientRects()].filter((line) => line.left < box.left || line.right > box.right || line.top < box.top || line.bottom > box.bottom).length;
+    });
+    const donePlace = () => panel.getByRole("button", { name: "完成", exact: true }).boundingBox();
+    expect(await textOutside(), "原速 runs out of its button").toBe(0);
+    const doneBefore = await donePlace();
     expect(await smallButtonsIn(panel), "tempo panel buttons under 44×44").toEqual([]);
     expect(await controlProblems(page, [
       { name: "−5", locator: panel.getByRole("button", { name: "BPM 減五", exact: true }) },
@@ -356,10 +366,12 @@ test.describe("the iPad and phone player", () => {
     await panel.getByRole("button", { name: "BPM 減五", exact: true }).click();
     await expect.poll(() => barBpm(page)).toBe(original - 5);
     await expect(panel.locator(".tempo-panel-value b")).toHaveText(String(original - 5));
+    expect(await textOutside(), "回到原速 runs out of its button").toBe(0);
+    expect(await donePlace(), "完成 moved when the speed changed").toEqual(doneBefore);
     // The bar's −/+ still step by one.
     await bar(page).getByRole("button", { name: "BPM 加一", exact: true }).click();
     await expect.poll(() => barBpm(page)).toBe(original - 4);
-    await panel.getByRole("button", { name: `回到原速 ${original} BPM`, exact: true }).click();
+    await panel.getByRole("button", { name: new RegExp(`^回到原速 ${original} BPM ?附點四分音符 = 40$`) }).click();
     await expect.poll(() => barBpm(page)).toBe(original);
     await expect(panel.getByRole("button", { name: /原速/ })).toBeDisabled();
 

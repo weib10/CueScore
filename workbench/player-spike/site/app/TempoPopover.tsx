@@ -28,7 +28,7 @@ export function TempoPopover({ id, playbackBpm, songTempo, onChangeBpm, onClose 
           className="quiet-button tempo-panel-reset"
           disabled={playbackBpm === songTempo.bpm}
           onClick={() => onChangeBpm(songTempo.bpm)}
-        >{playbackBpm === songTempo.bpm ? songTempo.label : `回到${songTempo.label}`}</button>
+        >{playbackBpm === songTempo.bpm ? songTempo.label : `回到${songTempo.label}`}{songTempo.printed && <small>{songTempo.printed}</small>}</button>
         <button type="button" className="quiet-button popover-done" onClick={() => onClose(true)}>完成</button>
       </div>
     </>

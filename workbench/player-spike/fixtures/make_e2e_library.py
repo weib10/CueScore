@@ -41,12 +41,13 @@ class FixtureSong:
     baseline: bool = False
     # The instrument whose library the song is in (an id of INSTRUMENTS in backend/server.py).
     instrument: str = "clarinet3"
+    dotted_quarters: int = 0  # the tempo as printed, where it is not in plain quarters
 
 
 # A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
 # test that plays briefly and then turns the page always starts from page 1.
 READ_ONLY_SONGS = (
-    FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60,
+    FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60, dotted_quarters=40,
                 created_at="2026-01-02T00:00:00+00:00", baseline=True),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
                 created_at="2026-01-01T00:00:00+00:00"),
@@ -217,6 +218,14 @@ PARTS = {
 }
 
 
+def printed_tempo(song: FixtureSong) -> str:
+    if not song.dotted_quarters:
+        return ""
+    assert song.dotted_quarters * 1.5 == song.bpm
+    return ('<direction-type><metronome><beat-unit>quarter</beat-unit><beat-unit-dot/>'
+            f'<per-minute>{song.dotted_quarters}</per-minute></metronome></direction-type>')
+
+
 def music_xml(song: FixtureSong, measures: int, *, renumber: dict[int, int] | None = None,
               raised: frozenset[int] = frozenset()) -> str:
     """`renumber` writes other numbers on some bars; in the `raised` bars the first note is an octave higher."""
@@ -236,7 +245,7 @@ def music_xml(song: FixtureSong, measures: int, *, renumber: dict[int, int] | No
                 '<attributes><divisions>1</divisions><key><fifths>0</fifths></key>'
                 '<time><beats>4</beats><beat-type>4</beat-type></time>'
                 f'{clef}</attributes>'
-                f'<direction><sound tempo="{song.bpm}"/></direction>'
+                f'<direction>{printed_tempo(song)}<sound tempo="{song.bpm}"/></direction>'
             )
         for beat in range(4):
             step = STEPS[(number + beat) % len(STEPS)]

@@ -918,7 +918,7 @@ function parsePart(
         if (tempo !== null) {
           const directionOffset = finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions;
           const offset = Math.max(0, cursor + directionOffset);
-          tempoEvents.push({ offset, bpm: tempo, printed: mark?.printed });
+          tempoEvents.push({ offset, bpm: tempo, printed: mark && Math.abs(mark.bpm - tempo) < 1 ? mark.printed : undefined });
           currentTempo = tempo;
         }
         continue;
