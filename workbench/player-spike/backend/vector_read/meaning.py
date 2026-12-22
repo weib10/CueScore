@@ -13,6 +13,9 @@ from itertools import combinations
 from .model import ALTER, FLATS, REACH, SHARPS, STEPS, Bar, Event, Head, Score, Sign, ledger_lines, nearest
 
 
+GAP = "a voice with a gap"
+
+
 def finish(score: Score, lines) -> None:
     before = None
     for reader, bars in lines:
@@ -39,7 +42,8 @@ def columns(events: list[Event], ss: float, side_by_side: bool = True) -> list[l
         for col in cols[-2:]:
             for o in col:
                 level = abs(e.left - o.left) < 0.45 * ss or abs(e.x - o.x) < 0.45 * ss
-                beside = side_by_side and e.kind == o.kind == "note" and (e.up != o.up or e.up is None) and -1.3 * ss < e.left - o.right < 0.5 * ss \
+                close = 0.35 if e.small and not o.small else 0.5  # an ornament keeps more distance from the note before it
+                beside = side_by_side and e.kind == o.kind == "note" and (e.up != o.up or e.up is None) and -1.3 * ss < e.left - o.right < close * ss \
                     and (any(abs(p.pos - q.pos) <= 1 for p in e.heads for q in o.heads) or crossed(e, o) or crossed(o, e))
                 if level or beside:
                     home = col
@@ -51,8 +55,9 @@ def columns(events: list[Event], ss: float, side_by_side: bool = True) -> list[l
 
 
 def crossed(a: Event, b: Event) -> bool:
-    """The voice with stems up lies below the other one: the heads have to step aside."""
-    return a.up is True and b.up is False and min(h.pos for h in a.heads) < max(h.pos for h in b.heads)
+    """The stem of a runs into the heads of b, of another voice or without a stem: the heads have to step aside."""
+    low, high = (min(h.pos for h in b.heads), max(h.pos for h in b.heads))
+    return a.up is True and b.up is not True and min(h.pos for h in a.heads) < high or a.up is False and b.up is None and max(h.pos for h in a.heads) > low
 
 
 def place(cols: list[list[Event]], whole: F | None) -> tuple[int, list[F]] | None:
@@ -126,32 +131,30 @@ def settle(bar: Bar, ss: float, before: Bar | None = None) -> None:
                 for e in col:
                     e.onset = t
             if found[0]:
-                bar.notes.append("a voice with a gap")
+                bar.notes.append(GAP)
         return bool(found)
 
-    if small and normal and any(e.kind == "note" for e in normal) and fits(normal):
-        for e in small:
-            e.grace = True
-            after = [o for o in normal if o.x > e.x]
-            e.onset = min((o.onset for o in after), default=bar.nominal)
-        return
+    for own in ([e for e in normal if not e.small], normal):  # a cue may bring its own small rests
+        if small and any(e.kind == "note" for e in own) and fits(own):  # this part is complete without the small notes
+            add_small(bar, own, [e for e in timed if e not in own], fits, ss)
+            return
     for e in small:
         e.cue = True
-    if fits(timed) and "a voice with a gap" not in bar.notes:
+    if fits(timed) and GAP not in bar.notes:
         return
     shared = [e for e in timed if e.shared_dots]
     if shared:
         for e in shared:
             e.dots += e.shared_dots
-        gaps = bar.notes.count("a voice with a gap")
-        if fits(timed) and bar.notes.count("a voice with a gap") == gaps:
-            bar.notes = [n for n in bar.notes if n != "a voice with a gap"]
+        gaps = bar.notes.count(GAP)
+        if fits(timed) and bar.notes.count(GAP) == gaps:
+            bar.notes = [n for n in bar.notes if n != GAP]
             return
         for e in shared:
             e.dots -= e.shared_dots
-    if "a voice with a gap" in bar.notes:
+    if GAP in bar.notes:
         fits(timed)
-        bar.notes = [n for n in bar.notes if n != "a voice with a gap"]
+        bar.notes = [n for n in bar.notes if n != GAP]
         bar.issues.append("a voice ends early and nothing says it rests")
         return
     if hidden_triplets(bar, timed, fits):
@@ -173,6 +176,27 @@ def settle(bar: Bar, ss: float, before: Bar | None = None) -> None:
         for col, t in zip(cols, found[1]):
             for e in col:
                 e.onset = t
+
+
+def add_small(bar: Bar, own: list[Event], others: list[Event], fits, ss: float) -> None:
+    """Ornaments or a cue, in a bar that is complete without them. An ornament has no time of its own; what fills the time
+    next to this part, or is written over its rests, is what someone else plays. The player sounds the first, not the second."""
+    gap, starts = GAP in bar.notes, [e.onset for e in own]
+    bar.notes = [n for n in bar.notes if n != GAP]
+    in_time = fits(own + others) and [e.onset for e in own] == starts and (gap or GAP not in bar.notes)
+    if not in_time:
+        fits(own)
+    bar.notes = [n for n in bar.notes if n != GAP]
+    if gap:
+        bar.issues.append("a voice ends early and nothing says it rests")
+    cue = in_time or any(e.kind == "rest" or e.base >= 2 or any(o.kind == "rest" and abs(o.x - e.x) < 0.8 * ss for o in own) for e in others)
+    for e in others:
+        e.cue = cue or e.stem is None  # a small head without a stem only names the other note of a trill
+        e.grace = not e.cue
+        if e.grace:
+            e.onset = min((o.onset for o in own if o.x > e.x), default=bar.nominal)
+        elif not in_time:
+            e.onset = min(own, key=lambda o: abs(o.x - e.x)).onset
 
 
 def copy_of(e: Event, bar: Bar) -> Event:
@@ -402,11 +426,17 @@ def draw_slurs(score: Score, lines) -> None:
 
 # ---------------------------------------------------------------- voices and pitches
 
+def clash(events: list[Event]) -> bool:
+    return any(a is not b and a.begin < b.end and b.begin < a.end for a in events for b in events)
+
+
 def voices(score: Score) -> None:
     """Notes that overlap go to different voices. A tied note stays in its voice, or the player would strike it again."""
     for bar in score.bars:
         timed = sorted((e for e in bar.events if not e.grace), key=lambda e: (e.onset, e.up is not True, e.y))
-        overlap = any(a is not b and a.begin < b.end and b.begin < a.end for a in timed for b in timed)
+        if clash(timed):
+            timed.sort(key=lambda e: e.cue)  # what others play goes last, to a voice that is free
+        overlap = clash([e for e in timed if not e.cue])
         busy: dict[int, F] = {}
         for e in timed:
             wish = 1

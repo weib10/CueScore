@@ -193,6 +193,11 @@ class LineReader:
             event = Event("rest", s.cx, s.box[0], s.box[2], y=s.cy, y0=s.box[1], y1=s.box[3], small=self.is_small(s))
             if s.name == "rest.block":  # a whole rest hangs from a line, a half rest sits on one; outside the staff the lines go on
                 hangs, sits = (abs((y - staff.top) / ss - round((y - staff.top) / ss)) < 0.2 for y in (s.box[1], s.box[3]))
+                for line in staff.page.lines:  # moved aside for another voice or a cue, it brings a little line of its own
+                    if line.used != "staff" and abs(line.y0 - line.y1) < 0.1 and line.x1 - line.x0 < 3 * ss and line.x0 < s.box[0] + 0.3 * ss \
+                            and line.x1 > s.box[2] - 0.3 * ss and min(abs(line.y0 - s.box[1]), abs(line.y0 - s.box[3])) < 0.15 * ss:
+                        hangs = abs(line.y0 - s.box[1]) < abs(line.y0 - s.box[3])
+                        sits, line.used = not hangs, "ledger"
                 if hangs == sits:
                     self.issues.append(f"x={s.cx:.0f}: whole or half rest?")
                 event.base = F(4) if hangs else F(2)
@@ -442,7 +447,7 @@ class LineReader:
             if d.used:
                 continue
             owner = [(abs(d.cx - h.cx) + 0.02 * abs(d.cy - h.y), k) for k, (e, h) in enumerate(heads)
-                     if abs(d.cx - h.cx) < 0.4 * ss and 0.7 * ss < abs(d.cy - h.y) < 9 * ss]
+                     if abs(d.cx - h.cx) < 0.4 * ss and 0.7 * ss < abs(d.cy - h.y) < 9 * ss and not (e.stem and e.stem.y0 < d.cy < e.stem.y1)]
             after = [(d.cx - h.box[2], e) for e, h in heads
                      if 0 < d.cx - h.box[2] < 1.9 * ss and abs(d.cy - h.y) < 0.68 * ss]
             after += [(d.cx - e.right, e) for e in self.events
@@ -535,25 +540,24 @@ class LineReader:
                 if rests and best:
                     break  # a group that begins or ends with a rest only when nothing else fits
                 line = [e for e in bar.events if not e.grace and (voice is None or e.up in (voice, None))]
-                for i in range(len(line)):
-                    for j in range(i, len(line)):
-                        run = line[i:j + 1]
-                        unit = sum(e.written for e in run) / count  # the number counts equal units: 3 eighths, 6 sixteenths
-                        if unit not in (4, 2, 1, F(1, 2), F(1, 4), F(1, 8), F(1, 16), F(1, 32)) or any(e.tuplet for e in run):
+                lines = [line] + [[e for e in line if e.small == small] for small in (False, True)] * any(e.small for e in line)  # a cue keeps to itself
+                for run in (line[i:j + 1] for line in lines for i in range(len(line)) for j in range(i, len(line))):
+                    unit = sum(e.written for e in run) / count  # the number counts equal units: 3 eighths, 6 sixteenths
+                    if unit not in (4, 2, 1, F(1, 2), F(1, 4), F(1, 8), F(1, 16), F(1, 32)) or any(e.tuplet for e in run):
+                        continue
+                    if len(run) == 1 and not run[0].strokes or len(run) > 1 and unit < min(e.written for e in run):
+                        continue
+                    if span:
+                        far, limit = abs(run[0].left - span[0]) + abs(run[-1].right - span[1]), 2.4 * ss
+                    else:
+                        if not rests and "rest" in (run[0].kind, run[-1].kind):
                             continue
-                        if len(run) == 1 and not run[0].strokes or len(run) > 1 and unit < min(e.written for e in run):
+                        beamed = [e for e in run if e.kind == "note"]
+                        if len(run) > 1 and not all({id(b) for b in p.beams} & {id(b) for b in q.beams} for p, q in zip(beamed, beamed[1:])):
                             continue
-                        if span:
-                            far, limit = abs(run[0].left - span[0]) + abs(run[-1].right - span[1]), 2.4 * ss
-                        else:
-                            if not rests and "rest" in (run[0].kind, run[-1].kind):
-                                continue
-                            beamed = [e for e in run if e.kind == "note"]
-                            if len(run) > 1 and not all({id(b) for b in p.beams} & {id(b) for b in q.beams} for p, q in zip(beamed, beamed[1:])):
-                                continue
-                            far, limit = abs((run[0].x + run[-1].x) / 2 - x), 1.0 * ss
-                        if far < limit and (best is None or far < best[0] - 0.01):
-                            best = (far, run)
+                        far, limit = abs((run[0].x + run[-1].x) / 2 - x), 1.0 * ss
+                    if far < limit and (best is None or far < best[0] - 0.01):
+                        best = (far, run)
             if best:
                 bar.tuplets.append((count, best[1]))
                 for e in best[1]:

@@ -138,6 +138,110 @@ class NotesTest(Reading):
         self.assertEqual(spell(score), ["B4/4"])
         self.assertRegex(score.bars[0].issues[0], "unknown sign in front of a note")
 
+    def test_a_rest_pushed_aside_by_a_cue_is_told_by_its_own_little_line(self) -> None:
+        for hangs, bar in ((True, "rest/4 cue F5/4"), (False, None)):  # a whole rest hangs from it; a half rest would sit on it
+            with self.subTest(hangs=hangs):
+                s = Sheet()
+                s.staff(100)
+                s.time(68, 4, 4)
+                for x in (100, 150, 200, 250):
+                    s.note(x, 3)
+                s.bar(300)
+                s.note(340, 8, "whole", size=0.65)
+                y = s.y(3)  # between two lines of the staff
+                s.at("rest.block", 362, y if hangs else y - 2.7)
+                s.page.draw_line((361, y), (369, y), width=0.5)
+                s.final()
+                score = self.read(s)
+                self.assertEqual(spell(score)[1] if hangs else score.bars[1].issues, bar if hangs else ["adds up to 6 of 4 quarters"])
+
+    def test_small_notes_are_a_cue_when_they_have_a_time_of_their_own(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(90, 1, "half", up=False), s.note(130, 2, "half", up=False)  # over it someone else plays four quarters
+        for x, step in ((90, 8), (110, 8), (131 + 1.18 * 5, 1), (155, 8)):  # the third had to step aside
+            s.note(x, step, up=True, size=0.65)
+        s.bar(175)
+        s.note(190, 3, "half"), s.at("rest.block", 230, s.y(4) - 2.7)  # sits on the middle line: a half rest
+        s.note(230, 9, "half", up=True, size=0.65)
+        s.bar(265)
+        s.note(280, 8, "half", up=False, size=0.65)  # here the rest had to step aside, with a little line of its own
+        s.at("rest.block", 288, s.y(5) - 2.7), s.page.draw_line((287, s.y(5)), (295, s.y(5)), width=0.5)
+        s.note(315, 3), s.sign("rest.quarter", 340, 4)
+        s.bar(365)
+        s.note(380, 3, "half"), s.note(415, 5, flag=1, up=True, size=0.65), s.note(427, 4, "half")  # and this one is an ornament
+        s.bar(445)
+        s.note(455, 3, "half"), s.note(480, 5, flag=1), s.note(488.5, 5, flag=1, up=True, size=0.65)  # so is this, close behind another note
+        s.note(500, 5, flag=1), s.note(516, 3)
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["F4/2 G4/2 cue F5/1 cue F5/1 cue F4/1 cue F5/1", "A4/2 rest/2 cue G5/2",
+                                        "rest/2 A4/1 rest/1 cue F5/2", "A4/2 grace C5/0.5 B4/2", "A4/2 C5/0.5 grace C5/0.5 C5/0.5 A4/1"])
+        self.assertEqual(score.doubtful, [])
+
+    def test_the_other_note_of_a_trill_is_not_played(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 7, "half"), s.sign("trill", 100, 12), s.sign("head.black", 116, 8, 0.65)  # a small head without a stem
+        s.note(200, 3, "half"), s.curve(103, 203, 12)
+        s.bar(260)
+        s.note(280, 7, "half"), s.sign("trill", 280, 12), s.sign("head.black", 296, 8, 0.65)
+        s.note(340, 2, flag=1, up=True, size=0.65), s.note(352, 3, "half")  # an ornament in the same bar is
+        s.bar(400)
+        s.note(420, 5, flag=1, up=True, size=0.65), s.note(420 + 0.65 * 5.9 + 2, 5), s.note(450, 5), s.note(480, 5, "half")  # and so is one that sits tight
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["E5/2 A4/2 cue F5/1", "E5/2 grace G4/0.5 A4/2 cue F5/1", "grace C5/0.5 C5/1 C5/1 C5/2"])
+        self.assertEqual((score.doubtful, len(score.slur_ends), score.lost_slurs), ([], 1, []))
+
+    def test_a_cue_steps_aside_for_a_whole_note(self) -> None:
+        for step, up in ((3, True), (9, False)):  # its stem would run through the head
+            with self.subTest(up=up):
+                s = Sheet()
+                s.staff(100)
+                s.time(68, 4, 4)
+                s.note(100 if up else 109, step, up=up, size=0.65), s.note(105 if up else 100, 6, "whole")
+                for x in (150, 200, 250):
+                    s.note(x, step, up=up, size=0.65)
+                s.final()
+                score = self.read(s)
+                self.assertEqual(spell(score), ["D5/4" + (" cue A4/1" if up else " cue G5/1") * 4])
+                self.assertEqual(score.doubtful, [])
+
+    def test_a_dot_halfway_down_a_stem_is_no_staccato(self) -> None:
+        for own_code in ("smufl", "unknown"):  # a font that says which dot it is, and one that does not
+            with self.subTest(own_code):
+                s = Sheet(own_code)
+                s.staff(100)
+                s.time(68, 4, 4)
+                s.note(100, 3, up=True, size=0.65), s.sign("dot", 108.5, 3, 0.65)  # the dot of the cue comes to lie below the next head
+                s.note(106, 8, "half", up=False), s.sign("dot", 114, 9)
+                s.note(170, 3, flag=1, up=True, size=0.65), s.note(200, 3, up=True, size=0.65), s.note(280, 3, up=True, size=0.65)
+                s.note(286, 7, up=False)
+                s.final()
+                score = self.read(s)
+                self.assertEqual(spell(score), ["F5/3 E5/1 cue A4/1.5 cue A4/0.5 cue A4/1 cue A4/1"])
+                self.assertEqual([e.marks for e in score.bars[0].events], [[]] * 6)
+
+    def test_a_cue_in_triplets_does_not_take_the_rest_of_this_part_with_it(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 3, 4)
+        s.note(100, 3), s.note(150, 3)
+        s.note(200, 3, flag=1, up=False), s.sign("rest.eighth", 228, 4)
+        s.sign("rest.eighth", 200, 12, 0.65), s.sign("rest.eighth", 216, 12, 0.65), s.note(233, 9, flag=1, up=True, size=0.65)
+        s.sign("tuplet.3", 216, 17)
+        for x0, x1, tip in ((200, 213, 200), (222, 237, 237)):
+            s.page.draw_line((x0, s.y(17.5)), (x1, s.y(17.5)), width=0.5), s.page.draw_line((tip, s.y(17.5)), (tip, s.y(16.5)), width=0.5)
+        s.final()
+        score = self.read(s)
+        own = [(e.kind, float(e.onset), float(e.length)) for e in sorted(score.bars[0].events, key=lambda e: e.onset) if not e.small]
+        self.assertEqual(own, [("note", 0, 1), ("note", 1, 1), ("note", 2, 0.5), ("rest", 2.5, 0.5)])
+        self.assertEqual([(e.cue, round(float(e.onset), 2)) for e in score.bars[0].events if e.small and e.kind == "note"], [(True, 2.67)])
+        self.assertEqual(score.doubtful, [])
+
     def test_small_notes_next_to_a_full_bar_of_rest_stay_silent(self) -> None:
         s = Sheet()
         s.staff(100)
@@ -235,6 +339,12 @@ class KindTest(Reading):
         s.top = 100
         s.note(100, 3), s.note(200, 4)
         self.assertEqual(self.read(s).kind, "unclear")
+
+    def test_a_drawn_page_without_staves_is_not_called_a_scan(self) -> None:
+        doc = pymupdf.open()
+        doc.new_page().draw_line((50, 100), (545, 100))  # percussion on one line
+        doc.save(self.dir / "drum.pdf")
+        self.assertEqual(read(self.dir / "drum.pdf").kind, "unclear")
 
     def test_a_page_of_words_among_the_music_is_no_reason_for_doubt(self) -> None:
         s = self.tune()

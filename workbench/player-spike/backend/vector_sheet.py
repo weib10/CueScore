@@ -150,6 +150,6 @@ def spell(score) -> list[str]:
         words = []
         for e in sorted(bar.events, key=lambda e: (e.voice, e.onset, not e.grace, e.x)):
             heads = "+".join(("~" if h.tie_stop else "") + STEPS[h.diatonic % 7] + {0: "", 1: "#", -1: "b"}[h.alter] + str(h.diatonic // 7) for h in e.heads)
-            words.append(("cue " if e.cue else "") + (heads or "rest") + f"/{float(bar.nominal if e.whole_bar else e.length):g}")
+            words.append(("cue " if e.cue else "grace " if e.grace else "") + (heads or "rest") + f"/{float(bar.nominal if e.whole_bar else e.length):g}")
         out.append(" ".join(words) or f"rest x{bar.count}")
     return out
