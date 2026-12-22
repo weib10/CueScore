@@ -72,7 +72,10 @@ export type PracticeSongData = {
     /** The part being practised: it names the part's mix slider and picks nothing else here. */
     instrument: InstrumentId;
     bpm: number;
+    /** False when the score gives no tempo: bpm is then the player's default, not the song's. */
     scoreTempoAvailable?: boolean;
+    /** The first tempo mark as printed ("二分音符 = 108"), when it is not in quarter notes like bpm. */
+    printedTempo?: string;
     totalBeats: number;
     tempoMap?: TempoPoint[];
     pdfUrl: string;
@@ -154,7 +157,8 @@ const defaultSongData: PracticeSongData = {
 
 const defaultBackgroundVolume = .7;
 const minimumPlaybackBpm = 30;
-const maximumPlaybackBpm = 240;
+/** 240, or room for the song's own tempo when that is faster (a march in cut time). */
+const maximumPlaybackBpm = (songBpm: number): number => Math.max(240, Math.ceil(songBpm / 10) * 10);
 const emptyLibrary = emptyYouTubeLibrary();
 const noSongIds: ReadonlySet<string> = new Set();
 const metronomeSoundKey = "independent-metronome-sound";
@@ -172,9 +176,9 @@ function readMetronomeSound() {
   }
 }
 
-const boundedPlaybackBpm = (value: number, fallback: number): number => {
+const boundedPlaybackBpm = (value: number, fallback: number, songBpm: number): number => {
   const rounded = Math.round(Number.isFinite(value) ? value : fallback);
-  return Math.max(minimumPlaybackBpm, Math.min(maximumPlaybackBpm, rounded));
+  return Math.max(minimumPlaybackBpm, Math.min(maximumPlaybackBpm(songBpm), rounded));
 };
 
 const beatToScoreSeconds = (beat: number, tempoMap: TempoPoint[] | undefined, fallbackBpm: number): number => {
@@ -353,7 +357,7 @@ export function PracticePlayer({
   const [helpOpen, setHelpOpen] = useState(false);
   const helpVisible = helpOpen && !touchLayout;
   const drawerId = `${idPrefix}-drawer`;
-  const playbackBpm = boundedPlaybackBpm(song.bpm * speed, song.bpm);
+  const playbackBpm = boundedPlaybackBpm(song.bpm * speed, song.bpm, song.bpm);
   const displayedVideoTitle = liveVideoTitle || videoConfig?.title || "";
   const matchingVideoIds = useMemo(() => {
     const query = youtubeQuery.trim().toLocaleLowerCase();
@@ -451,10 +455,11 @@ export function PracticePlayer({
       }
       const value = JSON.parse(stored);
       setDisplayModeChoice(storedDisplayModeChoice(value));
-      const savedBpm = typeof value.playbackBpm === "number"
+      // Saving any setting also saves the BPM. At speed 1 nobody chose it: follow the score, whose tempo may have been corrected.
+      const savedBpm = value.speed === 1 ? song.bpm : typeof value.playbackBpm === "number"
         ? value.playbackBpm
         : typeof value.speed === "number" ? song.bpm * value.speed : song.bpm;
-      const nextSpeed = boundedPlaybackBpm(savedBpm, song.bpm) / Math.max(1, song.bpm);
+      const nextSpeed = boundedPlaybackBpm(savedBpm, song.bpm, song.bpm) / Math.max(1, song.bpm);
       setSpeed(nextSpeed);
       speedRef.current = nextSpeed;
       // Settings saved before songs had an instrument call the part's volume clarinetVolume.
@@ -715,7 +720,7 @@ export function PracticePlayer({
   }, [seekToBeat, timeline]);
 
   const changeBpm = useCallback((value: number) => {
-    const nextBpm = boundedPlaybackBpm(value, playbackBpm);
+    const nextBpm = boundedPlaybackBpm(value, playbackBpm, song.bpm);
     const next = nextBpm / Math.max(1, song.bpm);
     if (localPlayingRef.current && engineRef.current) beatRef.current = engineRef.current.currentBeat();
     speedRef.current = next;
@@ -1150,6 +1155,11 @@ export function PracticePlayer({
   }, [drawerOpen, drawerTab, idPrefix, touchLayout]);
 
   const safeSpeed = Math.max(.05, speed);
+  // What the reset buttons go back to: 原速 only when the score gives a tempo.
+  const songTempo = {
+    bpm: song.bpm,
+    label: `${song.scoreTempoAvailable === false ? "預設" : "原速"} ${song.bpm} BPM${song.printedTempo ? `（${song.printedTempo}）` : ""}`,
+  };
   const localTime = beatToScoreSeconds(currentBeat, song.tempoMap, song.bpm) / safeSpeed;
   const localTotalTime = beatToScoreSeconds(song.totalBeats, song.tempoMap, song.bpm) / safeSpeed;
 
@@ -1216,7 +1226,7 @@ export function PracticePlayer({
           onToggleTempo={() => togglePopover("tempo")}
           tempoPopover={popover === "tempo" && (
             <TempoPopover
-              id={`${idPrefix}-tempo`} playbackBpm={playbackBpm} songBpm={song.bpm}
+              id={`${idPrefix}-tempo`} playbackBpm={playbackBpm} songTempo={songTempo}
               onChangeBpm={changeBpm} onClose={closePopover}
             />
           )}
@@ -1377,7 +1387,7 @@ export function PracticePlayer({
           {/* The YouTube section shows this too; the drawer's 混音 tab has it for a video that fails while that tab is open. */}
           {youtubeError && <div className="player-message error drawer-message" role="alert">{youtubeError}</div>}
 
-          <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songBpm={song.bpm} onChangeBpm={changeBpm} />
+          <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} maximumBpm={maximumPlaybackBpm(song.bpm)} songTempo={songTempo} onChangeBpm={changeBpm} />
 
           <MixCard
             idPrefix={idPrefix}

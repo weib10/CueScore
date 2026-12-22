@@ -227,7 +227,7 @@ type ParsedMeasure = {
   timeSignature?: MeasureOccurrence["timeSignature"];
   notes: ParsedNote[];
   startTempo?: number;
-  tempoEvents: Array<{ offset: number; bpm: number }>;
+  tempoEvents: Array<{ offset: number; bpm: number; printed?: string }>;
   repeatForward: boolean;
   repeatBackward: boolean;
   repeatTimes: number;
@@ -264,6 +264,7 @@ type ParsedScore = {
   pageHeight: number;
   topMargin: number;
   firstTempo?: number;
+  firstPrintedTempo?: string;
 };
 
 type SongDataOptions = {
@@ -400,7 +401,12 @@ function beatUnitInQuarters(value: string): number {
   return units[value] ?? 1;
 }
 
-function metronomeTempo(metronome: Element): number | null {
+const beatUnitNames: Record<string, string> = {
+  whole: "全音符", half: "二分音符", quarter: "四分音符", eighth: "八分音符", "16th": "十六分音符",
+};
+
+/** A tempo mark in quarter notes per minute, and how it is printed when that is not in plain quarter notes. */
+function metronomeTempo(metronome: Element): { bpm: number; printed?: string } | null {
   let perMinuteText = "";
   let hasPerMinute = false;
   let beatUnitText = "";
@@ -424,7 +430,11 @@ function metronomeTempo(metronome: Element): number | null {
   if (perMinute <= 0) return null;
   const unit = beatUnitInQuarters(beatUnitText);
   const dottedMultiplier = dots > 0 ? 2 - (1 / (2 ** dots)) : 1;
-  return perMinute * unit * dottedMultiplier;
+  const name = beatUnitNames[beatUnitText];
+  return {
+    bpm: perMinute * unit * dottedMultiplier,
+    ...(name && (beatUnitText !== "quarter" || dots > 0) ? { printed: `${dots > 0 ? "附點" : ""}${name} = ${perMinute}` } : {}),
+  };
 }
 
 function computePitch(pitch: Element | undefined, unpitched: Element | undefined, transpose: number): number | null {
@@ -902,13 +912,13 @@ function parsePart(
         const soundTempo = finiteNumber(firstSound?.getAttribute("tempo"), 0);
         if (soundTempo > 0) {
           tempo = soundTempo;
-        } else if (firstMetronome) {
-          tempo = metronomeTempo(firstMetronome);
         }
+        const mark = firstMetronome ? metronomeTempo(firstMetronome) : null;
+        if (tempo === null && mark) tempo = mark.bpm;
         if (tempo !== null) {
           const directionOffset = finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions;
           const offset = Math.max(0, cursor + directionOffset);
-          tempoEvents.push({ offset, bpm: tempo });
+          tempoEvents.push({ offset, bpm: tempo, printed: mark?.printed });
           currentTempo = tempo;
         }
         continue;
@@ -1246,6 +1256,7 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
     parts.push(parsePart(child, infos.get(id) ?? fallback, forcedTranspose));
   }
   let firstTempo: number | undefined;
+  let firstPrintedTempo: string | undefined;
   outer: for (let p = 0; p < parts.length; p += 1) {
     const partMeasures = parts[p].measures;
     for (let m = 0; m < partMeasures.length; m += 1) {
@@ -1253,6 +1264,7 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
       for (let t = 0; t < tempos.length; t += 1) {
         if (tempos[t].bpm > 0) {
           firstTempo = tempos[t].bpm;
+          firstPrintedTempo = tempos[t].printed;
           break outer;
         }
       }
@@ -1264,6 +1276,7 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
     pageHeight: Math.max(1, finiteNumber(childText(pageLayout, "page-height"), 1400)),
     topMargin: Math.max(0, finiteNumber(childText(margins, "top-margin"), 60)),
     firstTempo,
+    firstPrintedTempo,
   };
 }
 
@@ -1604,6 +1617,7 @@ export function songDataFromMusicXml(
       instrument: instrument.id,
       bpm: baseTempo,
       scoreTempoAvailable: scoreTempo !== undefined,
+      ...(partScore.firstPrintedTempo ? { printedTempo: partScore.firstPrintedTempo } : {}),
       totalBeats: beat,
       tempoMap,
       pdfUrl: resolveSongAssetUrl(normalizedManifest.id, normalizedManifest.partPdf),

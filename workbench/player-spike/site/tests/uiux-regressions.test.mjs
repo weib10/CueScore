@@ -451,6 +451,39 @@ test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores vo
   assert.equal(restoredSlider.props.value, 0.75, "unmute should restore previous non-zero volume");
 });
 
+const resetButton = (tree) => findElement(tree, (node) => node.type === "button" && node.props?.className === "reset-bpm-button");
+const wording = (node) => [node.props.children].flat(9).join("");
+
+test("7a. a score without a tempo says 預設, a printed one 原速, in the note it is printed in", async () => {
+  const show = async (song) => wording(resetButton((await mountPracticePlayer({ data: { ...twoBarScore, song: { ...twoBarScore.song, ...song } } })).rerender()));
+  assert.equal(await show({ bpm: 76, scoreTempoAvailable: false }), "預設 76 BPM");
+  assert.equal(await show({ bpm: 76, scoreTempoAvailable: true }), "原速 76 BPM");
+  assert.equal(await show({ bpm: 216, scoreTempoAvailable: true, printedTempo: "二分音符 = 108" }), "原速 216 BPM（二分音符 = 108）");
+});
+
+test("7a. a song faster than 240 plays at its own tempo", async () => {
+  const fast = { ...twoBarScore, song: { ...twoBarScore.song, songId: "fast", bpm: 264, tempoMap: [{ beat: 0, bpm: 264 }] } };
+  const rendered = await mountPracticePlayer({ data: fast });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜 BPM").props;
+  assert.equal(slider().value, 264);
+  assert.equal(Number(slider().max), 270);
+  slider().onChange({ target: { value: "400" } });
+  assert.equal(slider().value, 270);
+  resetButton(rendered.rerender()).props.onClick();
+  assert.equal(slider().value, 264);
+});
+
+test("7a. a speed nobody changed follows the score when its tempo is corrected; a chosen BPM stays", async () => {
+  const corrected = { ...twoBarScore, song: { ...twoBarScore.song, bpm: 135, tempoMap: [{ beat: 0, bpm: 135 }] } };
+  const shown = async (saved) => {
+    const rendered = await mountPracticePlayer({ data: corrected }, { stored: { "practice-settings:two-bar": JSON.stringify({ version: 6, partVolume: .5, ...saved }) } });
+    return findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜 BPM").props.value;
+  };
+  // Changing only a volume also stored the 76 the player used to assume.
+  assert.equal(await shown({ speed: 1, playbackBpm: 76 }), 135);
+  assert.equal(await shown({ speed: 90 / 76, playbackBpm: 90 }), 90);
+});
+
 test("7b. a cello song's mixer and transport say 大提琴, and a volume saved as clarinetVolume still loads", async () => {
   const celloScore = { ...twoBarScore, song: { ...twoBarScore.song, songId: "cello-song", instrument: "cello", subtitle: "大提琴" } };
   const rendered = await mountPracticePlayer({ data: celloScore });

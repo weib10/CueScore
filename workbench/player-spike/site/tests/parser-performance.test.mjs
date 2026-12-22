@@ -545,3 +545,20 @@ test("applyAutomaticMelodyBalance preserves overlap-for-emissions vs start-for-g
     assert.deepEqual(weirdCurr, weirdBase);
   }
 });
+
+test("the first tempo mark keeps the note it is printed in, unless that is a quarter", () => {
+  const parse = (mark) => {
+    const xml = createEdgeCaseXml().replace('<sound dynamics="100" tempo="96"/></direction>', `<sound dynamics="100"/></direction>${mark}`);
+    const previous = globalThis.DOMParser;
+    globalThis.DOMParser = createStrictMinimalDomParser({ totalGetElementsByTagName: 0, wildcardGetElementsByTagName: 0, parserErrorChecks: 0, wildcardVisitedNodes: 0 });
+    try {
+      const { song } = currentSongParser.songDataFromMusicXml(xml, { ...syntheticManifest, bpm: 76, bpmIsFallback: true });
+      return [song.bpm, song.printedTempo, song.scoreTempoAvailable];
+    } finally { globalThis.DOMParser = previous; }
+  };
+  const mark = (unit, dots, perMinute, sound) => `<direction><direction-type><metronome><beat-unit>${unit}</beat-unit>${"<beat-unit-dot/>".repeat(dots)}<per-minute>${perMinute}</per-minute></metronome></direction-type>${sound ? `<sound tempo="${sound}"/>` : ""}</direction>`;
+  assert.deepEqual(parse(mark("half", 0, 132, 264)), [264, "二分音符 = 132", true]);
+  assert.deepEqual(parse(mark("half", 0, 132)), [264, "二分音符 = 132", true]);
+  assert.deepEqual(parse(mark("quarter", 1, 72, 108)), [108, "附點四分音符 = 72", true]);
+  assert.deepEqual(parse(mark("quarter", 0, 63, 63)), [63, undefined, true]);
+});
