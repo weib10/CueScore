@@ -1,5 +1,5 @@
 {
-  "version": "20261222T165226Z-windows-native1",
+  "version": "20261222T184226Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "0f0e5bacba498b7dc3e6f023b6d8baba9daea0f67bacd5e2b6c25f1df7fe222e"
+      "sha256": "984516b8b0d4d1ad390cf2f388c3f0ad2ff9fb805b4bdf4263010ef44d9fccb1"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -62,23 +62,23 @@
     },
     "vector_read/meaning.py": {
       "source": "workbench/player-spike/backend/vector_read/meaning.py",
-      "sha256": "435430f37505a8da83f48b3bc3ad20478011cfd1d0215e2c9d749b1d1dde0f8c"
+      "sha256": "7193752057f9cb4eecbb4ae262b149bd4b53113ff04b6775c6af755e973e5f94"
     },
     "vector_read/model.py": {
       "source": "workbench/player-spike/backend/vector_read/model.py",
-      "sha256": "62bca9eba16e6caa939b859759c055c43931daa102c11d458b3aa2e56556d152"
+      "sha256": "9bffd6acb46582906aceeef50fda954710980f5b90aec8d86d8a2852ee1de2f8"
     },
     "vector_read/mxl.py": {
       "source": "workbench/player-spike/backend/vector_read/mxl.py",
-      "sha256": "e601308616702138ed01b24ef7f1898f71c6fb4160400042e17201dc69e65141"
+      "sha256": "d96b2919e639811e8ebf9c3665949b0cea6f9f18622107ce971abd78f362d6f0"
     },
     "vector_read/prims.py": {
       "source": "workbench/player-spike/backend/vector_read/prims.py",
-      "sha256": "43bfecb8a184eec41fa23a483f2bcf75c97f6bf2297e8d0fb9c1ded16ba71b3e"
+      "sha256": "1a6a4207027844a7041ef370eb1184cc1d3dfae0739ec34e45b43bbe35f5c3a2"
     },
     "vector_read/read.py": {
       "source": "workbench/player-spike/backend/vector_read/read.py",
-      "sha256": "0a6febce0234c77409e4febbaee33387193dbfce633db271118522b01781c764"
+      "sha256": "592c6c4d2e78a48c0e569f0909bdf1efafd5dbf48203130101af93485f8b0e6f"
     },
     "vector_read/shapes.py": {
       "source": "workbench/player-spike/backend/vector_read/shapes.py",
@@ -94,8 +94,8 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "98782c02970b0beb8e189b5d684bc5dd3ba6e774efeddd26d9d187a729fa7d61",
-    "public-site/app.js": "6ea0d679d181acbbb4c89e29dd006289b502ccaf0392bb0f01d5f98212712a94",
+    "public-site/app.css": "b4d191db45faab89fb636192acb4ffef1ea88c9a2e8ef7aaaba65604c5665267",
+    "public-site/app.js": "47a61e92daad15f2ee02c55d60181215754862c8b93eb0d397b1513208f39541",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
