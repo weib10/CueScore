@@ -185,7 +185,7 @@ function createAudioHarness({
         started: false,
         immediateStopCalls: 0,
         connect() {},
-        start() { this.started = true; },
+        start(when, offset) { this.started = true; this.startOffset = offset; },
         stop(when) { if (when === undefined) this.immediateStopCalls += 1; },
         addEventListener() {},
       };
@@ -798,5 +798,78 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
   assert.ok(Math.abs(harness.contexts[1].gainNodes[1].gain.value - 0.75 * 1.06) < 1e-6, "part volume preserved on rebuild");
   assert.ok(Math.abs(harness.contexts[1].gainNodes[2].gain.value - 0.5 * 0.43) < 1e-6, "background volume preserved on rebuild");
   assert.ok(Math.abs(harness.contexts[1].gainNodes[3].gain.value - 1 * 0.34) < 1e-6, "metronome volume preserved on rebuild");
+  audio.disposeSharedAudioEngine();
+});
+
+test("cello notes: a short one is about as loud as a held one, all are in tune, and a held one loops without a seam", async () => {
+  const wav = await readFile(new URL("../public/audio/instruments/cello.wav", import.meta.url));
+  const sampleRate = wav.readUInt32LE(24);
+  const dataStart = wav.indexOf("data") + 8;
+  const read = (from, seconds) => {
+    const first = Math.round(from * sampleRate);
+    return Array.from({ length: Math.round(seconds * sampleRate) }, (_, index) => wav.readInt16LE(dataStart + (first + index) * 2) / 32768);
+  };
+  const power = (samples) => samples.reduce((sum, value) => sum + value * value, 0) / samples.length;
+  const level = (samples) => 10 * Math.log10(power(samples));
+  const similarity = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0) / a.length / Math.sqrt(power(a) * power(b));
+  /** The mean pitch, in cents from the frequency: how fast the phase against it turns, 100 ms at a time. */
+  const centsFrom = (samples, frequency) => {
+    const block = Math.round(sampleRate / 10);
+    let turned = 0;
+    let previous = null;
+    let blocks = 0;
+    for (let start = 0; start + block <= samples.length; start += block) {
+      let re = 0;
+      let im = 0;
+      for (let index = start; index < start + block; index += 1) {
+        const angle = 2 * Math.PI * frequency * index / sampleRate;
+        // A Hann window keeps the overtones out: the low strings' fundamental is weak.
+        const windowed = samples[index] * Math.sin(Math.PI * (index - start) / block) ** 2;
+        re += windowed * Math.cos(angle);
+        im -= windowed * Math.sin(angle);
+      }
+      const phase = Math.atan2(im, re);
+      if (previous !== null) {
+        turned += Math.atan2(Math.sin(phase - previous), Math.cos(phase - previous));
+        blocks += 1;
+      }
+      previous = phase;
+    }
+    const drift = turned / (2 * Math.PI) / (blocks * block / sampleRate);
+    return 1200 * Math.log2((frequency + drift) / frequency);
+  };
+
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const play = async (midi, durationBeats) => {
+    const note = { startBeat: 0, durationBeats, midi, velocity: .8, track: "part", midiProgram: 43, instrumentFamily: "strings" };
+    await engine.prepare([note]);
+    const before = harness.contexts[0].bufferSources.length;
+    await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: durationBeats, events: [note] });
+    engine.stop();
+    return harness.contexts[0].bufferSources[before];
+  };
+
+  // Every note from the open C string to a little above the highest sample.
+  for (let midi = 36; midi <= 84; midi += 1) {
+    const short = await play(midi, .125);
+    const sampleStart = Math.floor(short.startOffset / 10) * 10;
+    assert.equal(short.loop, false);
+    const difference = level(read(short.startOffset, .125)) - level(read(sampleStart + 1, 2));
+    assert.ok(difference > -9, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
+
+    const held = await play(midi, 12);
+    const rate = held.playbackRate.value;
+    const cents = centsFrom(read(sampleStart + 1, 6), 440 * 2 ** ((midi - 69) / 12) / rate);
+    assert.ok(Math.abs(cents) < 6, `MIDI ${midi} sounds ${cents.toFixed(1)} cents off`);
+
+    assert.equal(held.loop, true);
+    assert.equal(held.startOffset, short.startOffset);
+    assert.ok(held.loopStart > held.startOffset && held.loopEnd < sampleStart + 8, `MIDI ${midi} loops inside its sample`);
+    assert.ok(held.loopEnd - held.loopStart > 4, `MIDI ${midi}: a long loop is not heard as a pulse`);
+    const seam = similarity(read(held.loopStart - .02, .04), read(held.loopEnd - .02, .04));
+    assert.ok(seam > .95, `MIDI ${midi}: the loop's two ends match only ${seam.toFixed(2)}`);
+  }
   audio.disposeSharedAudioEngine();
 });
