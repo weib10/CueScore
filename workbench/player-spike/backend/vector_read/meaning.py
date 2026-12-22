@@ -589,7 +589,7 @@ def hairpins(lines) -> None:
         ss, staff = reader.ss, reader.staff
         if not bars:
             continue
-        strokes = [l for l in staff.page.lines if not l.used and l.x1 - l.x0 > 1.5 * ss and 0.03 * ss < abs(l.y1 - l.y0) < 0.4 * (l.x1 - l.x0)
+        strokes = [l for l in staff.page.lines if not l.used and l.x1 - l.x0 > 0.9 * ss and 0.03 * ss < abs(l.y1 - l.y0) < 0.5 * (l.x1 - l.x0)
                    and staff.x0 - ss < l.x0 and l.x1 < staff.x1 + 3 * ss and (0 < l.y0 - staff.bottom < 10 * ss or 0 < staff.top - l.y0 < 8 * ss)
                    and nearest(staff.page.staffs, (l.x0 + l.x1) / 2, l.y0) is not None]
         for k, a in enumerate(strokes):

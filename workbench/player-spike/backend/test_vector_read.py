@@ -228,6 +228,18 @@ class NotesTest(Reading):
                 self.assertEqual(spell(score), ["D5/4" + (" cue A4/1" if up else " cue G5/1") * 4])
                 self.assertEqual(score.doubtful, [])
 
+    def test_a_hairpin_may_be_hardly_longer_than_a_head(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 3, "whole"), s.bar(200), s.note(210, 3, "whole")
+        for x0, x1, opens in ((180, 186.5, True), (300, 340, False)):
+            left, right = (0, 2) if opens else (2, 0)
+            for side in (-1, 1):
+                s.page.draw_line((x0, 135 + side * left), (x1, 135 + side * right), width=0.6)
+        s.final()
+        self.assertEqual([[kind for _, kind, _ in bar.wedges] for bar in self.read(s).bars], [["crescendo", "stop"], ["diminuendo", "stop"]])
+
     def test_a_dynamic_close_behind_a_bar_line_belongs_to_the_bar_it_stands_in(self) -> None:
         s = Sheet()
         s.staff(100)
