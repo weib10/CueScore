@@ -507,7 +507,7 @@ class SongDeletionTests(FoldersTestCase):
         original = server.load_manifest
         results: dict[str, Any] = {}
 
-        def slow_load(project: Path) -> dict[str, Any]:
+        def slow_load(project: Path, **_: Any) -> dict[str, Any]:
             if project.name != SONG_A:
                 return original(project)
             with (project / "manifest.json").open("rb") as handle:

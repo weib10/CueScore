@@ -587,6 +587,12 @@ export function LibraryApp() {
         setApiAvailable(true);
         return;
       }
+      if (response.status === 503 && typeof data?.error === "string") {
+        // The PC answers, but cannot read a file it needs right now: say which, and keep what is shown.
+        setSongsError(data.error);
+        setApiAvailable(true);
+        return;
+      }
       if (!response.ok || !data || typeof data !== "object") throw new Error("API unavailable");
       const normalizedSongs = Array.isArray(data.songs)
         ? data.songs.map((song) => normalizeSongManifest(song))
@@ -604,11 +610,14 @@ export function LibraryApp() {
       }
       setSongs(normalizedSongs);
       setSongsError(typeof data.songsError === "string" ? data.songsError : "");
-      const nextFolders = applyFolders(data.folders);
       setFoldersError(typeof data.foldersError === "string" ? data.foldersError : "");
-      if (!folderRestoredRef.current) {
-        folderRestoredRef.current = true;
-        setFolderSelection(readRememberedFolder(libraryStorage(), instrumentFolders(nextFolders, instrumentRef.current).folders));
+      // null: the folders cannot be read right now. The ones known so far stay, and so does the one being viewed.
+      if (data.folders !== null) {
+        const nextFolders = applyFolders(data.folders);
+        if (!folderRestoredRef.current) {
+          folderRestoredRef.current = true;
+          setFolderSelection(readRememberedFolder(libraryStorage(), instrumentFolders(nextFolders, instrumentRef.current).folders));
+        }
       }
       if (resortOnLoadRef.current) {
         resortOnLoadRef.current = false;

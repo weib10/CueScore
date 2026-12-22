@@ -13,6 +13,7 @@ import ctypes
 import json
 import os
 import threading
+import time
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -27,7 +28,11 @@ server = test_folders.server
 
 @contextlib.contextmanager
 def held_by_another_program(path: Path) -> Iterator[None]:
-    """Keep `path` open so that nobody else can open it, as a backup or antivirus program may."""
+    """Keep `path` open so that nobody else can read it, as a backup or antivirus program may.
+
+    Renaming it still works. That is the dangerous case: code that takes the failed read for a damaged or
+    missing file can move the good one out of the way and write a new one.
+    """
     if os.name != "nt":
         mode = path.stat().st_mode
         path.chmod(0)
@@ -39,8 +44,8 @@ def held_by_another_program(path: Path) -> Iterator[None]:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = ctypes.c_void_p
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    generic_read, share_nothing, open_existing = 0x80000000, 0, 3
-    handle = kernel32.CreateFileW(str(path), generic_read, share_nothing, None, open_existing, 0, None)
+    generic_read, share_delete, open_existing = 0x80000000, 4, 3
+    handle = kernel32.CreateFileW(str(path), generic_read, share_delete, None, open_existing, 0, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -80,6 +85,7 @@ class DamagedManifestTests(test_folders.FoldersTestCase):
                 self.assertEqual(self.listed(payload), {SONG_B, SONG_LEGACY})
                 self.assertIn(SONG_A, payload["songsError"])
                 self.assertIn("損壞", payload["songsError"])
+                self.assertIn("沒有被刪除", payload["songsError"])
                 self.assertEqual(self.TITLE in payload["songsError"], title_known, payload["songsError"])
                 self.assertEqual(self.manifest.read_bytes(), content, "listing the songs changed the file")
 
@@ -96,6 +102,25 @@ class DamagedManifestTests(test_folders.FoldersTestCase):
         self.assertIn("暫時讀不到", payload["songsError"])
         self.assertNotIn("損壞", payload["songsError"])
         self.assertEqual(self.listed(self.songs_payload()), {SONG_A, SONG_B, SONG_LEGACY})
+
+    def test_songs_held_by_another_program_keep_nobody_waiting(self) -> None:
+        # A listing has the lock that every save needs, so it tries each song once.
+        with contextlib.ExitStack() as holds:
+            for song_id in (SONG_A, SONG_B, SONG_LEGACY):
+                holds.enter_context(held_by_another_program(self.library / song_id / "manifest.json"))
+            began = time.monotonic()
+            payload = self.songs_payload()
+            took = time.monotonic() - began
+        self.assertEqual(payload["songs"], [])
+        self.assertIn("有 3 首", payload["songsError"])
+        self.assertLess(took, .5)
+
+    def test_a_song_deleted_during_the_listing_is_not_reported(self) -> None:
+        paths = [*server.song_manifest_paths(), self.library / "cccccccccccccccc" / "manifest.json"]
+        with mock.patch.object(server, "song_manifest_paths", return_value=paths):
+            payload = self.songs_payload()
+        self.assertEqual(self.listed(payload), {SONG_A, SONG_B, SONG_LEGACY})
+        self.assertNotIn("songsError", payload)
 
     def test_a_manifest_saved_with_a_byte_order_mark_is_an_ordinary_song(self) -> None:
         self.manifest.write_bytes(self.TEXT.encode("utf-8-sig"))
@@ -159,6 +184,7 @@ class YouTubeSettingsTests(test_folders.FoldersTestCase):
             ("empty", b""),
             ("zeros after a power cut", b"\0" * 4096),
             ("a list", b"[]"),
+            ("videos that are not an object", b'{"schemaVersion": 1, "videos": []}'),
             ("saved in the PC's old Chinese encoding", self.good.decode("utf-8").encode("cp950")),
         )
 
@@ -224,6 +250,12 @@ class YouTubeSettingsTests(test_folders.FoldersTestCase):
         self.assertEqual(set(payload["youtubeLibrary"]["videos"]), set(self.VIDEOS))
         self.assertNotIn("youtubeLibraryError", payload)
 
+    def test_settings_held_only_when_they_are_saved_are_not_changed_either(self) -> None:
+        library = server.load_youtube_library()
+        with held_by_another_program(self.youtube), self.assertRaises(server.StoredFileError):
+            server.save_youtube_library(library)
+        self.assert_untouched(self.good)
+
     def test_a_change_waits_out_a_short_hold_and_loses_nothing(self) -> None:
         hold = held_by_another_program(self.youtube)
         hold.__enter__()
@@ -232,6 +264,29 @@ class YouTubeSettingsTests(test_folders.FoldersTestCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(self.stored_videos(), {*self.VIDEOS, self.NEW_VIDEO})
         self.assertEqual(self.kept_copies(), [])
+
+    def test_a_segment_with_an_impossible_time_goes_alone(self) -> None:
+        # Such a number stopped the whole listing: too large for a float, or not JSON any more in the answer.
+        stored = json.loads(self.good)
+        stored["videos"][self.VIDEOS[0]]["segments"] = [
+            {"id": name, "name": name, "startSeconds": 1, "endSeconds": end,
+             "scoreStartOccurrenceId": "play-0001", "scoreEndOccurrenceId": "play-0002"}
+            for name, end in (("huge", 10 ** 400), ("endless", float("inf")), ("no number", float("nan")), ("good", 9))
+        ]
+        self.youtube.write_text(json.dumps(stored), encoding="utf-8")
+        library = self.songs_payload()["youtubeLibrary"]
+        self.assertEqual(set(library["videos"]), set(self.VIDEOS))
+        self.assertEqual([segment["id"] for segment in library["videos"][self.VIDEOS[0]]["segments"]], ["good"])
+
+    def test_a_video_paired_with_a_damaged_song_names_that_song(self) -> None:
+        (self.library / SONG_A / "manifest.json").write_bytes('{"title": "練習曲", "stat'.encode("utf-8"))
+        status, payload = self.post("/api/youtube/bind", {
+            "videoId": self.VIDEOS[0], "songId": SONG_B, "replaceExisting": True,
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("損壞", payload["error"])
+        self.assertIn("練習曲", payload["error"])  # not SONG_B, which is fine
+        self.assert_untouched(self.good)
 
     def test_settings_saved_with_a_byte_order_mark_are_read(self) -> None:
         self.youtube.write_bytes(b"\xef\xbb\xbf" + self.good)
@@ -282,6 +337,11 @@ class ImportTests(test_folders.ImportTestCase):
             answer = self.import_pdf(youtube_url=self.LINK)
         self.assert_imported_without_the_link(*answer)
 
+    def test_no_other_trouble_with_the_link_stops_the_recognition(self) -> None:
+        with mock.patch.object(server, "configure_youtube_url", side_effect=RuntimeError("anything at all")):
+            self.import_pdf(youtube_url=self.LINK)
+        server.start_song_processing.assert_called_once()
+
     def test_an_import_without_a_link_works_while_the_settings_are_damaged(self) -> None:
         self.youtube.write_bytes(b"{ cut off")
         status, payload = self.import_pdf()
@@ -318,10 +378,11 @@ class FoldersHeldByAnotherProgramTests(test_folders.ImportTestCase):
 
     def test_the_folders_are_reported_and_a_change_is_refused(self) -> None:
         with held_by_another_program(self.folders_path):
-            message = self.songs_payload()["foldersError"]
+            payload = self.songs_payload()
             status, answer = self.post("/api/folders/create", {"name": "獨奏"})
-        self.assertIn("暫時讀不到", message)
-        self.assertNotIn("損壞", message)
+        self.assertIsNone(payload["folders"], "no folders would say that every song is unfiled")
+        self.assertIn("暫時讀不到", payload["foldersError"])
+        self.assertNotIn("損壞", payload["foldersError"])
         self.assertGreaterEqual(status, 400)
         self.assertIn("請稍後再試", answer["error"])
         self.assert_untouched()

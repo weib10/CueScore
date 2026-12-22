@@ -41,8 +41,10 @@ docs/omr-benchmark-report-2026-08-30.md
 docs/omr-ensemble-sources-2026-08-29.md
 docs/measure-box-alignment-2026-08-30.md
 
-# Local runtime state.
+# Local runtime state. The server keeps a damaged file beside the new one, as "<name>.broken-<time>".
 access-control.json
+youtube-library.json
+*.json.broken-*
 .venv/
 node_modules/
 node_modules

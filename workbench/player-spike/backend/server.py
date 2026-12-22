@@ -301,19 +301,23 @@ class StoredFileError(ValueError):
 
     def __init__(self, what: str, *, locked: bool) -> None:
         super().__init__(
-            f"{what}暫時讀不到（可能有別的程式正在使用它），沒有修改任何資料，請稍後再試"
+            f"{what}暫時讀不到（可能有別的程式正在使用它），請稍後再試"
             if locked else f"{what}損壞，沒有修改任何資料"
         )
         self.locked = locked
 
 
-def read_json_object(path: Path, what: str) -> dict[str, Any]:
+READ_WAIT_SECONDS = .25
+
+
+def read_json_object(path: Path, what: str, *, wait: float = READ_WAIT_SECONDS) -> dict[str, Any]:
     """The JSON object stored in `path`; `what` names the file in messages for people.
 
     FileNotFoundError means that nothing is stored yet.  Every other failure is a StoredFileError, so a
-    caller cannot take a file it failed to read for an empty one and then save over it.
+    caller cannot take a file it failed to read for an empty one and then save over it.  One that is held
+    open is tried again for up to `wait` seconds.
     """
-    deadline = time.monotonic() + .25
+    deadline = time.monotonic() + wait
     while True:
         try:
             # utf-8-sig: Notepad and PowerShell can put a byte order mark in front.
@@ -349,18 +353,6 @@ def set_aside(path: Path, what: str) -> None:
         return
     except OSError as error:
         raise StoredFileError(what, locked=True) from error
-
-
-def keep_if_damaged(path: Path, what: str) -> None:
-    """Call right before replacing `path`: a damaged file is set aside, one that cannot be read now stops the change."""
-    try:
-        read_json_object(path, what)
-    except FileNotFoundError:
-        pass
-    except StoredFileError as error:
-        if error.locked:
-            raise
-        set_aside(path, what)
 
 
 def empty_youtube_library() -> dict[str, Any]:
@@ -449,12 +441,12 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
                     try:
                         start = float(segment.get("startSeconds"))
                         end = float(segment.get("endSeconds"))
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         continue
                     segment_id = str(segment.get("id") or "").strip()
                     score_start = str(segment.get("scoreStartOccurrenceId") or "").strip()
                     score_end = str(segment.get("scoreEndOccurrenceId") or "").strip()
-                    if not segment_id or not score_start or not score_end or start < 0 or end <= start:
+                    if not segment_id or not score_start or not score_end or not 0 <= start < end < math.inf:
                         continue
                     segments.append({
                         "id": segment_id[:80],
@@ -492,7 +484,7 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
 
 
 YOUTUBE_LIBRARY_DAMAGED_MESSAGE = (
-    "YouTube 設定檔損壞，目前先不顯示影片和配對；"
+    "YouTube 設定檔損壞，讀不到影片和配對；"
     "下次修改 YouTube 設定時，會先把損壞的舊檔另存備份再重新建立。"
 )
 
@@ -500,9 +492,12 @@ YOUTUBE_LIBRARY_DAMAGED_MESSAGE = (
 def load_youtube_library() -> dict[str, Any]:
     """The stored settings, empty when nothing is stored yet.  A StoredFileError when they cannot be read."""
     try:
-        return normalize_youtube_library(read_json_object(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME))
+        stored = read_json_object(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME)
     except FileNotFoundError:
         return empty_youtube_library()
+    if not isinstance(stored.get("videos", {}), dict):
+        raise StoredFileError(YOUTUBE_LIBRARY_FILE_NAME, locked=False)
+    return normalize_youtube_library(stored)
 
 
 def youtube_library_to_change() -> dict[str, Any]:
@@ -517,7 +512,12 @@ def youtube_library_to_change() -> dict[str, Any]:
 
 def save_youtube_library(value: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_youtube_library(value)
-    keep_if_damaged(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME)
+    try:
+        load_youtube_library()
+    except StoredFileError as error:
+        if error.locked:
+            raise
+        set_aside(YOUTUBE_LIBRARY_FILE, YOUTUBE_LIBRARY_FILE_NAME)
     atomic_json(YOUTUBE_LIBRARY_FILE, normalized)
     return normalized
 
@@ -650,13 +650,16 @@ def live_folders_state(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def load_folders() -> tuple[dict[str, Any], str | None]:
-    """The filtered folders object for clients, plus a message when the file cannot be read."""
+def load_folders() -> tuple[dict[str, Any] | None, str | None]:
+    """The filtered folders object for clients, plus a message when the file cannot be read.
+
+    None stands for a file that cannot be read right now: its folders are unknown, not gone.
+    """
     with FOLDERS_LOCK:
         try:
             raw, broken = read_folders_raw()
         except StoredFileError as error:
-            return {"folders": [], "assignments": {}}, str(error)
+            return None, str(error)
         return live_folders_state(raw), (FOLDERS_BROKEN_MESSAGE if broken else None)
 
 
@@ -758,10 +761,14 @@ def instrument_of_song(song_id: str) -> str:
     song fail; so never call this while holding FOLDERS_LOCK.  A manifest that cannot be read is
     an error rather than Clarinet 3: guessing would put the song in the wrong library.
     """
+    project = LIBRARY / song_id
     try:
         with MANIFEST_LOCK:
-            manifest = load_manifest(LIBRARY / song_id)
+            manifest = load_manifest(project)
     except (OSError, ValueError) as error:
+        if isinstance(error, StoredFileError) and not error.locked:
+            # It may be another song than the one being changed: the one a video is paired with, say.
+            raise ValueError(f"有一首曲目的資料檔損壞，沒有修改任何資料：{name_of_unlisted_song(project)}") from error
         raise ValueError("讀不到這首歌的資料，請稍後再試") from error
     return song_instrument_id(manifest)
 
@@ -1139,8 +1146,8 @@ def unbind_youtube_video(
     return changed
 
 
-def load_manifest(project: Path) -> dict[str, Any]:
-    return read_json_object(project / "manifest.json", "這首曲目的資料檔")
+def load_manifest(project: Path, *, wait: float = READ_WAIT_SECONDS) -> dict[str, Any]:
+    return read_json_object(project / "manifest.json", "這首曲目的資料檔", wait=wait)
 
 
 def normalize_practice_status(value: Any) -> str:
@@ -5394,8 +5401,9 @@ def recognition_status_text(project: Path, manifest: dict[str, Any]) -> str:
 
 @synchronized(MANIFEST_LOCK)
 def refresh_derived_assets(project: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
-    # The caller's snapshot may predate a background job or another device.
-    manifest = load_manifest(project)
+    # The caller's snapshot may predate a background job or another device.  No waiting: a listing reads
+    # every song this way, and every save needs the lock.
+    manifest = load_manifest(project, wait=0)
     updates: dict[str, Any] = {}
     if manifest.get("musicXml") and not manifest.get("measureMap"):
         omr_candidates = sorted(
@@ -5466,7 +5474,7 @@ def unlisted_songs_message(damaged: list[str], locked: list[str]) -> str | None:
     if damaged:
         sentences.append(
             f"有 {len(damaged)} 首曲目的資料檔損壞，沒有列在下面：{names(damaged)}。"
-            "樂譜檔案都還在 PC 上，修好曲目資料夾裡的 manifest.json 就會回來。"
+            "曲目沒有被刪除，修好它資料夾裡的 manifest.json 就會回來。"
         )
     if locked:
         sentences.append(
@@ -6499,9 +6507,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
                         updates.update(status="queued", statusText="重新開始本機處理…", error=None)
                         existing = save_manifest(project, **updates)
-                        youtube_fields = youtube_library_fields(youtube_url)
                         start_song_processing(project)
-                        self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_fields}, HTTPStatus.ACCEPTED)
+                        self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
                         return
                     if updates:
                         existing = save_manifest(project, **updates)
@@ -6542,9 +6549,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         "error": None,
                     }
                     atomic_json(project / "manifest.json", manifest)
-                youtube_fields = youtube_library_fields(youtube_url)
                 start_song_processing(project)
-                self.json_response({"song": normalize_manifest(project, manifest), "existing": False, **youtube_fields}, HTTPStatus.ACCEPTED)
+                self.json_response({"song": normalize_manifest(project, manifest), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
         except Exception as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
 

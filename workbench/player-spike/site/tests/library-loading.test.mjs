@@ -1693,16 +1693,66 @@ const alertWith = (tree, text) => findElement(tree, (node) => (
   node.props?.className === "notice error" && node.props.role === "alert" && findByText(node, text)
 ));
 
+/** Open the first listed song and come back: the library asks for the songs again. */
+async function visitPlayer(library) {
+  await openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  findElement(library.rerender(), (node) => node.type === library.practicePlayerType).props.onBack();
+  await settled();
+  return library.rerender();
+}
+
 test("unreadable files: a damaged song is named, and the songs that can be read are listed", async () => {
+  const songs = [{ ...reviewedSong, id: "s1", title: "曲一" }, { ...reviewedSong, id: "s2", title: "曲二" }];
+  let answer = { songs: songs.slice(0, 1), canWrite: true, songsError: "有 1 首曲目的資料檔損壞" };
   const library = await renderLibrary({
-    handleRequest: async (url) => (String(url) === "/api/songs"
-      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: true, songsError: "有 1 首曲目的資料檔損壞" })
-      : jsonResponse({ ok: true })),
+    handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse(answer) : textResponse("<score/>")),
+  });
+  await settled();
+  let tree = library.rerender();
+  assert.ok(alertWith(tree, "有 1 首曲目的資料檔損壞"));
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+
+  answer = { songs, canWrite: true };  // repaired
+  tree = await visitPlayer(library);
+  assert.equal(alertWith(tree, "有 1 首曲目的資料檔損壞"), null);
+  assert.deepEqual(cardTitlesIn(tree), ["曲一", "曲二"]);
+});
+
+test("unreadable files: the folders known so far, and the one being viewed, stay while they cannot be read", async () => {
+  const songs = [{ ...reviewedSong, id: "s1", title: "曲一" }, { ...reviewedSong, id: "s2", title: "曲二" }];
+  const readable = { songs, canWrite: true, folders: syntheticFolders({ s1: FOLDER_A }) };
+  const unreadable = { songs, canWrite: true, folders: null, foldersError: "資料夾設定檔暫時讀不到" };
+  let answer = unreadable;
+  const library = await renderLibrary({
+    storage: memoryStorage({ "library-folder": FOLDER_A }),
+    handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse(answer) : textResponse("<score/>")),
+  });
+  await settled();
+  assert.ok(alertWith(library.rerender(), "資料夾設定檔暫時讀不到"));
+
+  answer = readable;
+  let tree = await visitPlayer(library);
+  assert.equal(alertWith(tree, "資料夾設定檔暫時讀不到"), null);
+  assert.equal(folderChip(tree, "合奏 A").props["aria-pressed"], true, "the remembered folder is opened once it is known");
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+
+  answer = unreadable;
+  tree = await visitPlayer(library);
+  assert.ok(alertWith(tree, "資料夾設定檔暫時讀不到"));
+  assert.equal(folderChip(tree, "合奏 A").props["aria-pressed"], true);
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+});
+
+test("unreadable files: when the PC cannot read what it needs to answer, the page says that, not that the service is down", async () => {
+  const library = await renderLibrary({
+    handleRequest: async () => jsonResponse({ error: "裝置配對設定檔暫時讀不到" }, { ok: false, status: 503 }),
   });
   await settled();
   const tree = library.rerender();
-  assert.ok(alertWith(tree, "有 1 首曲目的資料檔損壞"));
-  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+  assert.ok(alertWith(tree, "裝置配對設定檔暫時讀不到"));
+  assert.equal(findElement(tree, (node) => String(node.props?.children).startsWith("曲庫服務尚未啟動")), null);
+  assert.equal(findByText(tree, "私人曲庫目前是空的"), null);
 });
 
 test("unreadable files: a library whose songs cannot be read is not called empty", async () => {

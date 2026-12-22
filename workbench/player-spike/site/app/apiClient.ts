@@ -30,9 +30,10 @@ export type FoldersState = {
 
 /**
  * The folder fields GET /api/songs adds to its response.  `foldersError` is a one-line
- * message when folders.json could not be read; the listing is still complete.
+ * message when folders.json could not be read; the listing is still complete.  `folders` is
+ * null when that may pass (another program holds the file), and empty when the file is damaged.
  */
-export type SongsFolderFields = { folders?: FoldersState; foldersError?: string };
+export type SongsFolderFields = { folders?: FoldersState | null; foldersError?: string };
 
 /** A response whose body has already been read and parsed as JSON. */
 export type ApiResult<T> = {
