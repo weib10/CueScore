@@ -1,10 +1,10 @@
 {
-  "version": "20261222T125951Z-windows-native1",
+  "version": "20261222T165226Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "500496a3a6fb3ab7110e2fd08dbed0533b270e4979a28ec41cbe44c972b9a4cb"
+      "sha256": "51d5ec7442ba8bb6b6c3142168e41de6ca821e1fb76cd9d3f39a775a6d39c307"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "96674bc20e7701453d9f1b03be5523b00465cbc2a8c139a8616df76d014798eb"
+      "sha256": "0f0e5bacba498b7dc3e6f023b6d8baba9daea0f67bacd5e2b6c25f1df7fe222e"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -32,7 +32,7 @@
     },
     "test_source_archive.py": {
       "source": "windows/test_source_archive.py",
-      "sha256": "df51dcdef74cf00f7c4e821cd308d1b27d613a9580a30ec35438133df0d7de00"
+      "sha256": "87491ad6d8dd3b0e937f36427a366e62ab55969517f9924c39ca3233c54bfbf3"
     },
     "test_review_regressions.py": {
       "source": "windows/test_review_regressions.py",
@@ -47,13 +47,59 @@
       "sha256": "a6c1d3eaf164b18f035ab890db88a426665aac2ff1e38d52965659bd38eb114a"
     }
   },
+  "packageFiles": {
+    "read_vector_part.py": {
+      "source": "workbench/player-spike/backend/read_vector_part.py",
+      "sha256": "0905b1bc1918f2ec262a7cc0afaff34280a63aad917c759b2ed77ab818d5e84a"
+    },
+    "vector_read/__init__.py": {
+      "source": "workbench/player-spike/backend/vector_read/__init__.py",
+      "sha256": "7c94a6692eab718e4e246f6e37cd7c6e6609da025120dad0eae65fb58a71e8b4"
+    },
+    "vector_read/boxes.py": {
+      "source": "workbench/player-spike/backend/vector_read/boxes.py",
+      "sha256": "8541c710593f62e55234c571880647afda902d5e6709f8a3ab231233dd861e2e"
+    },
+    "vector_read/meaning.py": {
+      "source": "workbench/player-spike/backend/vector_read/meaning.py",
+      "sha256": "435430f37505a8da83f48b3bc3ad20478011cfd1d0215e2c9d749b1d1dde0f8c"
+    },
+    "vector_read/model.py": {
+      "source": "workbench/player-spike/backend/vector_read/model.py",
+      "sha256": "62bca9eba16e6caa939b859759c055c43931daa102c11d458b3aa2e56556d152"
+    },
+    "vector_read/mxl.py": {
+      "source": "workbench/player-spike/backend/vector_read/mxl.py",
+      "sha256": "e601308616702138ed01b24ef7f1898f71c6fb4160400042e17201dc69e65141"
+    },
+    "vector_read/prims.py": {
+      "source": "workbench/player-spike/backend/vector_read/prims.py",
+      "sha256": "43bfecb8a184eec41fa23a483f2bcf75c97f6bf2297e8d0fb9c1ded16ba71b3e"
+    },
+    "vector_read/read.py": {
+      "source": "workbench/player-spike/backend/vector_read/read.py",
+      "sha256": "0a6febce0234c77409e4febbaee33387193dbfce633db271118522b01781c764"
+    },
+    "vector_read/shapes.py": {
+      "source": "workbench/player-spike/backend/vector_read/shapes.py",
+      "sha256": "8e6ac4ac96bc97df4785b9990187dc6f8ff8068d9866021a2266bf21ee6128e5"
+    },
+    "vector_read/signs.json": {
+      "source": "workbench/player-spike/backend/vector_read/signs.json",
+      "sha256": "e396bf09527e71f7396b32c3568cb793ad3024ed87c48c2aaad47f7b4167d5e3"
+    },
+    "vector_read/SIGNS-LICENSE.txt": {
+      "source": "workbench/player-spike/backend/vector_read/SIGNS-LICENSE.txt",
+      "sha256": "f2b4eeaad0e281d61dea1a678318df05e6195c2a5bcaa12a05557e7d8c8c842d"
+    }
+  },
   "publicAssets": {
     "public-site/app.css": "98782c02970b0beb8e189b5d684bc5dd3ba6e774efeddd26d9d187a729fa7d61",
     "public-site/app.js": "6ea0d679d181acbbb4c89e29dd006289b502ccaf0392bb0f01d5f98212712a94",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
-    "public-site/THIRD_PARTY_NOTICES.md": "6b26cc018b503548c2a87fdcaaa3cf11c2b8235ce4ab9d43c35f8d605199def9",
+    "public-site/THIRD_PARTY_NOTICES.md": "06ecf7e2712647492d7d63c371a571b31f6cc7f90fc7be75328effeb521e6041",
     "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "b9fdbbcace3e9cca5db237e801111af85151d07f8b64a4519245678232eb0ad6",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
     "public-site/audio/MS-Basic-LICENSE.md": "11626d34a484916e836077f52730e8b97adc89a7e286675bdbffcc06a886a81c",

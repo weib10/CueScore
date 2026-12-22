@@ -76,6 +76,7 @@ MAX_AUTO_BACKGROUND_PAGES = 12
 MAX_BACKGROUND_OMR_SECONDS = 6 * 60
 MAX_HOMR_PAGE_SECONDS = 10 * 60
 MAX_HOMR_START_SECONDS = 20
+MAX_PDF_READER_SECONDS = 2 * 60
 ATOMIC_WRITE_LOCK = threading.RLock()
 OMR_LOCK = threading.Lock()
 HOMR_PREFLIGHT_LOCK = threading.Lock()
@@ -2079,6 +2080,7 @@ def health_payload(
         "memoryMode": "local",
         "recognizerReady": recognizer_ready,
         "recognizerMode": recognizer_mode,
+        "pdfReaderReady": pdf_reader_python() is not None,
         "groupedHotspots": True,
     }
 
@@ -5084,6 +5086,102 @@ def run_homr(
     return output_xml_name, measure_map
 
 
+# ---------------------------------------------------------------------------
+# A PDF made by a notation program still holds the notes themselves, as
+# characters of a music font and as lines.  Such a part is read from the PDF
+# (read_vector_part.py); only a scan has to be recognized from its pictures.
+# The reader needs packages the service's own Python does not have.  They live
+# in an environment of their own beside the installation, whose name changes
+# with what the reader needs: a release finds the one it was tested with, and
+# an older release still finds its own.
+# ---------------------------------------------------------------------------
+PDF_READER_SCRIPT = Path(__file__).resolve().parent / "read_vector_part.py"
+PDF_READER_RUNTIME = "pdf-reader-1"
+PDF_READER_PART_NAMES = {"clarinet3": "Clarinet 3", "cello": "Cello"}
+
+
+def pdf_reader_python() -> Path | None:
+    """The Python that reads drawn parts; None where it is not installed, and every part is recognized."""
+    override = os.environ.get("CLARINET_PDF_READER")
+    beside = ROOT.parent / PDF_READER_RUNTIME / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python = Path(override) if override else beside
+    return python if python.is_file() else None
+
+
+def replace_together(made: dict[Path, Path], spare: Path) -> None:
+    """Put every new file in its place, or leave all the old ones: notes and measure boxes belong together."""
+    replaced: list[tuple[Path, Path]] = []
+    try:
+        for number, (path, target) in enumerate(made.items()):
+            before = spare / f"before-{number}"
+            if target.is_file():
+                shutil.copyfile(target, before)
+            replace_when_unread(path, target)
+            replaced.append((before, target))
+    except OSError:
+        for before, target in reversed(replaced):
+            if before.is_file():
+                replace_when_unread(before, target)
+            else:
+                target.unlink(missing_ok=True)
+        raise
+
+
+def read_drawn_part(
+    project: Path,
+    part_pdf: Path,
+    stem: str,
+    *,
+    title: str,
+    instrument_id: str,
+    job: ProcessingJob | None = None,
+) -> tuple[str, str] | None:
+    """The part's notes and measure boxes from the PDF itself; None when its pages have to be recognized.
+
+    Nothing that goes wrong in here may cost the song: whatever the reader
+    said or died of goes to <stem>-reader.log, and the recognizer takes over.
+    Only a cancelled job is passed on.
+    """
+    python = pdf_reader_python()
+    if python is None:
+        return None
+    said: Any = {}
+    read: tuple[str, str] | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="reading-", dir=project, ignore_cleanup_errors=True) as folder:
+            command = [
+                str(python), "-B", "-X", "utf8", str(PDF_READER_SCRIPT), str(part_pdf), folder,
+                f"--title={title}", f"--part-name={PDF_READER_PART_NAMES[instrument_id]}",
+            ]
+            if job is None:
+                completed = subprocess.run(command, capture_output=True, text=True, timeout=MAX_PDF_READER_SECONDS)
+            else:
+                completed = run_managed_process(command, job, timeout_seconds=MAX_PDF_READER_SECONDS)
+            if completed.returncode != 0:
+                raise RuntimeError((completed.stderr or "").strip()[-2000:] or f"exit code {completed.returncode}")
+            said = json.loads((completed.stdout.strip().splitlines() or [""])[-1])
+            if said["kind"] == "vector":
+                made = {Path(folder) / "part.musicxml": project / f"{stem}.musicxml",
+                        Path(folder) / "measure-map.json": project / "measure-map.json"}
+                if not all(path.is_file() for path in made):
+                    raise RuntimeError("the reader wrote no score")
+                replace_together(made, Path(folder))
+                for target in made.values():
+                    ensure_shared_output_mode(target)
+                read = f"{stem}.musicxml", "measure-map.json"
+    except ProcessingCancelled:
+        raise
+    except Exception as error:
+        said = {"error": f"{type(error).__name__}: {error}"}
+    try:
+        log_path = project / f"{stem}-reader.log"
+        log_path.write_text(json.dumps(said, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        ensure_shared_output_mode(log_path)
+    except OSError:
+        pass  # the score matters, not its log
+    return read
+
+
 def run_omr(
     pdf_path: Path,
     project: Path,
@@ -5215,7 +5313,8 @@ def process_song(project: Path, job: ProcessingJob | None = None) -> None:
     try:
         if job is not None and job.cancelled.is_set():
             raise ProcessingCancelled("辨識已取消")
-        ensure_homr_ready()
+        if pdf_reader_python() is None:
+            ensure_homr_ready()  # run_homr asks again: a part that is only read needs no recognizer
         manifest = save_manifest(project, status="rendering", statusText="正在準備原始譜面…", error=None)
         part_pdf = _nullable_str(manifest.get("partPdf")) or _nullable_str(manifest.get("pdf"))
         if not part_pdf:
@@ -5228,7 +5327,10 @@ def process_song(project: Path, job: ProcessingJob | None = None) -> None:
             raise ProcessingCancelled("辨識已取消")
         save_manifest(project, pageUrls=part_pages, status="recognizing", statusText=with_part("正在辨識{part}音符…", instrument_id))
         page_files = ordered_page_files(project / "pages")
-        music_xml, measure_map = run_homr(project, page_files, "clarinet3", job=job)
+        music_xml, measure_map = read_drawn_part(
+            project, project / part_pdf, "clarinet3",
+            title=normalize_manifest(project, manifest)["title"], instrument_id=instrument_id, job=job,
+        ) or run_homr(project, page_files, "clarinet3", job=job)
         if job is not None and job.cancelled.is_set():
             raise ProcessingCancelled("辨識已取消")
 
