@@ -740,7 +740,7 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   const clarinetInBackground = { ...clarinetPart, track: "background", partId: "P4", partName: "Clarinet 1" };
 
   await engine.prepare([celloPart, celloInBackground]);
-  assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello.wav"], "a cello part needs only the cello samples");
+  assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello-solo.wav"], "a cello part needs only the cello samples");
   assert.equal(engine.isPrepared([celloPart]), true);
   assert.equal(engine.isPrepared([clarinetPart]), false, "the clarinet samples are not loaded for a cello song");
 
@@ -802,7 +802,7 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
 });
 
 test("cello notes: short ones are heard, all are even and in tune, and a held one loops without a seam", async () => {
-  const wav = await readFile(new URL("../public/audio/instruments/cello.wav", import.meta.url));
+  const wav = await readFile(new URL("../public/audio/instruments/cello-solo.wav", import.meta.url));
   const sampleRate = wav.readUInt32LE(24);
   const dataStart = wav.indexOf("data") + 8;
   const read = (from, seconds) => {

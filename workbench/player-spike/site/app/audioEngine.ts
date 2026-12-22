@@ -71,7 +71,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
   // A recorded solo cello (fixtures/build_cello_samples.py), because it is someone's own part.
   cello: {
-    url: "/audio/instruments/cello.wav",
+    url: "/audio/instruments/cello-solo.wav",
     midiNotes: notes(36, 84, 3),
     strideSeconds: 5,
     soundSeconds: 4,

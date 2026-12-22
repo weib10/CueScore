@@ -82,7 +82,7 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
     access(new URL("../public/pdf.worker.min.mjs", import.meta.url)),
     access(new URL("../public/audio/clarinet-sprite.wav", import.meta.url)),
     access(new URL("../public/audio/MS-Basic-LICENSE.md", import.meta.url)),
-    ...["piccolo", "flute", "oboe", "bassoon", "sax", "trumpet", "horn", "trombone", "tuba", "electric-bass", "electric-guitar", "timpani", "cello"]
+    ...["piccolo", "flute", "oboe", "bassoon", "sax", "trumpet", "horn", "trombone", "tuba", "electric-bass", "electric-guitar", "timpani", "cello-solo"]
       .map((name) => access(new URL(`../public/audio/instruments/${name}.wav`, import.meta.url))),
   ]);
   assert.match(source, /performanceOrder = \[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9/);

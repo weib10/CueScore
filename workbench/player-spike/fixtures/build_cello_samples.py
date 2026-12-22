@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build site/public/audio/instruments/cello.wav from a recorded solo cello.
+"""Build site/public/audio/instruments/cello-solo.wav from a recorded solo cello.
 
 Source: Karoryfer x bigcat cello (CC0-1.0), played by Kamila Borowiak,
 https://github.com/sfzinstruments/karoryfer-bigcat.cello, the Samples/sus/*_mf_*.wav files.
