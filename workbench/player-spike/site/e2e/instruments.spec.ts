@@ -44,6 +44,25 @@ test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs a
   await expect(songCard(page, cello)).toHaveCount(0);
 });
 
+test("the library's bar stays one row on a small iPad held upright", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.endsWith("ipad-portrait"), "a size of its own, once per browser");
+  // Only the PC itself is told the pairing code; an iPad's bar does not have it.
+  await page.route("**/api/songs", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), pairingCode: null } });
+  });
+  for (const viewport of [{ width: 744, height: 1133 }, { width: 768, height: 1024 }, { width: 820, height: 1180 }]) {
+    await page.setViewportSize(viewport);
+    await openLibrary(page);
+    const middles = await page.locator(".library-header > .instrument-switch, .library-actions > *").evaluateAll((items) => items
+      .map((item) => item.getBoundingClientRect())
+      .filter((box) => box.height > 0)
+      .map((box) => Math.round(box.top + box.height / 2)));
+    expect(middles.length, "the switch, help, YouTube, import and theme").toBe(5);
+    expect(Math.max(...middles) - Math.min(...middles), `one row at ${viewport.width}px`).toBeLessThanOrEqual(2);
+  }
+});
+
 test("the cello song opens with 大提琴 in its mixer, and going back shows the cello's library", async ({ page }, testInfo) => {
   const cello = celloSong();
   await openLibrary(page);
