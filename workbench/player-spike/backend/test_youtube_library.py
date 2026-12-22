@@ -515,6 +515,7 @@ class YouTubeLibraryTests(unittest.TestCase):
         video_id = "dQw4w9WgXcQ"
         library = server.configure_youtube_url(f"https://youtu.be/{video_id}", "song-one")
         server.bind_youtube_video(library, video_id, "song-one")
+        write_manifest("song-two")
         library["videos"][video_id]["segments"] = [{
             "id": "old-song-segment",
             "name": "舊曲目設定",
@@ -539,6 +540,85 @@ class YouTubeLibraryTests(unittest.TestCase):
         self.assertEqual(library["videos"][video_id]["songId"], "song-two")
         self.assertEqual(library["videos"][video_id]["title"], "第二首")
         self.assertEqual(library["videos"][video_id]["segments"], [])
+
+    def pair_with_both_instruments(self) -> tuple[str, dict]:
+        """A video paired with song-one (Clarinet 3, with a segment) and then with cello-one."""
+        write_manifest("song-one")
+        write_manifest("song-two")
+        for song_id in ("cello-one", "cello-two"):
+            write_manifest(song_id)
+            path = server.LIBRARY / song_id / "manifest.json"
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "instrument": "cello"}), encoding="utf-8")
+        video_id = "dQw4w9WgXcQ"
+        library = server.configure_youtube_url(f"https://youtu.be/{video_id}")
+        self.assertFalse(server.bind_youtube_video(library, video_id, "song-one"))
+        library["videos"][video_id]["segments"] = [{
+            "id": "clarinet-segment", "name": "A段", "startSeconds": 1, "endSeconds": 5,
+            "scoreStartOccurrenceId": "play-0001", "scoreEndOccurrenceId": "play-0002", "confirmed": True,
+        }]
+        self.assertFalse(server.bind_youtube_video(library, video_id, "cello-one"), "no other cello song had it")
+        return video_id, server.save_youtube_library(library)
+
+    def paired(self, library: dict, video_id: str) -> tuple:
+        video = library["videos"][video_id]
+        return video["songId"], video["otherSongIds"], [segment["id"] for segment in video["segments"]]
+
+    def test_a_video_can_be_paired_with_one_song_of_each_instrument(self) -> None:
+        video_id, library = self.pair_with_both_instruments()
+        self.assertEqual(self.paired(library, video_id), ("song-one", ["cello-one"], ["clarinet-segment"]))
+        self.assertEqual(self.paired(server.load_youtube_library(), video_id), ("song-one", ["cello-one"], ["clarinet-segment"]))
+        self.assertFalse(server.bind_youtube_video(library, video_id, "cello-one"), "pairing again changes nothing")
+
+        # A second cello song needs a confirmation, and takes only the first one's place.
+        with self.assertRaisesRegex(ValueError, "確認"):
+            server.bind_youtube_video(library, video_id, "cello-two")
+        self.assertEqual(self.paired(library, video_id), ("song-one", ["cello-one"], ["clarinet-segment"]))
+        self.assertTrue(server.bind_youtube_video(library, video_id, "cello-two", replace_existing=True))
+        self.assertEqual(self.paired(library, video_id), ("song-one", ["cello-two"], ["clarinet-segment"]))
+
+        # Replacing the song the segments were timed against drops them; the cello song keeps its pairing.
+        self.assertTrue(server.bind_youtube_video(library, video_id, "song-two", replace_existing=True))
+        self.assertEqual(self.paired(library, video_id), ("song-two", ["cello-two"], []))
+
+    def test_unpairing_one_instruments_song_leaves_the_others(self) -> None:
+        video_id, library = self.pair_with_both_instruments()
+        self.assertTrue(server.unbind_youtube_video(library, video_id, "cello-one"))
+        self.assertEqual(self.paired(library, video_id), ("song-one", [], ["clarinet-segment"]))
+
+        video_id, library = self.pair_with_both_instruments()
+        self.assertTrue(server.unbind_youtube_video(library, video_id, "song-one"))
+        self.assertEqual(self.paired(library, video_id), ("cello-one", [], []))
+        with self.assertRaisesRegex(ValueError, "其他樂譜"):
+            server.unbind_youtube_video(library, video_id, "song-one")
+
+        video_id, library = self.pair_with_both_instruments()
+        self.assertTrue(server.unbind_youtube_video(library, video_id))
+        self.assertEqual(self.paired(library, video_id), (None, [], []))
+
+    def test_deleting_one_instruments_song_leaves_the_others_pairing(self) -> None:
+        video_id, _ = self.pair_with_both_instruments()
+        server.delete_song(server.LIBRARY / "cello-one")
+        self.assertEqual(self.paired(server.load_youtube_library(), video_id), ("song-one", [], ["clarinet-segment"]))
+
+        video_id, _ = self.pair_with_both_instruments()
+        server.delete_song(server.LIBRARY / "song-one")
+        self.assertEqual(self.paired(server.load_youtube_library(), video_id), ("cello-one", [], []))
+
+    def test_a_pairing_with_a_song_that_is_gone_or_malformed_is_dropped_on_read(self) -> None:
+        self.pair_with_both_instruments()
+        video = {"segments": [{
+            "id": "s", "startSeconds": 1, "endSeconds": 5, "scoreStartOccurrenceId": "a", "scoreEndOccurrenceId": "b",
+        }]}
+        for stored, expected in (
+            ({"songId": "gone", "otherSongIds": ["cello-one"]}, ("cello-one", [], [])),
+            ({"songId": "gone"}, (None, [], [])),
+            ({"songId": "song-one", "otherSongIds": ["gone", 5, None, "song-one", "cello-one"]}, ("song-one", ["cello-one"], ["s"])),
+            ({"songId": "song-one", "otherSongIds": "cello-one"}, ("song-one", [], ["s"])),
+            ({"songId": "song-one"}, ("song-one", [], ["s"])),  # written before instruments
+        ):
+            with self.subTest(stored=stored):
+                library = server.normalize_youtube_library({"videos": {"dQw4w9WgXcQ": {**video, **stored}}})
+                self.assertEqual(self.paired(library, "dQw4w9WgXcQ"), expected)
 
     def test_every_score_with_manually_imported_musicxml_exposes_its_background(self) -> None:
         write_manifest("b933f276da742c69", total_music_xml="total-score.musicxml")

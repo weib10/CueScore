@@ -96,7 +96,7 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
   assert.match(audio, /normalizedTempoMap\(options\.tempoMap, options\.bpm\)/);
   assert.match(audio, /scoreSecondsAtBeat\(clippedStart/);
   assert.match(player, /只顯示已配對這份樂譜的影片/);
-  assert.match(player, /youtubeLibrary\.videos\[videoId\]\?\.songId === song\.songId/);
+  assert.match(player, /videoSongIds\(youtubeLibrary\.videos\[videoId\]\)\.includes\(song\.songId\)/);
   assert.match(player, /可和樂譜同時播放/);
   assert.match(player, /搜尋 YouTube 影片/);
   assert.match(player, /真實樂譜/);

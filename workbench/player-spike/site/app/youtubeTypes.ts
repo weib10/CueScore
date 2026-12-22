@@ -11,7 +11,10 @@ export type YouTubeSegment = {
 
 export type YouTubeVideoConfig = {
   videoId: string;
+  /** The first song the video is paired with; the segments are timed against it. */
   songId: string | null;
+  /** Songs of other instruments it is paired with as well (at most one song per instrument). */
+  otherSongIds?: string[];
   title?: string;
   titleUnavailable?: boolean;
   segments: YouTubeSegment[];
@@ -38,6 +41,11 @@ export const emptyYouTubeLibrary = (): YouTubeLibrary => ({
   standaloneVideoIds: [],
   videos: {},
 });
+
+/** Every song a video is paired with. */
+export function videoSongIds(video: YouTubeVideoConfig | null | undefined): string[] {
+  return [video?.songId, ...(video?.otherSongIds ?? [])].filter((id): id is string => Boolean(id));
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -130,6 +138,7 @@ export function normalizeYouTubeLibrary(raw: unknown): YouTubeLibrary {
       videos[videoId] = {
         videoId,
         songId,
+        otherSongIds: normalizeIdList(rawVideo.otherSongIds),
         ...(title !== undefined ? { title } : {}),
         titleUnavailable,
         segments,
@@ -158,7 +167,7 @@ export function orderedYouTubeVideoIds(library: YouTubeLibrary | null | undefine
       .filter(([, video]) => Boolean(
         video
         && typeof video === "object"
-        && (video.songId || (Array.isArray(video.segments) && video.segments.length)),
+        && (videoSongIds(video).length || (Array.isArray(video.segments) && video.segments.length)),
       ))
       .map(([videoId]) => videoId),
   ]));

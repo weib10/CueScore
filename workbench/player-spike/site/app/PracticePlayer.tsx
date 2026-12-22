@@ -55,6 +55,7 @@ import { YouTubeSection } from "./YouTubeSection";
 import {
   emptyYouTubeLibrary,
   orderedYouTubeVideoIds,
+  videoSongIds,
   type YouTubeLibrary,
 } from "./youtubeTypes";
 import { useColumnCollapse } from "./useColumnCollapse";
@@ -97,6 +98,8 @@ type PracticePlayerProps = {
   savingPracticeStatus?: boolean;
   onPracticeStatusChange?: (status: PracticeStatus) => Promise<void> | void;
   youtubeLibrary?: YouTubeLibrary;
+  /** The library's songs of other instruments: a video paired with one of them can still be paired with this song. */
+  otherInstrumentSongIds?: ReadonlySet<string>;
   selectedVideoId?: string | null;
   onSelectVideo?: (videoId: string | null) => void;
   onYouTubeAction?: (action: string, payload: Record<string, unknown>) => Promise<YouTubeLibrary>;
@@ -151,6 +154,7 @@ const defaultBackgroundVolume = .7;
 const minimumPlaybackBpm = 30;
 const maximumPlaybackBpm = 240;
 const emptyLibrary = emptyYouTubeLibrary();
+const noSongIds: ReadonlySet<string> = new Set();
 const metronomeSoundKey = "independent-metronome-sound";
 const youtubePauseUnconfirmed = Symbol("youtubePauseUnconfirmed");
 
@@ -217,6 +221,7 @@ export function PracticePlayer({
   savingPracticeStatus = false,
   onPracticeStatusChange,
   youtubeLibrary = emptyLibrary,
+  otherInstrumentSongIds = noSongIds,
   selectedVideoId = null,
   onSelectVideo,
   onYouTubeAction,
@@ -264,7 +269,7 @@ export function PracticePlayer({
 
   const allVideoIds = useMemo(() => orderedYouTubeVideoIds(youtubeLibrary), [youtubeLibrary]);
   const scoreVideoIds = useMemo(() => allVideoIds.filter((videoId) => (
-    youtubeLibrary.videos[videoId]?.songId === song.songId
+    videoSongIds(youtubeLibrary.videos[videoId]).includes(song.songId)
   )), [allVideoIds, song.songId, youtubeLibrary.videos]);
   const activeVideoId = selectedVideoId && scoreVideoIds.includes(selectedVideoId)
     ? selectedVideoId
@@ -358,23 +363,22 @@ export function PracticePlayer({
   const visibleVideoIds = activeVideoId && !matchingVideoIds.includes(activeVideoId)
     ? [activeVideoId, ...matchingVideoIds]
     : matchingVideoIds;
-  const hasUnpairedVideos = useMemo(
-    () => allVideoIds.some((videoId) => !youtubeLibrary.videos[videoId]?.songId),
-    [allVideoIds, youtubeLibrary.videos],
-  );
+  // A video can be paired with one song of each instrument, so another instrument's song does not take it.
+  const pairableVideoIds = useMemo(() => allVideoIds.filter((videoId) => (
+    videoSongIds(youtubeLibrary.videos[videoId]).every((id) => otherInstrumentSongIds.has(id))
+  )), [allVideoIds, otherInstrumentSongIds, youtubeLibrary.videos]);
+  const hasUnpairedVideos = pairableVideoIds.length > 0;
   const youtubeOpen = youtubeOpenOverride ?? (youtubeAvailable || (canManageLibrary && hasUnpairedVideos));
   const knownPageCount = song.pageUrls?.length
     ? song.pageUrls.length
     : /\.(png|jpe?g|webp)$/i.test(song.pdfUrl) ? 1 : pdfPageCount;
   const unpairedVideoIds = useMemo(() => {
     const query = pairingQuery.trim().toLocaleLowerCase();
-    return allVideoIds.filter((videoId) => {
-      const video = youtubeLibrary.videos[videoId];
-      if (video?.songId) return false;
-      const title = video?.title ?? "";
+    return pairableVideoIds.filter((videoId) => {
+      const title = youtubeLibrary.videos[videoId]?.title ?? "";
       return !query || title.toLocaleLowerCase().includes(query) || videoId.toLocaleLowerCase().includes(query);
     });
-  }, [allVideoIds, pairingQuery, youtubeLibrary.videos]);
+  }, [pairableVideoIds, pairingQuery, youtubeLibrary.videos]);
   const effectivePairingVideoId = unpairedVideoIds.includes(pairingVideoId) ? pairingVideoId : "";
 
   const occurrenceAt = useCallback((beat: number) => (

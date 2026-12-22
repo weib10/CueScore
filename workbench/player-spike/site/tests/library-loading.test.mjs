@@ -218,6 +218,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
           song: {
             songId: manifest?.id ?? "song-1",
             title: manifest?.title ?? "公開測試曲",
+            instrument: manifest?.instrument,
             musicXml: xmlText,
             practiceStatus: manifest?.practiceStatus ?? "todo",
           },
@@ -1814,6 +1815,7 @@ test("instruments: a link to another instrument's song opens it and shows that i
   const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
   assert.ok(player, "the linked song opens");
   assert.equal(player.props.data.song.songId, "v1");
+  assert.deepEqual([...player.props.otherInstrumentSongIds], ["c1"], "the player knows which songs are another instrument's");
   assert.equal(library.parsedCalls[0].manifest.instrument, "cello");
   player.props.onBack();
   await settled();

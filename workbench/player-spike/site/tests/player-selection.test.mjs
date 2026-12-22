@@ -194,10 +194,6 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     })],
     ["./useScreenAwake", syntheticModule(context, { useScreenAwake: () => ({ state: "off", showTip: false, arm() {}, dismissTip() {} }) })],
     ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: youtubePlayerType })],
-    ["./youtubeTypes", syntheticModule(context, {
-      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
-      orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
-    })],
   ]);
   await linkPlayerParts(context, modules, inlineParts);
   const playerModule = new vm.SourceTextModule(javascript, {
@@ -1093,6 +1089,44 @@ test("pairingQuery stale selection guard prevents silently binding a filtered-ou
   assert.deepEqual(JSON.parse(JSON.stringify(actions)), [{
     action: "bind",
     payload: { videoId: "v-beta", songId: "song", title: "v-beta" },
+  }]);
+});
+
+test("a video paired with another instrument's song can be paired here too, one paired with this instrument's cannot", async () => {
+  const actions = [];
+  const youtubeLibrary = {
+    playlist: null,
+    playlistVideoIds: [],
+    standaloneVideoIds: ["v-cello", "v-clarinet", "v-both"],
+    videos: {
+      "v-cello": { videoId: "v-cello", songId: "cello-song", title: "Held by a cello song", segments: [] },
+      "v-clarinet": { videoId: "v-clarinet", songId: "clarinet-song", title: "Held by a clarinet song", segments: [] },
+      "v-both": { videoId: "v-both", songId: "cello-song", otherSongIds: ["song"], title: "Already here", segments: [] },
+    },
+  };
+  const props = {
+    data: soloScore,
+    canManageLibrary: true,
+    youtubeLibrary,
+    otherInstrumentSongIds: new Set(["cello-song"]),
+    onYouTubeAction: async (action, payload) => { actions.push({ action, payload }); return youtubeLibrary; },
+  };
+  const rendered = await renderPracticePlayer(props);
+  const byLabel = (tree, label) => findElement(tree, (node) => node.type === "select" && node.props["aria-label"] === label);
+  // "v-both" is this song's although the cello song is its first one, so the section shows it as paired.
+  assert.ok(findElement(rendered.tree, (node) => node.props?.children === "已配對 1 支"));
+  findElement(rendered.tree, (node) => node.props?.className === "quiet-button youtube-pair-toggle").props.onClick();
+  const tree = rendered.rerender();
+  const options = findElements(byLabel(tree, "選擇要配對的 YouTube 影片"), (node) => node.type === "option");
+  assert.deepEqual(options.map((node) => node.props.value), ["", "v-cello"]);
+
+  byLabel(tree, "選擇要配對的 YouTube 影片").props.onChange({ target: { value: "v-cello" } });
+  findElement(rendered.rerender(), (node) => node.type === "form" && node.props.className === "youtube-source-form")
+    .props.onSubmit({ preventDefault() {} });
+  await settled();
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [{
+    action: "bind",
+    payload: { videoId: "v-cello", songId: "song", title: "Held by a cello song" },
   }]);
 });
 

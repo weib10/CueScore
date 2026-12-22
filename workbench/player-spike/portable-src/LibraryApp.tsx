@@ -1136,6 +1136,12 @@ export function LibraryApp() {
     setActiveSong((current) => current ? { ...current, videoId } : current);
   }, []);
 
+  const activeInstrument = activeSong?.data.song.instrument;
+  const otherInstrumentSongIds = useMemo(
+    () => new Set(librarySongs.filter((song) => song.instrument !== activeInstrument).map((song) => song.id)),
+    [activeInstrument, librarySongs],
+  );
+
   // ---- What the list shows: folder ∧ practice status ∧ title search (libraryFilter.ts) ----
   const assignments = folders.assignments;
   const folderList = folders.folders;
@@ -1349,6 +1355,7 @@ export function LibraryApp() {
         savingPracticeStatus={savingPracticeStatus}
         onPracticeStatusChange={activeSong.manifest ? updateActivePracticeStatus : undefined}
         youtubeLibrary={youtubeLibrary}
+        otherInstrumentSongIds={otherInstrumentSongIds}
         selectedVideoId={activeSong.videoId}
         onSelectVideo={selectVideo}
         onYouTubeAction={youtubeAction}

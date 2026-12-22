@@ -768,8 +768,11 @@ class LockDisciplineTests(FoldersTestCase):
         with server.MANIFEST_LOCK, server.YOUTUBE_LOCK:
             self.assertTrue(self.run_in_thread(lambda: server.create_folder("合奏 A")))
             folder = server.load_folders()[0]["folders"][0]["id"]
-            self.assertTrue(self.run_in_thread(lambda: server.set_song_folder(SONG_A, {"folderId": folder})))
+            self.assertTrue(self.run_in_thread(lambda: server.set_song_folder(SONG_A, {"folderId": None})))
             self.assertTrue(self.run_in_thread(lambda: server.clear_song_folder(SONG_A)))
+        # Putting a song in a folder first reads the song's instrument, under MANIFEST_LOCK alone.
+        with server.YOUTUBE_LOCK:
+            self.assertTrue(self.run_in_thread(lambda: server.set_song_folder(SONG_A, {"folderId": folder})))
 
     def test_manifest_writes_do_not_need_the_folders_lock(self) -> None:
         with server.FOLDERS_LOCK:
@@ -1189,6 +1192,34 @@ class InstrumentFolderTests(FoldersTestCase):
         self.assertEqual(self.post(f"/api/songs/{SONG_B}/folder", {"folderId": cello})[0], 200)
         self.assertEqual(self.post(f"/api/songs/{SONG_A}/folder", {"folderId": clarinet})[0], 200)
         self.assertEqual(self.stored()["assignments"], {SONG_B: cello, SONG_A: clarinet})
+
+    def test_a_song_whose_manifest_cannot_be_read_is_not_moved_as_a_clarinet3_song(self) -> None:
+        self.make_cello_song(SONG_B)
+        cello, clarinet = self.create_for("弦樂", "cello"), self.create("合奏 A")
+        before = self.folders_path.read_bytes()
+        for error in (PermissionError("in use"), json.JSONDecodeError("cut off", "", 0)):
+            for folder in (cello, clarinet):
+                with self.subTest(error=error, folder=folder), mock.patch.object(server, "load_manifest", side_effect=error):
+                    status, payload = self.post(f"/api/songs/{SONG_B}/folder", {"folderId": folder})
+                self.assertEqual((status, payload["error"]), (400, "讀不到這首歌的資料，請稍後再試"))
+        self.assertEqual(self.folders_path.read_bytes(), before)
+
+    def test_moving_a_song_never_has_its_manifest_open_while_another_request_writes_it(self) -> None:
+        folder = self.create("合奏 A")
+        answers: list[int] = []
+        move = threading.Thread(target=lambda: answers.append(
+            self.post(f"/api/songs/{SONG_A}/folder", {"folderId": folder})[0]
+        ))
+        with server.MANIFEST_LOCK:  # as a save or a delete of the song holds it
+            with mock.patch.object(server, "load_manifest", side_effect=AssertionError("read during the write")):
+                move.start()
+                move.join(.5)
+                self.assertTrue(move.is_alive(), "the move waits for the write")
+                # Waiting must not hold up the other folders.
+                self.assertTrue(server.FOLDERS_LOCK.acquire(timeout=1))
+                server.FOLDERS_LOCK.release()
+        move.join(5)
+        self.assertEqual(answers, [200])
 
     def test_reorder_moves_one_instruments_folders_and_leaves_the_others_where_they_are(self) -> None:
         first, cello_one, second, cello_two = (

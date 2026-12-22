@@ -45,8 +45,8 @@ const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
 
 /**
  * Compile the split pieces into `context` and add them to `modules` under the
- * specifiers PracticePlayer imports ("./PlayerTopBar"), after appBrand and the instrument
- * registry (which the pieces and PracticePlayer import). Their own imports resolve
+ * specifiers PracticePlayer imports ("./PlayerTopBar"), after appBrand, the instrument
+ * registry and youtubeTypes (which the pieces and PracticePlayer import). Their own imports resolve
  * through the same map, so they see the harness's fakes (ThemeSwitch, YouTubePlayer).
  * Every exported component goes into `inline`. The hooks in playerHookFiles are compiled
  * the same way (but not inlined); the three a vm cannot run (the column collapse and the
@@ -54,7 +54,7 @@ const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
  * the harness already put its own into `modules`.
  */
 export async function linkPlayerParts(context, modules, inline) {
-  for (const file of ["appBrand.tsx", "instruments.ts", ...playerPartFiles, ...playerHookFiles]) {
+  for (const file of ["appBrand.tsx", "instruments.ts", "youtubeTypes.ts", ...playerPartFiles, ...playerHookFiles]) {
     const url = appUrl(file);
     const javascript = ts.transpileModule(await readFile(url, "utf8"), {
       compilerOptions: {

@@ -184,10 +184,6 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
     })],
     ["./useScreenAwake", syntheticModule(context, { useScreenAwake: () => ({ state: "off", showTip: false, arm() {}, dismissTip() {} }) })],
     ["./YouTubePlayer", syntheticModule(context, { YouTubePlayer: function FakeYouTubePlayer() {} })],
-    ["./youtubeTypes", syntheticModule(context, {
-      emptyYouTubeLibrary: () => ({ playlist: null, playlistVideoIds: [], standaloneVideoIds: [], videos: {} }),
-      orderedYouTubeVideoIds: (library) => [...library.playlistVideoIds, ...library.standaloneVideoIds],
-    })],
   ]);
 
   await linkPlayerParts(context, modules, inlineParts);

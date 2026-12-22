@@ -283,6 +283,27 @@ def empty_youtube_library() -> dict[str, Any]:
     }
 
 
+def video_song_ids(video: dict[str, Any]) -> list[str]:
+    """The songs a video is paired with, at most one per instrument.
+
+    "songId" is the first of them, and the one the video's segments belong to; "otherSongIds"
+    holds the rest, so a build from before instruments still reads the first pairing.
+    """
+    others = video.get("otherSongIds")
+    values = [video.get("songId"), *(others if isinstance(others, list) else [])]
+    return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
+
+
+def set_video_song_ids(video: dict[str, Any], song_ids: list[str]) -> None:
+    """Pair the video with these songs. Segments are timed against the first song, so they go when it does."""
+    previous = video_song_ids(video)
+    if previous and song_ids[:1] != previous[:1]:
+        video["segments"] = []
+    video["songId"] = song_ids[0] if song_ids else None
+    video["otherSongIds"] = song_ids[1:]
+    video["updatedAt"] = now_iso()
+
+
 def valid_video_id(value: Any) -> str | None:
     text = str(value or "").strip()
     return text if YOUTUBE_VIDEO_ID.fullmatch(text) else None
@@ -323,12 +344,14 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
             video_id = valid_video_id(raw_id)
             if not video_id or not isinstance(raw_video, dict):
                 continue
-            song_id = str(raw_video.get("songId") or "").strip() or None
-            if song_id and not song_has_manifest(song_id):
-                song_id = None
+            stored_song_id = str(raw_video.get("songId") or "").strip() or None
+            song_ids = [item for item in video_song_ids(raw_video) if song_has_manifest(item)]
+            song_id = song_ids[0] if song_ids else None
             title = " ".join(str(raw_video.get("title") or "").split())[:160]
             segments: list[dict[str, Any]] = []
             raw_segments = raw_video.get("segments")
+            if stored_song_id and song_id != stored_song_id:
+                raw_segments = None  # they were timed against the song that is gone
             if isinstance(raw_segments, list):
                 for segment in raw_segments[:100]:
                     if not isinstance(segment, dict):
@@ -356,6 +379,7 @@ def normalize_youtube_library(value: Any) -> dict[str, Any]:
             result["videos"][video_id] = {
                 "videoId": video_id,
                 "songId": song_id,
+                "otherSongIds": song_ids[1:],
                 "title": title,
                 # Some videos are private, removed, or otherwise cannot be
                 # looked up through YouTube's public title endpoint.  Keep
@@ -605,11 +629,18 @@ def ensure_folder_accepts(folder_id: str, instrument_id: str) -> None:
 
 
 def instrument_of_song(song_id: str) -> str:
-    """The instrument in a song's manifest; an unreadable manifest counts as Clarinet 3, like a missing field."""
+    """The instrument in a song's manifest.
+
+    Read under MANIFEST_LOCK, because on Windows an open manifest makes a save or a delete of the
+    song fail; so never call this while holding FOLDERS_LOCK.  A manifest that cannot be read is
+    an error rather than Clarinet 3: guessing would put the song in the wrong library.
+    """
     try:
-        return parse_instrument(load_manifest(LIBRARY / song_id).get("instrument"))
-    except (OSError, ValueError, AttributeError):
-        return DEFAULT_INSTRUMENT
+        with MANIFEST_LOCK:
+            manifest = load_manifest(LIBRARY / song_id)
+    except (OSError, ValueError) as error:
+        raise ValueError("讀不到這首歌的資料，請稍後再試") from error
+    return song_instrument_id(manifest) if isinstance(manifest, dict) else DEFAULT_INSTRUMENT
 
 
 def create_folder(name: Any, instrument: Any = None) -> dict[str, Any]:
@@ -679,14 +710,18 @@ def set_song_folder(song_id: str, body: dict[str, Any]) -> dict[str, Any]:
     folder_id = body["folderId"]
     if folder_id is not None and not isinstance(folder_id, str):
         raise FolderError("資料夾代碼格式不正確")
+    if not song_has_manifest(song_id):
+        raise FolderError("找不到曲目", HTTPStatus.NOT_FOUND)
+    # A song never changes its instrument, so it can be read before FOLDERS_LOCK is taken.
+    instrument_id = None if folder_id is None else instrument_of_song(song_id)
 
     def change(state: dict[str, Any]) -> None:
         if not song_has_manifest(song_id):
             raise FolderError("找不到曲目", HTTPStatus.NOT_FOUND)
-        if folder_id is None:
+        if instrument_id is None:
             state["assignments"].pop(song_id, None)
         else:
-            find_folder_for(state, folder_id, instrument_of_song(song_id))
+            find_folder_for(state, folder_id, instrument_id)
             state["assignments"][song_id] = folder_id
 
     return folders_public(mutate_folders(change))
@@ -770,6 +805,7 @@ def ensure_youtube_video(library: dict[str, Any], video_id: str) -> dict[str, An
         video = {
             "videoId": video_id,
             "songId": None,
+            "otherSongIds": [],
             "title": "",
             "titleUnavailable": False,
             "segments": [],
@@ -934,17 +970,23 @@ def bind_youtube_video(
     """Attach one explicitly chosen video to a score.
 
     A playlist is only a source: its individual videos must be chosen by a
-    person.  Moving a video between scores invalidates its score occurrence
-    IDs, so require confirmation and drop those old segment settings.
+    person.  Each instrument's library is separate, so a recording can be paired
+    with one song of each.  Moving it to another song of the same instrument
+    needs confirmation (and invalidates score occurrence IDs, so the segments
+    timed against the old song are dropped).
     """
     video = ensure_youtube_video(library, video_id)
-    previous_song_id = str(video.get("songId") or "").strip()
-    replacing = bool(previous_song_id and previous_song_id != song_id)
-    if replacing and not replace_existing:
-        raise ValueError("這支影片已配對另一首樂譜；請確認後才可更換")
-    if replacing:
-        video["segments"] = []
-    video["songId"] = song_id
+    song_ids = video_song_ids(video)
+    replacing = False
+    if song_id not in song_ids:
+        instrument_id = instrument_of_song(song_id)
+        kept = [item for item in song_ids if instrument_of_song(item) != instrument_id]
+        replacing = len(kept) < len(song_ids)
+        if replacing and not replace_existing:
+            raise ValueError("這支影片已配對另一首樂譜；請確認後才可更換")
+        # The first song stays first: the segments are its own.
+        song_ids = [*kept, song_id] if kept[:1] == song_ids[:1] else [song_id, *kept]
+    set_video_song_ids(video, song_ids)
     clean_title = " ".join(title.split())[:160]
     if clean_title:
         video["title"] = clean_title
@@ -959,18 +1001,18 @@ def unbind_youtube_video(
     video_id: str,
     song_id: str | None = None,
 ) -> bool:
-    """Clear the score pairing and segments for one known YouTube video."""
+    """Clear one song's pairing with a known YouTube video, or every pairing when no song is given."""
     videos = library.get("videos")
     if not isinstance(videos, dict) or video_id not in videos or not isinstance(videos[video_id], dict):
         raise KeyError(video_id)
     video = videos[video_id]
-    current_song_id = str(video.get("songId") or "").strip() or None
-    if song_id and current_song_id and current_song_id != song_id:
+    song_ids = video_song_ids(video)
+    if song_id and song_ids and song_id not in song_ids:
         raise ValueError("這支影片已配對到其他樂譜，請重新整理後再操作")
-    changed = current_song_id is not None or bool(video.get("segments"))
-    video["songId"] = None
-    video["segments"] = []
-    video["updatedAt"] = now_iso()
+    changed = bool(song_ids or video.get("segments"))
+    set_video_song_ids(video, [item for item in song_ids if song_id and item != song_id])
+    if not video["songId"]:
+        video["segments"] = []
     return changed
 
 
@@ -5166,10 +5208,9 @@ def delete_song(project: Path) -> None:
         library = load_youtube_library()
         changed = False
         for video in library["videos"].values():
-            if video.get("songId") == song_id:
-                video["songId"] = None
-                video["segments"] = []
-                video["updatedAt"] = now_iso()
+            song_ids = video_song_ids(video)
+            if song_id in song_ids:
+                set_video_song_ids(video, [item for item in song_ids if item != song_id])
                 changed = True
         # Listing songs reads every manifest.json under MANIFEST_LOCK, so a listing
         # never holds one open across the rename.
