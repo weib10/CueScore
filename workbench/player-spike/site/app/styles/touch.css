@@ -279,14 +279,23 @@
   padding-top: max(13px, env(safe-area-inset-top));
   padding-right: max(24px, env(safe-area-inset-right)); padding-left: max(24px, env(safe-area-inset-left));
 }
-/* A small iPad held upright (744 or 768px): the 聲部 switch takes the brand mark's room, so the bar stays one row. */
-@media (max-width: 900px) {
+/* A small iPad held upright (744 or 768px), or a PC window up to 960px (only the PC's bar also has the pairing code):
+   the 聲部 switch takes the brand mark's room, so the bar stays one row. */
+@media (max-width: 960px) {
   .library-app:not([data-layout="mobile"]) .library-header {
     gap: 10px;
     padding-right: max(16px, env(safe-area-inset-right)); padding-left: max(16px, env(safe-area-inset-left));
   }
   .library-app:not([data-layout="mobile"]) .library-header .brand-mark { display: none; }
   .library-app:not([data-layout="mobile"]) .library-actions { gap: 6px; }
+}
+/* With the pairing code there is room for one row in a 744px window (less its scrollbar) only with narrower side padding. */
+@media (max-width: 860px) {
+  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) { gap: 8px; padding-right: 12px; padding-left: 12px; }
+  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) .library-actions { gap: 4px; }
+  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) :is(button, .pairing-code) { padding-right: 6px; padding-left: 6px; }
+  .library-app:not([data-layout="mobile"]) .library-header .pairing-code { min-width: 0; }
+  .library-app:not([data-layout="mobile"]) .library-header .pairing-code strong { letter-spacing: .06em; }
 }
 .library-app:not([data-layout="desktop"]) .app-footer { padding-bottom: max(7px, env(safe-area-inset-bottom)); }
 

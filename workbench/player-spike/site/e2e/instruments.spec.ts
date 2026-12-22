@@ -1,5 +1,5 @@
 import {
-  backToLibrary, celloSong, chooseInstrument, expect, expectInstrument, expectPageImageLoaded, folderButton, isTouchProject,
+  backToLibrary, celloSong, chooseInstrument, controlProblems, expect, expectInstrument, expectPageImageLoaded, folderButton, isTouchProject,
   openDrawerTab, openLibrary, readOnlySongs, songCard, test,
 } from "./fixtures";
 
@@ -44,22 +44,37 @@ test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs a
   await expect(songCard(page, cello)).toHaveCount(0);
 });
 
-test("the library's bar stays one row on a small iPad held upright", async ({ page }, testInfo) => {
-  test.skip(!testInfo.project.name.endsWith("ipad-portrait"), "a size of its own, once per browser");
+test("the library's bar stays one row on a small iPad held upright, and in the PC's window from 744px", async ({ page }, testInfo) => {
+  test.skip(!/-(desktop|ipad-portrait)$/.test(testInfo.project.name), "sizes of its own, once per layout and browser");
   // Only the PC itself is told the pairing code; an iPad's bar does not have it.
+  let pairingCode: string | null = null;
   await page.route("**/api/songs", async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, json: { ...await response.json(), pairingCode: null } });
+    await route.fulfill({ response, json: { ...await response.json(), pairingCode } });
   });
-  for (const viewport of [{ width: 744, height: 1133 }, { width: 768, height: 1024 }, { width: 820, height: 1180 }]) {
-    await page.setViewportSize(viewport);
+  const header = page.locator("header.library-header");
+  const expectOneRow = async (width: number, height: number, items: number) => {
+    await page.setViewportSize({ width, height });
     await openLibrary(page);
-    const middles = await page.locator(".library-header > .instrument-switch, .library-actions > *").evaluateAll((items) => items
-      .map((item) => item.getBoundingClientRect())
+    const middles = await page.locator(".library-header > .instrument-switch, .library-actions > *").evaluateAll((elements) => elements
+      .map((element) => element.getBoundingClientRect())
       .filter((box) => box.height > 0)
       .map((box) => Math.round(box.top + box.height / 2)));
-    expect(middles.length, "the switch, help, YouTube, import and theme").toBe(5);
-    expect(Math.max(...middles) - Math.min(...middles), `one row at ${viewport.width}px`).toBeLessThanOrEqual(2);
+    expect(middles.length, "the switch, the pairing code on the PC, help, YouTube, import and theme").toBe(items);
+    expect(Math.max(...middles) - Math.min(...middles), `one row at ${width}px, pairing code ${pairingCode}`).toBeLessThanOrEqual(2);
+    if (!isTouchProject(testInfo)) return;
+    const buttons = ["Clarinet 3", "大提琴", "？ 使用說明", "YouTube 清單", "＋ 新增樂譜"].map((name) => ({ name, locator: header.getByRole("button", { name, exact: true }) }));
+    expect(await controlProblems(page, [...buttons, { name: "深色模式", locator: header.getByRole("switch", { name: "深色模式" }) }]), `at ${width}px`).toEqual([]);
+  };
+  await expectOneRow(744, 1133, 5);
+  await expectOneRow(768, 1024, 5);
+  await expectOneRow(820, 1180, 5);
+
+  pairingCode = "808080";
+  // 727: a 744px window less Windows' 17px scrollbar, which these browsers do not draw. 919: just under where the brand mark fits.
+  for (const width of [727, 744, 768, 815, 861, 901, 919, 961]) {
+    await expectOneRow(width, 900, 6);
+    await expect(header.locator(".library-actions > .pairing-code")).toHaveText("iPad 配對碼808080");
   }
 });
 
