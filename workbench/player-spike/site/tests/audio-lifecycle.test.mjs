@@ -860,7 +860,7 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
     const heldLevel = level(read(sampleStart + 1, 1.5));
     levels.push(heldLevel);
     const difference = level(read(short.startOffset, .125)) - heldLevel;
-    assert.ok(difference > -7, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
+    assert.ok(difference > -3, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
 
     const held = await play(midi, 12);
     const rate = held.playbackRate.value;

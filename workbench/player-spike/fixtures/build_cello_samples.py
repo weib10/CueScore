@@ -80,19 +80,18 @@ def level_curve(samples: np.ndarray, rate: int, window: float) -> np.ndarray:
 def prepare(path: Path, midi: int) -> np.ndarray:
     samples = read(path)
     frequency = 440 * 2 ** ((midi - 69) / 12)
-    # Start where the bow speaks: 12 dB below the note's level.
-    curve = level_curve(samples, SOURCE_RATE, .02)
-    start = int(np.argmax(curve > rms(samples[SOURCE_RATE:3 * SOURCE_RATE]) / 4))
+    # Start where the bow speaks: 6 dB below the note's level.
+    curve = level_curve(samples, SOURCE_RATE, .03)
+    start = int(np.argmax(curve > rms(samples[SOURCE_RATE:3 * SOURCE_RATE]) / 2))
     samples = samples[start:]
     # Tune and resample in one step, after removing what the lower rate cannot hold.
     ratio = SOURCE_RATE / RATE / 2 ** (cents_off(samples, frequency) / 1200)
     keep = band(samples, 20, RATE * .46).real
     samples = np.interp(np.arange(int(len(samples) / ratio)) * ratio, np.arange(len(keep)), keep)
-    # Even out the bow's slow swells once the note has spoken, so that the loop does not breathe.
-    curve = level_curve(samples, RATE, .5)
+    # Even out the bow's swells, so that short notes are heard and the loop does not breathe.
+    curve = level_curve(samples, RATE, .2)
     target = rms(samples[RATE:3 * RATE])
-    amount = np.clip(np.arange(len(samples)) / RATE / .5, 0, 1)
-    samples = samples * (target / curve) ** (amount * .85)
+    samples = samples * np.clip(target / curve, .4, 2.5) ** .85
     return samples * 10 ** (LEVEL_DB / 20) / rms(samples[RATE:int(2.6 * RATE)])
 
 
