@@ -204,7 +204,8 @@ def read_page(page, namer: Namer) -> Page:
         fill, stroke = "f" in d["type"], "s" in d["type"]
         if "c" in kinds:
             if stroke and not fill and d["dashes"] not in (None, "", "[] 0"):
-                out.dashed.append(tuple(d["rect"]))  # a dashed slur is a suggestion of the editor
+                for piece in dashed_curves(d["items"]):
+                    add_curve(out, {**d, "items": piece}, dashed=True)
             else:
                 add_curve(out, d)
             continue
@@ -359,7 +360,19 @@ def add_filled(out: Page, points) -> None:
         out.shapes.append(shape)
 
 
-def add_curve(out: Page, d) -> None:
+def dashed_curves(items) -> list[list]:
+    """Dashed slurs are drawn with the pen, and several may share one path: a new one begins where the pen was lifted."""
+    pieces: list[list] = []
+    for item in items:
+        if item[0] == "c":
+            if pieces and abs(pieces[-1][-1][4].x - item[1].x) + abs(pieces[-1][-1][4].y - item[1].y) < 0.1:
+                pieces[-1].append(item)
+            else:
+                pieces.append([item])
+    return pieces
+
+
+def add_curve(out: Page, d, dashed: bool = False) -> None:
     points = []
     for item in d["items"]:
         if item[0] == "c":
@@ -387,7 +400,7 @@ def add_curve(out: Page, d) -> None:
     for other in out.curves:  # some programs fill the slur and then draw its edge
         if abs(other.left[0] - x0) < 0.6 and abs(other.right[0] - x1) < 0.6 and abs(other.left[1] - ly) < 1 and abs(other.right[1] - ry) < 1:
             return
-    out.curves.append(Curve((x0, ly), (x1, ry), bulge))
+    out.curves.append(Curve((x0, ly), (x1, ry), bulge, dashed))
 
 
 def outline_signs(page, out: Page) -> None:

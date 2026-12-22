@@ -93,7 +93,7 @@ class Writer:
                     sub(out, "slur", type="stop", number=self.active.pop(number, 1))
                 else:
                     self.active[number] = next(n for n in range(1, 17) if n not in self.active.values())
-                    sub(out, "slur", type="start", number=self.active[number])
+                    sub(out, "slur", type="start", number=self.active[number], **({"line_type": "dashed"} if number in self.score.dashed_slurs else {}))
             for edge in e.tuplet_edge:
                 sub(out, "tuplet", type=edge, bracket="no")
             ornaments, articulations = ET.Element("ornaments"), ET.Element("articulations")

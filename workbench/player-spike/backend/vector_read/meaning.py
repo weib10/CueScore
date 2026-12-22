@@ -330,7 +330,7 @@ def ties_and_slurs(score: Score, lines) -> None:
             c.pairs = sorted(((height_error(c, p, q, ss), k, a, p, b, q) for k, (a, b) in enumerate(
                 (a, b) for a in events for b in events if a.kind == b.kind == "note" and a.end == b.begin and a.x < b.x)
                 for p in a.heads for q in b.heads if p.pos == q.pos and leaves(c, p, ss) and arrives(c, q, ss)), key=lambda m: m[:2])
-            if c.pairs:
+            if c.pairs and not c.dashed:
                 c.pair = c.pairs[0][2:]
                 candidates.append(c)
             elif c.starts and c.ends and c.starts is not c.ends:
@@ -387,7 +387,7 @@ def across_lines(lines) -> None:
             continue
         for c in reader.curves:
             for d in after.curves:
-                if c.used or d.used or not c.leaving or not d.coming:
+                if c.used or d.used or not c.leaving or not d.coming or c.dashed:
                     continue
                 match = [(height_error_across(c, d, p, q), k, a, p, b, q) for k, (a, b) in enumerate((a, b) for a in bars[-1].events if a.kind == "note" and not a.grace
                          for b in next_bars[0].events if b.kind == "note" and not b.grace and a.end == b.begin)
@@ -427,6 +427,8 @@ def draw_slurs(score: Score, lines) -> None:
                 continue
             number += 1
             c.starts.slurs.append(("start", number))
+            if c.dashed:
+                score.dashed_slurs.add(number)
             c.used = "slur"
             if c.leaving:
                 waiting.append((number, c.starts))

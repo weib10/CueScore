@@ -90,6 +90,24 @@ class NotesTest(Reading):
         self.assertEqual(spell(score), ["C5/2 ~C5/2", "C5/2 D5/2"])
         self.assertEqual([len(e.slurs) for b in score.bars for e in b.events], [0, 0, 1, 1])
 
+    def test_a_dashed_slur_is_a_slur_and_says_so(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 5), s.note(150, 6), s.note(200, 5), s.note(250, 5)
+        shape = s.page.new_shape()  # both in one path; the second joins two equal notes
+        for x0, x1, step in ((103, 153, 8), (203, 253, 8)):
+            shape.draw_bezier((x0, s.y(step)), (x0 + 15, s.y(step + 3)), (x1 - 15, s.y(step + 3)), (x1, s.y(step)))
+        shape.finish(color=(0, 0, 0), fill=None, width=0.5, dashes="[2 2] 0")
+        shape.commit()
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["C5/1 D5/1 C5/1 C5/1"])  # no tie
+        self.assertEqual([(a.onset, b.onset) for a, b in score.slur_ends.values()], [(0, 1), (2, 3)])
+        Writer(score).write(self.dir / "out.musicxml", "", "")
+        starts = [e for e in ET.parse(self.dir / "out.musicxml").getroot().iter("slur") if e.get("type") == "start"]
+        self.assertEqual([e.get("line-type") for e in starts], ["dashed", "dashed"])
+
     def test_a_long_rest_counts_its_bars_and_the_printed_number_is_checked(self) -> None:
         def sheet(number: int) -> Sheet:
             s = Sheet()
@@ -209,6 +227,15 @@ class NotesTest(Reading):
                 score = self.read(s)
                 self.assertEqual(spell(score), ["D5/4" + (" cue A4/1" if up else " cue G5/1") * 4])
                 self.assertEqual(score.doubtful, [])
+
+    def test_a_dynamic_close_behind_a_bar_line_belongs_to_the_bar_it_stands_in(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 3, "whole"), s.bar(200), s.note(206, 3, "whole")
+        s.sign("dyn.m", 196.5, -6), s.sign("dyn.f", 203.5, -6)
+        s.final()
+        self.assertEqual([[mark for _, mark in bar.dynamics] for bar in self.read(s).bars], [[], ["mf"]])
 
     def test_dynamics_printed_on_top_of_each_other_are_not_one_longer_mark(self) -> None:
         s = Sheet()

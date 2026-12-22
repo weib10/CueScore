@@ -629,7 +629,8 @@ class LineReader:
                 groups += [[s] for s in group if len(group) > 1]
                 continue
             middle = (group[0].box[0] + group[-1].box[2]) / 2
-            bar = next((b for b in bars if b.x0 - ss < middle < b.x1 + ss), None)
+            # close to a bar line it belongs to the bar it stands in
+            bar = min((b for b in bars if b.x0 - ss < middle < b.x1 + ss), key=lambda b: max(b.x0 - middle, middle - b.x1, 0), default=None)
             if bar:
                 bar.dynamics.append((middle, "".join(s.name[4:] for s in group)))
         for t in self.tempos if bars else ():

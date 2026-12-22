@@ -90,6 +90,7 @@ class Curve:
     left: tuple[float, float]
     right: tuple[float, float]
     bulge: float  # how far the middle lies above (+) or below (-) its ends
+    dashed: bool = False  # the editor's suggestion; a slur all the same
     used: str = ""
     ss: float = 0.0
     starts: "Event | None" = None
@@ -127,7 +128,6 @@ class Page:
     shapes: list[Shape] = field(default_factory=list)
     curves: list[Curve] = field(default_factory=list)
     boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
-    dashed: list[tuple] = field(default_factory=list)
     odd: list[tuple] = field(default_factory=list)  # drawings that fit none of these
     staffs: list["Staff"] = field(default_factory=list)
     tempos: list[Tempo] = field(default_factory=list)
@@ -277,6 +277,7 @@ class Score:
     printed: list[tuple[str, int, int]] = field(default_factory=list)  # a bar number on the page, against ours
     lost_slurs: list[int] = field(default_factory=list)
     slur_ends: dict[int, tuple[Event, Event]] = field(default_factory=dict)
+    dashed_slurs: set[int] = field(default_factory=set)
     jumps: list[str] = field(default_factory=list)
     joined: int = 0  # staves that sound together with another one
 
