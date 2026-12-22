@@ -1,6 +1,7 @@
 """Write what was read as the MusicXML CueScore plays."""
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from fractions import Fraction as F
 from math import lcm
@@ -19,10 +20,13 @@ DYNAMICS = {"p", "pp", "ppp", "pppp", "ppppp", "pppppp", "f", "ff", "fff", "ffff
 OCTAVE = {"clef.G8vb": "-1", "clef.G8va": "1"}
 
 
+NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")  # some PDFs give their letters control codes
+
+
 def sub(parent, tag, text=None, **attributes):
     element = ET.SubElement(parent, tag, {k.replace("_", "-"): str(v) for k, v in attributes.items()})
     if text is not None:
-        element.text = str(text)
+        element.text = NOT_XML.sub("", str(text))
     return element
 
 
@@ -187,7 +191,7 @@ class Writer:
         waiting.sort(key=lambda w: w[:2])
         for letters in bar.rehearsals:
             mark = ET.Element("rehearsal")
-            mark.text = letters
+            mark.text = NOT_XML.sub("", letters)
             self.direction(measure, mark, "above")
 
         def say(upto: F | None) -> None:

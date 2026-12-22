@@ -214,6 +214,48 @@ class MarksTest(Reading):
 
 
 class KindTest(Reading):
+    def test_a_short_part_that_could_not_be_read_is_not_passed_off_as_read(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        blot = pymupdf.Pixmap(pymupdf.csGRAY, (0, 0, 8, 8))
+        for bar in range(3):  # its notes are little pictures
+            for note in range(4):
+                s.page.insert_image((100 + 130 * bar + 28 * note, 108, 108 + 130 * bar + 28 * note, 114), pixmap=blot)
+            s.bar(220 + 130 * bar)
+        s.final()
+        self.assertEqual(self.read(s).kind, "unclear")
+
+    def test_a_page_whose_staves_are_not_seen_is_not_dropped_without_a_word(self) -> None:
+        s = self.tune()
+        s.new_page()
+        for k in range(5):  # dashed staff lines: nothing the reader knows
+            for x in range(50, 545, 9):
+                s.page.draw_line((x, 100 + 5 * k), (x + 3, 100 + 5 * k), width=0.5)
+        s.top = 100
+        s.note(100, 3), s.note(200, 4)
+        self.assertEqual(self.read(s).kind, "unclear")
+
+    def test_a_page_of_words_among_the_music_is_no_reason_for_doubt(self) -> None:
+        s = self.tune()
+        s.new_page()
+        s.text(100, 100, "Notes for the player")
+        self.assertEqual(self.read(s).kind, "vector")
+
+    def test_no_rest_lasts_a_thousand_bars(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.page.draw_rect((110, 107.5, 250, 112.5), color=None, fill=(0, 0, 0))
+        for k in range(6):
+            s.sign("digit.9", 150 + 8 * k, 10.5)
+        s.bar(300)
+        s.note(350, 4, "whole")
+        s.final()
+        score = self.read(s)
+        self.assertEqual([bar.count for bar in score.bars], [1, 1])
+        self.assertRegex(score.bars[0].issues[0], r"a rest of 9+ bars\?")
+
     def test_a_scan_has_nothing_to_read(self) -> None:
         picture = self.tune().page.get_pixmap(dpi=100)
         doc = pymupdf.open()
@@ -264,6 +306,15 @@ class ImportTest(Reading):
         boxes = json.loads((song / "measure-map.json").read_text(encoding="utf-8"))
         self.assertEqual((boxes["source"], len(boxes["measures"]), len(root.findall("part/measure"))), ("pdf-vector-v1", 4, 4))
         self.assertEqual(json.loads((song / "clarinet3-reader.log").read_text(encoding="utf-8")), {"kind": "vector", "bars": 4, "doubtful": [], "issues": []})
+
+    def test_letters_xml_cannot_hold_are_left_out(self) -> None:
+        s = self.tune()
+        score = self.read(s)
+        score.bars[1].rehearsals.append("B\x10\x03")
+        Writer(score).write(self.dir / "out.musicxml", "Tune\x01 \ufffe\U0001d11e", "Cello\x00")
+        root = ET.parse(self.dir / "out.musicxml").getroot()
+        self.assertEqual((root.findtext("work/work-title"), root.findtext("part-list/score-part/part-name"), root.findtext(".//rehearsal")),
+                         ("Tune \U0001d11e", "Cello", "B"))
 
     def test_a_damaged_pdf_goes_to_the_recognizer(self) -> None:
         (self.dir / "part.pdf").write_bytes(b"%PDF-1.7 and nothing more")

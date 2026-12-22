@@ -287,15 +287,16 @@ class Score:
 
     @property
     def kind(self) -> str:
-        """vector: can be trusted outside the doubtful bars. scan: nothing drawn to read. score: more than one part.
+        """vector: can be trusted outside the doubtful bars. scan: pictures, nothing drawn to read. score: more than one part.
         unclear: drawn, but too much of it is not understood (parts that can be read have at most 7% doubtful bars, the others over 14%)."""
-        if not self.bars:
-            return "scan"
+        if not self.bars:  # without pictures it may be percussion on a single line
+            return "scan" if any(p.picture for p in self.pages) else "unclear"
         if 2 * self.joined > len(self.staffs):
             return "score"
-        unread = any(p.picture and not p.staffs for p in self.pages)
-        lost = sum(b.count for b in self.doubtful) > max(4, 0.1 * sum(b.count for b in self.bars))
-        return "unclear" if unread or lost or len(self.bars) < len(self.staffs) else "vector"
+        unread = any(not p.staffs and (p.picture or any(s.name.startswith(("head.", "clef.")) for s in p.signs)) for p in self.pages)
+        total, lost = sum(b.count for b in self.bars), sum(b.count for b in self.doubtful)
+        too_much = lost > max(4, 0.1 * total) or 2 * lost > total  # a few bars weigh less in a long part than in a short one
+        return "unclear" if unread or too_much or len(self.bars) < len(self.staffs) else "vector"
 
 
 # ---------------------------------------------------------------- staves

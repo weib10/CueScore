@@ -1,6 +1,6 @@
 """Which music sign is this outline? Works from the shape alone, so a renumbered or unknown font is fine.
 
-The reference shapes (signs.json, built by make_signs.py) come from five open music fonts. Everything is measured in
+The reference shapes (signs.json, built by make_vector_signs.py) come from five open music fonts. Everything is measured in
 staff spaces: 1 em of a music font is 4 staff spaces.
 """
 from __future__ import annotations

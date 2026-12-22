@@ -16,6 +16,7 @@ from .model import (CLEF, FLATS, REACH, SHARPS, STEPS, Bar, Curve, Event, Head, 
 from .prims import read_pdf
 
 REST = {"rest.quarter": F(1), "rest.eighth": F(1, 2), "rest.16th": F(1, 4), "rest.32nd": F(1, 8), "rest.64th": F(1, 16), "rest.breve": F(8)}
+LONGEST_REST = 500  # bars; no part rests longer, whatever the digits say
 LOUDNESS = re.compile(r"p{1,6}|f{1,6}|m[pf]|[sr]?f{1,2}z?p{0,2}|pf|n")
 
 
@@ -491,7 +492,10 @@ class LineReader:
         centre = sum(bar.rest) / 2 if bar.rest else (bar.events[0].x + bar.events[-1].x) / 2 if bar.events else 0
         group = [s for s in over if abs(s.cx - centre) < 3 * ss] if only_rests else []
         if group:
-            bar.count, bar.events = int("".join(s.name[-1] for s in group)), []
+            length = int("".join(s.name[-1] for s in group))
+            if length > LONGEST_REST:
+                bar.issues.append(f"a rest of {length} bars?")
+            bar.count, bar.events = length if length <= LONGEST_REST else 1, []
             for s in group:
                 s.used = "rest length"
         elif bar.rest:  # the number may be printed with an ordinary text font

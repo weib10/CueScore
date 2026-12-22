@@ -5108,6 +5108,25 @@ def pdf_reader_python() -> Path | None:
     return python if python.is_file() else None
 
 
+def replace_together(made: dict[Path, Path], spare: Path) -> None:
+    """Put every new file in its place, or leave all the old ones: notes and measure boxes belong together."""
+    replaced: list[tuple[Path, Path]] = []
+    try:
+        for number, (path, target) in enumerate(made.items()):
+            before = spare / f"before-{number}"
+            if target.is_file():
+                shutil.copyfile(target, before)
+            replace_when_unread(path, target)
+            replaced.append((before, target))
+    except OSError:
+        for before, target in reversed(replaced):
+            if before.is_file():
+                replace_when_unread(before, target)
+            else:
+                target.unlink(missing_ok=True)
+        raise
+
+
 def read_drawn_part(
     project: Path,
     part_pdf: Path,
@@ -5146,8 +5165,8 @@ def read_drawn_part(
                         Path(folder) / "measure-map.json": project / "measure-map.json"}
                 if not all(path.is_file() for path in made):
                     raise RuntimeError("the reader wrote no score")
-                for path, target in made.items():
-                    replace_when_unread(path, target)
+                replace_together(made, Path(folder))
+                for target in made.values():
                     ensure_shared_output_mode(target)
                 read = f"{stem}.musicxml", "measure-map.json"
     except ProcessingCancelled:

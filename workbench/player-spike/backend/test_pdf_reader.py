@@ -87,6 +87,27 @@ class ReadTheDrawnPartTests(unittest.TestCase):
                 self.homr.assert_called_once()
                 self.assertEqual([p.name for p in self.song.iterdir() if p.is_dir()], [])
 
+    def test_score_and_boxes_are_replaced_together_or_not_at_all(self) -> None:
+        old = {"clarinet3.musicxml": "the score before", "measure-map.json": "its boxes"}
+        real = server.replace_when_unread
+        for held in old:  # by another device that is reading it, for longer than anyone waits
+            with self.subTest(held):
+                for name, text in old.items():
+                    (self.song / name).write_text(text, encoding="utf-8")
+                failed = []
+
+                def refuse(temporary: Path, path: Path) -> None:
+                    if path.name == held and not failed:
+                        failed.append(path)
+                        raise PermissionError(13, "in use", str(path))
+                    real(temporary, path)
+
+                self.homr.side_effect = RuntimeError("no recognizer either")
+                with mock.patch.object(server, "replace_when_unread", refuse):
+                    self.assertEqual(self.process(READS)["status"], "error")
+                self.assertEqual(failed, [self.song / held])
+                self.assertEqual({name: (self.song / name).read_text(encoding="utf-8") for name in old}, old)
+
     def test_a_reader_that_hangs_is_given_up(self) -> None:
         with mock.patch.object(server, "MAX_PDF_READER_SECONDS", 1):
             began = time.monotonic()
