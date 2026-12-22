@@ -98,6 +98,8 @@ type PracticePlayerProps = {
   savingPracticeStatus?: boolean;
   onPracticeStatusChange?: (status: PracticeStatus) => Promise<void> | void;
   youtubeLibrary?: YouTubeLibrary;
+  /** Why the YouTube settings cannot be read, if they cannot; youtubeLibrary is then what was known before. */
+  youtubeLibraryError?: string;
   /** The library's songs of other instruments: a video paired with one of them can still be paired with this song. */
   otherInstrumentSongIds?: ReadonlySet<string>;
   selectedVideoId?: string | null;
@@ -221,6 +223,7 @@ export function PracticePlayer({
   savingPracticeStatus = false,
   onPracticeStatusChange,
   youtubeLibrary = emptyLibrary,
+  youtubeLibraryError = "",
   otherInstrumentSongIds = noSongIds,
   selectedVideoId = null,
   onSelectVideo,
@@ -1405,6 +1408,7 @@ export function PracticePlayer({
             idPrefix={idPrefix}
             error={youtubeError}
             notice={youtubeNotice}
+            libraryError={youtubeLibraryError}
             youtubeLibrary={youtubeLibrary}
             canManageLibrary={canManageLibrary}
             youtubeOpen={youtubeOpen}

@@ -285,6 +285,30 @@ test("unpaired playlist videos are not offered as audio for the open score", asy
   assert.deepEqual(labels, ["請選擇影片", "The Bandwagon"]);
 });
 
+test("the YouTube section says when the settings could not be read, not that nothing is paired", async () => {
+  const rendered = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "合成曲", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 4, pdfUrl: "/score.pdf" },
+      timeline: [{ occurrenceId: "m1", printedMeasureId: "m1", printedNumber: 1, startBeat: 0, endBeat: 4, pass: 1 }],
+      measureRects: [],
+      partEvents: [],
+      backgroundEvents: [],
+      metronomeEvents: [],
+    },
+    youtubeLibraryError: "YouTube 設定檔損壞",
+  });
+  const section = () => findElement(rendered.rerender(), (node) => node.type === "section" && String(node.props?.className).includes("youtube-section"));
+  const pill = () => findElement(section(), (node) => String(node.props?.className).startsWith("youtube-status-pill")).props.children;
+  const lasting = () => findElement(section(), (node) => node.props?.role === "alert");
+  assert.equal(lasting()?.props.children, "YouTube 設定檔損壞");
+  // It stays, so it is part of the section: .youtube-messages lies over the controls and is for messages that leave.
+  assert.equal(findElement(section(), (node) => node.props?.className === "youtube-messages"), null);
+  assert.equal(pill(), "讀不到設定");
+  findElement(section(), (node) => node.props?.className === "youtube-section-toggle").props.onClick();
+  assert.equal(lasting()?.props.children, "YouTube 設定檔損壞", "also when the section is open");
+  assert.equal(findElement(section(), (node) => node.props?.children === "這份樂譜尚未配對 YouTube 影片。"), null, "nobody knows whether it is");
+});
+
 test("an unpaired video is attached only after explicit confirmation", async () => {
   const actions = [];
   const selections = [];

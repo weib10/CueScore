@@ -9,6 +9,8 @@ type YouTubeSectionProps = {
   idPrefix: string;
   error: string;
   notice: string;
+  /** Why the YouTube settings cannot be read, or "". It lasts, unlike `error`, so it has its own place under the heading. */
+  libraryError: string;
   youtubeLibrary: YouTubeLibrary;
   canManageLibrary: boolean;
   youtubeOpen: boolean;
@@ -71,6 +73,7 @@ export function YouTubeSection({
   idPrefix,
   error,
   notice,
+  libraryError,
   youtubeLibrary,
   canManageLibrary,
   youtubeOpen,
@@ -132,9 +135,10 @@ export function YouTubeSection({
       >
         <span className="youtube-section-title">YouTube 伴奏</span>
         <span className={`youtube-status-pill${youtubeAvailable ? " is-paired" : ""}`}>
-          {youtubeAvailable ? `已配對 ${pairedCount} 支` : "尚未配對"}
+          {youtubeAvailable ? `已配對 ${pairedCount} 支` : libraryError ? "讀不到設定" : "尚未配對"}
         </span>
       </button>
+      {libraryError && <div className="player-message error" role="alert">{libraryError}</div>}
 
       {youtubeOpen && (
         <div className="youtube-section-body">
@@ -273,7 +277,7 @@ export function YouTubeSection({
             </>
           )}
 
-          {!youtubeAvailable && !canManageLibrary && (
+          {!youtubeAvailable && !canManageLibrary && !libraryError && (
             <div className="player-message" role="status">這份樂譜尚未配對 YouTube 影片。</div>
           )}
 

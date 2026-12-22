@@ -1689,6 +1689,89 @@ test("folders: a broken folders.json shows the server's line and the songs as un
   assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
 });
 
+const alertWith = (tree, text) => findElement(tree, (node) => (
+  node.props?.className === "notice error" && node.props.role === "alert" && findByText(node, text)
+));
+
+test("unreadable files: a damaged song is named, and the songs that can be read are listed", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [{ ...reviewedSong, id: "s1", title: "曲一" }], canWrite: true, songsError: "有 1 首曲目的資料檔損壞" })
+      : jsonResponse({ ok: true })),
+  });
+  await settled();
+  const tree = library.rerender();
+  assert.ok(alertWith(tree, "有 1 首曲目的資料檔損壞"));
+  assert.deepEqual(cardTitlesIn(tree), ["曲一"]);
+});
+
+test("unreadable files: a library whose songs cannot be read is not called empty", async () => {
+  let answer = { songs: [], canWrite: true };
+  const show = async () => {
+    const library = await renderLibrary({ handleRequest: async () => jsonResponse(answer) });
+    await settled();
+    return library.rerender();
+  };
+  assert.ok(findByText(await show(), "私人曲庫目前是空的"), "a library with no songs is empty");
+  answer = { ...answer, songsError: "有 2 首曲目暫時讀不到" };
+  const tree = await show();
+  assert.ok(alertWith(tree, "有 2 首曲目暫時讀不到"));
+  assert.equal(findByText(tree, "私人曲庫目前是空的"), null);
+});
+
+test("unreadable files: the YouTube videos known so far stay while the settings cannot be read", async () => {
+  const video = { videoId: "synthVideo1", songId: "s1", title: "合成影片", segments: [] };
+  const songs = [{ ...reviewedSong, id: "s1", title: "曲一" }];
+  let answer = { songs, canWrite: true, youtubeLibrary: { standaloneVideoIds: ["synthVideo1"], videos: { synthVideo1: video } } };
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) === "/api/songs") return jsonResponse(answer);
+      if (String(url).startsWith("/library/")) return textResponse("<score/>");
+      return jsonResponse({ youtubeLibrary: { videos: {} } });
+    },
+  });
+  await settled();
+  const player = async () => {
+    await openSongButton(library.rerender()).props.onClick();
+    await settledAfterPaint();
+    return findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  };
+  let shown = await player();
+  assert.equal(shown.props.youtubeLibraryError, "");
+
+  answer = { songs, canWrite: true, youtubeLibrary: null, youtubeLibraryError: "YouTube 設定檔暫時讀不到" };
+  shown.props.onBack();
+  await settled();
+  assert.ok(alertWith(library.rerender(), "YouTube 設定檔暫時讀不到"));
+  shown = await player();
+  assert.deepEqual(Object.keys(shown.props.youtubeLibrary.videos), ["synthVideo1"], "unknown is not the same as none");
+  assert.equal(shown.props.youtubeLibraryError, "YouTube 設定檔暫時讀不到");
+
+  // A change that the server accepted has read and written the settings: the message is out of date.
+  await shown.props.onYouTubeAction("source", { url: "https://youtu.be/synthVideo2" });
+  shown = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.equal(shown.props.youtubeLibraryError, "");
+});
+
+test("unreadable files: an import says that its YouTube link was not stored", async () => {
+  const answer = { ok: true, youtubeLibrary: null, youtubeLibraryError: "YouTube 設定檔暫時讀不到" };
+  const submit = async (fields) => {
+    const library = await renderLibrary({
+      handleRequest: async (url) => jsonResponse(String(url) === "/api/import" ? answer : { songs: [], canWrite: true }),
+    });
+    await settled();
+    findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+    const form = findElement(library.rerender(), (node) => node.type === "form" && node.props.className === "import-modal");
+    await form.props.onSubmit({ preventDefault() {}, currentTarget: { syntheticFields: fields } });
+    await settled();
+    const tree = library.rerender();
+    assert.ok(findByText(toastNode(tree), "已加入曲庫，PC 正在辨識 Clarinet 3"), "the song itself was added");
+    return alertWith(tree, "YouTube 連結沒有存到：YouTube 設定檔暫時讀不到");
+  };
+  assert.ok(await submit([["youtubeUrl", "https://youtu.be/synthVideo1"]]));
+  assert.equal(await submit([["youtubeUrl", " "]]), null, "no link, nothing lost");
+});
+
 test("import: the folder being viewed is the default and goes to the server as folderId", async () => {
   const imported = [];
   const library = await renderLibrary({

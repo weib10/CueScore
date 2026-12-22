@@ -86,12 +86,16 @@ import { LibraryToast } from "./LibraryToast";
 
 type ApiSongs = SongsFolderFields & {
   songs: SongManifest[];
+  /** A one-line message about the songs that are not in `songs` because their files cannot be read. */
+  songsError?: string;
   canWrite: boolean;
   canControlHost?: boolean;
   pairingCode?: string | null;
   ipadUrl?: string | null;
   port?: number | string | null;
-  youtubeLibrary?: YouTubeLibrary;
+  /** null when the settings cannot be read; youtubeLibraryError then says why. */
+  youtubeLibrary?: YouTubeLibrary | null;
+  youtubeLibraryError?: string;
 };
 
 type ApiError = {
@@ -380,7 +384,9 @@ export function LibraryApp() {
   const [devBuild, setDevBuild] = useState<DevBuild | null>(null);
   // Every instrument's songs and folders, as the server lists them; `songs` and `folders` below are the shown instrument's.
   const [librarySongs, setSongs] = useState<SongManifest[]>([]);
+  const [songsError, setSongsError] = useState("");
   const [youtubeLibrary, setYouTubeLibrary] = useState<YouTubeLibrary>(emptyYouTubeLibrary);
+  const [youtubeLibraryError, setYouTubeLibraryError] = useState("");
   const [canWrite, setCanWrite] = useState(false);
   const [pairingRequired, setPairingRequired] = useState(false);
   const [pairingCode, setPairingCode] = useState<string | null>(null);
@@ -570,8 +576,10 @@ export function LibraryApp() {
       if (response.status === 401 && data?.pairingRequired) {
         songCacheRef.current?.clear();
         setSongs([]);
+        setSongsError("");
         setFoldersState(EMPTY_FOLDERS);
         setFoldersError("");
+        setYouTubeLibraryError("");
         setCanWrite(false);
         setPairingRequired(true);
         setPairingCode(null);
@@ -595,6 +603,7 @@ export function LibraryApp() {
         }
       }
       setSongs(normalizedSongs);
+      setSongsError(typeof data.songsError === "string" ? data.songsError : "");
       const nextFolders = applyFolders(data.folders);
       setFoldersError(typeof data.foldersError === "string" ? data.foldersError : "");
       if (!folderRestoredRef.current) {
@@ -612,7 +621,10 @@ export function LibraryApp() {
       const rawPort = data.port !== undefined && data.port !== null ? String(data.port).trim() : "";
       const fallbackPort = (typeof window !== "undefined" && window.location?.port) || "3000";
       setServerPort(/^\d+$/.test(rawPort) ? rawPort : fallbackPort);
-      setYouTubeLibrary(normalizeYouTubeLibrary(data.youtubeLibrary));
+      // Settings that cannot be read are unknown, not empty: the videos known so far stay.
+      const unreadableSettings = typeof data.youtubeLibraryError === "string" ? data.youtubeLibraryError : "";
+      setYouTubeLibraryError(unreadableSettings);
+      if (!unreadableSettings) setYouTubeLibrary(normalizeYouTubeLibrary(data.youtubeLibrary));
       setApiAvailable(true);
     } catch {
       setApiAvailable(false);
@@ -903,7 +915,8 @@ export function LibraryApp() {
     try {
       const folderId = importFolderId && folders.folders.some((folder) => folder.id === importFolderId) ? importFolderId : null;
       const folderName = folders.folders.find((folder) => folder.id === folderId)?.name;
-      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown }>(new FormData(event.currentTarget), instrument, folderId);
+      const form = new FormData(event.currentTarget);
+      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown; youtubeLibraryError?: string }>(form, instrument, folderId);
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "新增失敗"));
       if (result?.youtubeLibrary) setYouTubeLibrary(normalizeYouTubeLibrary(result.youtubeLibrary));
@@ -911,6 +924,9 @@ export function LibraryApp() {
       showToast(result?.existing
         ? (folderName ? `這份譜已經在曲庫裡，已放進「${folderName}」` : "這份譜已經在曲庫裡")
         : `${folderName ? `已加入「${folderName}」` : "已加入曲庫"}，${withPart("PC 正在辨識{part}", instrument)}`);
+      if (result?.youtubeLibraryError && String(form.get("youtubeUrl") ?? "").trim()) {
+        setError(`YouTube 連結沒有存到：${result.youtubeLibraryError}`);
+      }
       // A new song is sorted into place rather than appended after the held cards.
       resortOnLoadRef.current = true;
       await refreshSongs();
@@ -1114,6 +1130,7 @@ export function LibraryApp() {
     if (!response.ok || !result?.youtubeLibrary) throw new Error(apiErrorMessage(response, "無法儲存 YouTube 設定"));
     const normalized = normalizeYouTubeLibrary(result.youtubeLibrary);
     setYouTubeLibrary(normalized);
+    setYouTubeLibraryError("");
     return normalized;
   }, []);
 
@@ -1355,6 +1372,7 @@ export function LibraryApp() {
         savingPracticeStatus={savingPracticeStatus}
         onPracticeStatusChange={activeSong.manifest ? updateActivePracticeStatus : undefined}
         youtubeLibrary={youtubeLibrary}
+        youtubeLibraryError={youtubeLibraryError}
         otherInstrumentSongIds={otherInstrumentSongIds}
         selectedVideoId={activeSong.videoId}
         onSelectVideo={selectVideo}
@@ -1411,7 +1429,9 @@ export function LibraryApp() {
       <section className="library-content">
         {!libraryLoaded && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
         {libraryLoaded && !apiAvailable && <div className="notice error" role="alert">曲庫服務尚未啟動。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
-        {libraryLoaded && !pairingRequired && foldersError && <div className="notice error" role="alert">{foldersError}</div>}
+        {libraryLoaded && !pairingRequired && [songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
+          <div className="notice error" role="alert" key={message}>{message}</div>
+        ))}
         {error && (
           <div className="notice error" role="alert">
             {error}
@@ -1507,7 +1527,7 @@ export function LibraryApp() {
         )}
 
         {libraryLoaded && !pairingRequired && sections.length === 0 && <div className="song-grid">
-          {!songs.length && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
+          {!songs.length && !songsError && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
           {songs.length > 0 && !visibleSongs.length && (
             <LibraryNoMatchCard
