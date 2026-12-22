@@ -7,6 +7,8 @@ type PlayerEvents = ComponentProps<typeof YouTubePlayer>;
 
 type YouTubeSectionProps = {
   idPrefix: string;
+  error: string;
+  notice: string;
   youtubeLibrary: YouTubeLibrary;
   canManageLibrary: boolean;
   youtubeOpen: boolean;
@@ -67,6 +69,8 @@ type YouTubeSectionProps = {
 /** The YouTube accompaniment section of the control panel. Holds no state; PracticePlayer owns it all. */
 export function YouTubeSection({
   idPrefix,
+  error,
+  notice,
   youtubeLibrary,
   canManageLibrary,
   youtubeOpen,
@@ -341,6 +345,13 @@ export function YouTubeSection({
               </form>
             </div>
           )}
+        </div>
+      )}
+
+      {(youtubeOpen || error || notice) && (
+        <div className="youtube-messages">
+          {error && <div className="player-message error" role="alert">{error}</div>}
+          {notice && <div className="player-message" role="status">{notice}</div>}
         </div>
       )}
     </section>

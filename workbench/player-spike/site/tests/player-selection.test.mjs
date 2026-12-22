@@ -1213,6 +1213,39 @@ test("manager can unbind active YouTube video and clears selection with notice",
   assert.ok(notice, "keeps unbind confirmation notice visible after selectedVideoId resets to null");
 });
 
+test("adding a YouTube link says whether the video or the list was added, and the notice leaves by itself", async () => {
+  const listed = (playlistId) => ({
+    playlist: { playlistId, url: `https://www.youtube.com/playlist?list=${playlistId}` },
+    playlistVideoIds: ["v-listed"],
+    standaloneVideoIds: [],
+    videos: { "v-listed": { videoId: "v-listed", songId: null, title: "Listed", segments: [] } },
+  });
+  // [the link, the list the server has afterwards, what it added]: parse_youtube_url and configure_youtube_url in backend/server.py.
+  for (const [url, playlistId, added] of [
+    ["https://youtu.be/abcdefghijk", "PLsynthetic01", "影片"],
+    ["https://www.youtube.com/watch?v=abcdefghijk&list=RDabcdefghijk", "PLsynthetic01", "影片"],
+    ["https://music.youtube.com/watch?v=abcdefghijk&list=RDAMPLPLsynthetic01", "PLsynthetic01", "影片"],
+    ["https://www.youtube.com/playlist?list=PLsynthetic01", "PLsynthetic01", "播放清單"],
+    ["https://www.youtube.com/watch?v=abcdefghijk&list=PLsynthetic02&index=3", "PLsynthetic02", "播放清單"],
+  ]) {
+    const rendered = await renderPracticePlayer({
+      data: soloScore,
+      canManageLibrary: true,
+      youtubeLibrary: listed("PLsynthetic01"),
+      onYouTubeAction: async () => listed(playlistId),
+    });
+    findElement(rendered.tree, (node) => node.type === "input" && node.props.name === "youtubeSourceUrl")
+      .props.onChange({ target: { value: url } });
+    findElements(rendered.rerender(), (node) => node.type === "form" && node.props.className === "youtube-source-form").at(-1)
+      .props.onSubmit({ preventDefault() {} });
+    await settled();
+    const notice = () => findElement(rendered.rerender(), (node) => node.props?.className === "player-message" && node.props.role === "status");
+    assert.match(String(notice()?.props.children), new RegExp(`^YouTube ${added}已加入`), url);
+    rendered.flushTimeouts();
+    assert.equal(notice(), null, "gone after its few seconds");
+  }
+});
+
 test("a11y: toggle buttons expose aria-pressed and every input/select has deterministic id and name", async () => {
   const youtubeLibrary = {
     playlist: null,

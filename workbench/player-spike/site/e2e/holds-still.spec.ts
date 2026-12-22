@@ -1,6 +1,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
-  expect, expectHoldsStill, expectKnownIssue, isTouchProject, openLibrary, openSong, songWithPages, test, type HoldsStillOptions,
+  expect, expectHoldsStill, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, rewriteSongsResponse, songWithPages, test,
+  type HoldsStillOptions,
 } from "./fixtures";
 
 // "Hold still": a state change must not move or resize a control the user is about to tap. One snapshot of
@@ -263,6 +264,80 @@ test.describe("the player holds still", () => {
       until: () => expect(toggle).toHaveAttribute("aria-expanded", "false"),
     });
   });
+});
+
+// The YouTube section's 加入, 配對 and 解除配對 answer with a message. It shows where the button was pressed, in every
+// layout, once, and nothing moves for it. The library and the server's answers are made up here: nothing is written.
+test.describe("the YouTube section's messages show where the button was pressed", () => {
+  const songId = () => songWithPages(3).id;
+  const video = (videoId: string, title: string, pairedWith: string | null = null) => ({ videoId, songId: pairedWith, title, segments: [] });
+  const library = (...added: Array<ReturnType<typeof video>>) => {
+    const videos = [video("listed-vid1", "清單裡的合成影片"), ...added];
+    return {
+      playlist: { playlistId: "PLsynthetic01", url: "https://www.youtube.com/playlist?list=PLsynthetic01" },
+      playlistVideoIds: ["listed-vid1"],
+      standaloneVideoIds: added.map((item) => item.videoId),
+      videos: Object.fromEntries(videos.map((item) => [item.videoId, item])),
+    };
+  };
+
+  /** Open the section on a library with a playlist and one video; the server answers each press with the next of `answers` (a string: refused, saying so). */
+  async function openYouTubeSection(page: Page, testInfo: TestInfo, answers: Array<ReturnType<typeof library> | string>): Promise<void> {
+    await rewriteSongsResponse(page, (body) => { body.youtubeLibrary = library(video("single-vid1", "合成影片")); });
+    await page.route("**/api/youtube/*", (route) => {
+      const answer = answers.shift();
+      return typeof answer === "string"
+        ? route.fulfill({ status: 400, json: { error: answer } })
+        : route.fulfill({ json: { youtubeLibrary: answer } });
+    });
+    // The embedded player of a paired video never gets past loading: no request leaves the machine.
+    await page.route("https://www.youtube.com/iframe_api", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
+    await openSong(page, songWithPages(3));
+    if (isTouchProject(testInfo)) await openDrawerTab(page, "YouTube");
+  }
+
+  async function expectMessage(page: Page, role: "status" | "alert", text: string): Promise<void> {
+    const message = page.getByRole(role).filter({ hasText: text });
+    await expect(message, "one message, for screen readers too").toHaveCount(1);
+    await expect(message, "it is in view").toBeInViewport({ ratio: 0.95 });
+  }
+
+  // The desktop has two layouts: the side column that scrolls, and below 900px one page that scrolls as a whole.
+  for (const narrow of [false, true]) {
+    test.describe(narrow ? "in a narrow desktop window" : "in the project's layout", () => {
+      if (narrow) test.use({ viewport: { width: 850, height: 900 } });
+      // eslint-disable-next-line no-empty-pattern -- Playwright needs the destructured first argument
+      test.beforeEach(({}, testInfo) => {
+        test.skip(narrow && isTouchProject(testInfo), "a desktop window's layout");
+      });
+
+      test("adding a link, and one that is refused", async ({ page }, testInfo) => {
+        await openYouTubeSection(page, testInfo, [library(video("single-vid1", "合成影片"), video("single-vid2", "另一支合成影片")), "目前只接受 YouTube 影片或播放清單連結"]);
+        const player = page.locator("main.practice-app");
+        const field = page.getByRole("textbox", { name: "YouTube 連結", exact: true });
+        const add = page.getByRole("button", { name: "加入 YouTube 來源", exact: true });
+        await field.fill("https://youtu.be/single-vid2");
+        await tap(player, add, {
+          message: "adding a video",
+          until: () => expectMessage(page, "status", "YouTube 影片已加入；請再明確配對到這份樂譜"),
+        });
+        await field.fill("https://example.test/video");
+        await tap(player, add, {
+          message: "a refused link",
+          until: () => expectMessage(page, "alert", "目前只接受 YouTube 影片或播放清單連結"),
+        });
+      });
+
+      test("pairing and unpairing", async ({ page }, testInfo) => {
+        await openYouTubeSection(page, testInfo, [library(video("single-vid1", "合成影片", songId())), library(video("single-vid1", "合成影片"))]);
+        await page.getByRole("combobox", { name: "選擇要配對的 YouTube 影片", exact: true }).selectOption("single-vid1");
+        await page.getByRole("button", { name: "配對到這份樂譜", exact: true }).click();
+        await expectMessage(page, "status", "已將「合成影片」配對到這份樂譜");
+        await page.getByRole("button", { name: "解除配對", exact: true }).click();
+        await expectMessage(page, "status", "已解除「合成影片」與這份樂譜的配對");
+      });
+    });
+  }
 });
 
 // The library: rows and their buttons stay where they are while the 管理資料夾 dialog opens and closes (on an

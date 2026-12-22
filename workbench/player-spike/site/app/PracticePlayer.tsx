@@ -519,6 +519,13 @@ export function PracticePlayer({
     return () => window.clearTimeout(timeoutId);
   }, [activeVideoId, youtubeLoading, youtubeOpen]);
 
+  // The notice floats over the YouTube section, so it leaves by itself. An error stays until it is dealt with.
+  useEffect(() => {
+    if (!youtubeNotice) return;
+    const timeoutId = window.setTimeout(() => setYouTubeNotice(""), 6_000);
+    return () => window.clearTimeout(timeoutId);
+  }, [youtubeNotice]);
+
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
@@ -881,7 +888,8 @@ export function PracticePlayer({
     try {
       const nextLibrary = await onYouTubeAction("source", { url });
       setYouTubeSourceUrl("");
-      setYouTubeNotice(nextLibrary.playlist
+      // The link added a list only if it names the one the library now has: YouTube's own mixes (list=RD…) add just the video.
+      setYouTubeNotice(nextLibrary.playlist && url.includes(`list=${nextLibrary.playlist.playlistId}`)
         ? "YouTube 播放清單已加入；載入後請再明確配對到這份樂譜"
         : "YouTube 影片已加入；請再明確配對到這份樂譜");
     } catch (reason) {
@@ -1363,8 +1371,8 @@ export function PracticePlayer({
           />
 
           {practiceStatusError && <div className="player-message error" role="alert">{practiceStatusError}</div>}
-          {youtubeError && <div className="player-message error" role="alert">{youtubeError}</div>}
-          {youtubeNotice && <div className="player-message" role="status">{youtubeNotice}</div>}
+          {/* The YouTube section shows this too; the drawer's 混音 tab has it for a video that fails while that tab is open. */}
+          {youtubeError && <div className="player-message error drawer-message" role="alert">{youtubeError}</div>}
 
           <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songBpm={song.bpm} onChangeBpm={changeBpm} />
 
@@ -1393,10 +1401,10 @@ export function PracticePlayer({
           />
 
           <div className="drawer-panel" data-panel="youtube" {...drawerPanelProps("youtube")}>
-          {youtubeError && <div className="player-message error drawer-message" role="alert">{youtubeError}</div>}
-          {youtubeNotice && <div className="player-message drawer-message" role="status">{youtubeNotice}</div>}
           <YouTubeSection
             idPrefix={idPrefix}
+            error={youtubeError}
+            notice={youtubeNotice}
             youtubeLibrary={youtubeLibrary}
             canManageLibrary={canManageLibrary}
             youtubeOpen={youtubeOpen}
