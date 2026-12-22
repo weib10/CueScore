@@ -325,7 +325,7 @@ def extension_lines(out: Page) -> None:
             if s is not None and s.x - run[-1].x < 0.28 * s.size:  # closer than any two notes can stand
                 run.append(s)
                 continue
-            if len(run) >= 3:
+            if len({round(part.x, 1) for part in run}) >= 3:  # two voices may print the same dots twice
                 for part in run:
                     part.name, part.used = "extension", "extension"
             run = [s]

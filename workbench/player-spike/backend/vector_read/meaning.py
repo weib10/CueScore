@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from fractions import Fraction as F
-from itertools import combinations
+from itertools import combinations, product
 
 from .model import ALTER, FLATS, REACH, SHARPS, STEPS, Bar, Event, Head, Score, Sign, ledger_lines, nearest
 
@@ -34,7 +34,7 @@ def finish(score: Score, lines) -> None:
 
 # ---------------------------------------------------------------- when each note sounds
 
-def columns(events: list[Event], ss: float, side_by_side: bool = True) -> list[list[Event]]:
+def columns(events: list[Event], ss: float, side_by_side: bool = True, apart: float = 0.5) -> list[list[Event]]:
     """Events that start together stand above each other; two neighbouring notes stand side by side."""
     cols: list[list[Event]] = []
     for e in sorted(events, key=lambda e: e.left):
@@ -42,9 +42,9 @@ def columns(events: list[Event], ss: float, side_by_side: bool = True) -> list[l
         for col in cols[-2:]:
             for o in col:
                 level = abs(e.left - o.left) < 0.45 * ss or abs(e.x - o.x) < 0.45 * ss
-                close = 0.35 if e.small and not o.small else 0.5  # an ornament keeps more distance from the note before it
+                close = 0.35 if e.small and not o.small else apart  # an ornament keeps more distance from the note before it
                 beside = side_by_side and e.kind == o.kind == "note" and (e.up != o.up or e.up is None) and -1.3 * ss < e.left - o.right < close * ss \
-                    and (any(abs(p.pos - q.pos) <= 1 for p in e.heads for q in o.heads) or crossed(e, o) or crossed(o, e))
+                    and (any(abs(p.pos - q.pos) <= 1 for p in e.heads for q in o.heads) or crossed(e, o) or crossed(o, e) or apart > 0.5)
                 if level or beside:
                     home = col
         if home is None:
@@ -120,9 +120,9 @@ def settle(bar: Bar, ss: float, before: Bar | None = None) -> None:
     small = [e for e in timed if e.small and e.kind == "note"]
     normal = [e for e in timed if e not in small]
 
-    def fits(chosen: list[Event]) -> bool:
+    def fits(chosen: list[Event], apart: float = 0.5) -> bool:
         for side_by_side in (False, True):  # crowded single notes can stand as close as a two-voice pair
-            cols = columns(chosen, ss, side_by_side)
+            cols = columns(chosen, ss, side_by_side, apart)
             found = place(cols, bar.nominal)
             if found:
                 break
@@ -168,6 +168,22 @@ def settle(bar: Bar, ss: float, before: Bar | None = None) -> None:
                 return
             for e in run:
                 e.tuplet = kept
+    pairs = [[a, b] for a, b in combinations([e for e in timed if e.dots], 2) if any(h.sign is k.sign for h in a.heads for k in b.heads)]
+    for pair in pairs:  # first try the voice that goes on with the next note
+        goes_on = next((o.up for o in sorted(timed, key=lambda o: o.x) if o.x > pair[0].x + ss), None)
+        pair.sort(key=lambda e: e.up != goes_on)
+    for wrong in product(*pairs):  # two voices on one head: its dot may be meant for one of them only
+        kept = [e.dots for e in wrong]
+        for e in wrong:
+            e.dots = 0
+        if wrong and fits(timed) and GAP not in bar.notes:
+            return
+        for e, dots in zip(wrong, kept):
+            e.dots = dots
+    if fits(timed, apart=1.5) and GAP not in bar.notes:
+        bar.notes.append("two voices set far apart")
+        return
+    bar.notes = [n for n in bar.notes if n != GAP]
     for e in small:  # neither way adds up: read them as played, and say so below
         e.cue = not any(o.kind == "note" for o in normal)
     cols = columns(timed, ss)
@@ -179,8 +195,8 @@ def settle(bar: Bar, ss: float, before: Bar | None = None) -> None:
 
 
 def add_small(bar: Bar, own: list[Event], others: list[Event], fits, ss: float) -> None:
-    """Ornaments or a cue, in a bar that is complete without them. An ornament has no time of its own; what fills the time
-    next to this part, or is written over its rests, is what someone else plays. The player sounds the first, not the second."""
+    """Ornaments or a cue, in a bar that is complete without them. An ornament has no time of its own and stands before its note;
+    what fills the time next to this part, or stands right over it, is what someone else plays. The player sounds only ornaments."""
     gap, starts = GAP in bar.notes, [e.onset for e in own]
     bar.notes = [n for n in bar.notes if n != GAP]
     in_time = fits(own + others) and [e.onset for e in own] == starts and (gap or GAP not in bar.notes)
@@ -189,7 +205,7 @@ def add_small(bar: Bar, own: list[Event], others: list[Event], fits, ss: float) 
     bar.notes = [n for n in bar.notes if n != GAP]
     if gap:
         bar.issues.append("a voice ends early and nothing says it rests")
-    cue = in_time or any(e.kind == "rest" or e.base >= 2 or any(o.kind == "rest" and abs(o.x - e.x) < 0.8 * ss for o in own) for e in others)
+    cue = in_time or any(e.kind == "rest" or e.base >= 2 or any(abs(o.x - e.x) < 0.8 * ss for o in own) for e in others)
     for e in others:
         e.cue = cue or e.stem is None  # a small head without a stem only names the other note of a trill
         e.grace = not e.cue

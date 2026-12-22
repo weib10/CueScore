@@ -210,6 +210,78 @@ class NotesTest(Reading):
                 self.assertEqual(spell(score), ["D5/4" + (" cue A4/1" if up else " cue G5/1") * 4])
                 self.assertEqual(score.doubtful, [])
 
+    def test_dynamics_printed_on_top_of_each_other_are_not_one_longer_mark(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 3, "whole")
+        for name, x in (("dyn.f", 100), ("dyn.p", 100.5), ("dyn.f", 160), ("dyn.p", 167)):
+            s.sign(name, x, -6)
+        s.final()
+        self.assertEqual([mark for _, mark in self.read(s).bars[0].dynamics], ["f", "p", "fp"])
+
+    def test_two_voices_on_one_head(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 3, 4)
+        s.note(90, 7, "half", up=True), s.note(90, 7, "half", up=False), s.sign("dot", 98, 7)  # the dot is meant for the lower voice only
+        s.note(140, 8, up=True)
+        s.bar(170)
+        s.time(176, 4, 4)
+        for up in (True, False):  # both voices print their two dots, on the same spot
+            s.note(200, 7, "half", up=up), s.sign("dot", 208, 7), s.sign("dot", 211.5, 7)
+        s.sign("rest.eighth", 260, 4)
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["E5/2 F5/1 E5/3", "E5/3.5 rest/0.5 E5/3.5"])
+        self.assertEqual(score.doubtful, [])
+
+    def test_two_voices_set_far_apart(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 3, 4)
+        s.note(90, 7, up=True), s.note(100, 12, "half", up=False), s.sign("dot", 109, 13)  # room for the ledger lines
+        s.note(130, 8, up=True), s.note(160, 6, up=True)
+        s.bar(190)
+        s.time(196, 2, 4)
+        s.note(220, 3, flag=1, up=True), s.note(232.5, 6, flag=1, up=False)  # room for the flag
+        s.sign("rest.eighth", 260, 4), s.sign("rest.quarter", 290, 4)
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["E5/1 F5/1 D5/1 C6/3", "A4/0.5 rest/0.5 rest/1 D5/0.5"])
+        self.assertEqual(score.doubtful, [])
+
+    def test_a_cue_in_unison_does_not_silence_the_note_of_this_part(self) -> None:
+        for up in (False, True):  # the stem of this part; the small head lies on top of the large one
+            for shift in (0, 0.8):
+                with self.subTest(up=up, shift=shift):
+                    s = Sheet()
+                    s.staff(100)
+                    s.time(68, 3, 4)
+                    s.note(100, 5, up=up), s.note(150, 6, up=up)
+                    s.note(200, 5, flag=1, up=up), s.sign("rest.eighth", 224, 4)
+                    s.note(100 + shift, 5, up=not up, size=0.65), s.note(150 + shift, 6, up=not up, size=0.65)
+                    end, stems = (0.5, 0.05) if up else (11.5, 0.65 * 1.18 - 0.05)
+                    for k in range(3):  # and goes on in a triplet
+                        x = 200 + shift + 16 * k
+                        s.sign("head.black", x, 5 + k, 0.65), s.page.draw_line((x + 5 * stems, s.y(5 + k)), (x + 5 * stems, s.y(end)), width=0.6)
+                    s.beam(200 + shift + 5 * stems, 232 + shift + 5 * stems, end), s.sign("tuplet.3", 217 + shift, -3 if up else 13)
+                    s.final()
+                    score = self.read(s)
+                    self.assertEqual(spell(score), ["C5/1 D5/1 C5/0.5 rest/0.5 cue C5/1 cue D5/1 cue C5/0.333333 cue D5/0.333333 cue E5/0.333333"])
+                    self.assertEqual(score.doubtful, [])
+
+    def test_a_cue_whose_time_is_not_understood_stays_silent_all_the_same(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 5), s.note(150, 5), s.note(200, 5), s.note(250, 5)
+        s.note(100, 9, up=True, size=0.65), s.note(130, 9, up=True, size=0.65), s.note(200, 9, up=True, size=0.65)  # something is missing
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["C5/1 C5/1 C5/1 C5/1 cue G5/1 cue G5/1 cue G5/1"])
+        self.assertEqual(score.doubtful, [])  # what this part plays is complete
+
     def test_a_dot_halfway_down_a_stem_is_no_staccato(self) -> None:
         for own_code in ("smufl", "unknown"):  # a font that says which dot it is, and one that does not
             with self.subTest(own_code):

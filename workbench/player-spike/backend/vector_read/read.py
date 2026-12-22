@@ -117,7 +117,8 @@ class LineReader:
         staff, ss = self.staff, self.ss
         single: list[Sign] = []
         for h in heads:  # two voices in unison may be printed as two heads on top of each other
-            twin = next((o for o in single if o.name == h.name and abs(o.x - h.x) < 0.05 * ss and abs(o.y - h.y) < 0.05 * ss), None)
+            twin = next((o for o in single if o.name == h.name and abs(o.x - h.x) < 0.05 * ss and abs(o.y - h.y) < 0.05 * ss
+                         and self.is_small(o) == self.is_small(h)), None)
             if twin:
                 h.used = "note"
             else:
@@ -134,8 +135,7 @@ class LineReader:
         for k, found in touching.items():
             ys = [heads[n].y for _, n in found]
             up[k] = min(ys) - stems[k].y0 > stems[k].y1 - max(ys)
-        chosen: dict[int, list[Sign]] = defaultdict(list)
-        loose = []
+        stem_of: list[dict[bool, int]] = []
         for n, h in enumerate(heads):
             mine = sorted((side, k) for k, found in touching.items() for side, m in found if m == n)
             best: dict[bool, int] = {}
@@ -145,6 +145,18 @@ class LineReader:
                 right, left = stems[best[True]].x0, stems[best[False]].x0
                 if not (abs(right - h.box[2]) < 0.22 * ss and abs(left - h.box[0]) < 0.22 * ss):
                     best = {up[mine[0][1]]: mine[0][1]}
+            stem_of.append(best)
+        for n in [n for n, h in enumerate(heads) if self.is_small(h)]:
+            for m, h in enumerate(heads):  # a cue in unison with this part: a small head on a large one, each with its own stem
+                here = stem_of[m] | stem_of[n]
+                if len(here) == 2 and not self.is_small(h) and abs(h.y - heads[n].y) < 0.2 * ss and abs(h.cx - heads[n].cx) < 0.5 * ss:
+                    def miss(head: Sign, way: bool) -> float:
+                        return abs(stems[here[way]].x0 - head.box[2 if way else 0])
+                    way = min((True, False), key=lambda way: miss(h, way) + miss(heads[n], not way))
+                    stem_of[m], stem_of[n] = {way: here[way]}, {not way: here[not way]}
+        chosen: dict[int, list[Sign]] = defaultdict(list)
+        loose = []
+        for h, best in zip(heads, stem_of):
             for k in best.values():
                 chosen[k].append(h)
             if not best:
@@ -443,9 +455,15 @@ class LineReader:
     def dots(self) -> None:
         ss = self.ss
         heads = [(e, h.sign) for e in self.events for h in e.heads]
+        met: list[Sign] = []
         for d in self.of("dot"):
             if d.used:
                 continue
+            twin = next((o for o in met if abs(o.cx - d.cx) < 0.05 * ss and abs(o.cy - d.cy) < 0.05 * ss), None)
+            if twin:  # two voices on one head print their dots on one spot
+                d.used = twin.used
+                continue
+            met.append(d)
             owner = [(abs(d.cx - h.cx) + 0.02 * abs(d.cy - h.y), k) for k, (e, h) in enumerate(heads)
                      if abs(d.cx - h.cx) < 0.4 * ss and 0.7 * ss < abs(d.cy - h.y) < 9 * ss and not (e.stem and e.stem.y0 < d.cy < e.stem.y1)]
             after = [(d.cx - h.box[2], e) for e, h in heads
@@ -600,7 +618,8 @@ class LineReader:
             s.used = "dynamic"
             if any(o.name == s.name and abs(o.box[0] - s.box[0]) < 0.4 * ss and abs(o.y - s.y) < 0.4 * ss for g in groups[-4:] for o in g):
                 continue
-            home = next((g for g in reversed(groups[-4:]) if abs(g[-1].y - s.y) < 0.3 * ss and g[-1].box[0] + 0.1 * ss < s.box[0] < g[-1].box[2] + 0.5 * ss), None)
+            home = next((g for g in reversed(groups[-4:]) if abs(g[-1].y - s.y) < 0.3 * ss
+                         and 0.3 * (g[-1].box[2] - g[-1].box[0]) < s.box[0] - g[-1].box[0] < g[-1].box[2] - g[-1].box[0] + 0.5 * ss), None)
             if home:
                 home.append(s)
             else:
