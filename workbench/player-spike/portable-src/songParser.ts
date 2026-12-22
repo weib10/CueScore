@@ -1507,8 +1507,10 @@ export function songDataFromMusicXml(
   let backgroundParts: ParsedPart[] = [];
   if (options.backgroundXmlText) {
     const backgroundScore = parseScore(options.backgroundXmlText);
-    const excludedId = normalizedManifest.partId
-      ?? backgroundScore.parts.find((part) => isOwnPart(part.info, instrument.id))?.info.id;
+    // As on the server, only a single match counts: with "Cello 1" and "Cello 2" the library asks which
+    // one is the player's, and until then none is left out.
+    const ownParts = backgroundScore.parts.filter((part) => isOwnPart(part.info, instrument.id));
+    const excludedId = normalizedManifest.partId ?? (ownParts.length === 1 ? ownParts[0].info.id : undefined);
     backgroundParts = backgroundScore.parts.filter((part) => part.info.id !== excludedId);
   }
   const backgroundTies = new Map<string, TieState>();

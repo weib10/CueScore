@@ -92,12 +92,14 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
 /**
  * The samples a note plays with, from its General MIDI program (counted from 1, as MusicXML
  * writes it).  The song's own part carries its instrument's program (songParser sets it), so
- * Clarinet 3 plays the clarinet and 大提琴 the cello, and so does such a part in the background.
+ * Clarinet 3 plays the clarinet and 大提琴 the cello.
  */
 function sampleBankFor(event: NoteEvent): SampleBankId | null {
   const program = event.midiProgram ?? 0;
   if (program === 72) return "clarinet";
-  if (program === 43) return "cello";
+  // Only as the song's own part: the other strings of a full score have no samples and play as
+  // synthesized strings, which are much louder, so a sampled cello would be lost among them.
+  if (program === 43 && event.track === "part") return "cello";
   if (program === 73) return "piccolo";
   if (program === 74) return "flute";
   if (program === 69) return "oboe";

@@ -739,6 +739,8 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   const clarinetPart = makeSongData("colour").partEvents[0];
   const clarinetInBackground = { ...clarinetPart, track: "background", partId: "P4", partName: "Clarinet 1" };
 
+  await engine.prepare([celloInBackground]);
+  assert.deepEqual(harness.fetchCalls, [], "a cello in the background downloads nothing");
   await engine.prepare([celloPart, celloInBackground]);
   assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello-solo.wav"], "a cello part needs only the cello samples");
   assert.equal(engine.isPrepared([celloPart]), true);
@@ -759,8 +761,9 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   assert.deepEqual(await routesOf(clarinetPart), [presence], "Clarinet 3 goes through its colour");
   assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/clarinet-sprite.wav"));
   assert.deepEqual(await routesOf(clarinetInBackground), [backgroundGain], "a clarinet in the background has no solo colour");
-  assert.deepEqual(await routesOf(celloInBackground), [backgroundGain], "and plays the cello samples there");
-  assert.equal(context.bufferSources.length, 4, "every note found its samples");
+  // The other strings of a full score have no samples; a sampled cello would be far quieter than they are.
+  assert.deepEqual(await routesOf(celloInBackground), [backgroundGain], "a cello in the background goes to the background");
+  assert.equal(context.bufferSources.length, 3, "all but the background cello, a synthesized string like its neighbours, play samples");
   audio.disposeSharedAudioEngine();
 });
 

@@ -102,9 +102,24 @@ test("a cello song's background leaves out the cello part, keeps the double bass
   const chosen = songDataFromMusicXml(ownPart, manifest({ instrument: "cello", partId: "P4" }), { backgroundXmlText: fullScore });
   assert.deepEqual(backgroundParts(chosen), ["Violin I", "Clarinet 3 in Bb", "Violoncello"], "the part the player chose is left out");
 
-  // A cello in the background plays as a cello: its GM program picks the cello samples.
+  // A cello in the background keeps its own program and family.
   const celloInBackground = clarinet.backgroundEvents.filter((event) => event.partName === "Violoncello");
   assert.deepEqual(celloInBackground.map((event) => [event.midi, event.midiProgram, event.instrumentFamily]), [[48, 43, "strings"]]);
+});
+
+test("with two parts that could be the player's own, none is left out until the player chooses", () => {
+  const ownPart = score([["P1", "Violoncello", 43, BASS, "C", 3]]);
+  const fullScore = score([
+    ["P1", "Violin I", 41, TREBLE, "E", 5],
+    ["P2", "Cello 1", 43, BASS, "G", 3],
+    ["P3", "Cello 2", 43, BASS, "C", 3],
+  ]);
+  const backgroundParts = (fields) => [...new Set(
+    songDataFromMusicXml(ownPart, manifest({ instrument: "cello", ...fields }), { backgroundXmlText: fullScore })
+      .backgroundEvents.map((event) => event.partName),
+  )];
+  assert.deepEqual(backgroundParts({}), ["Violin I", "Cello 1", "Cello 2"], "neither cello is dropped by a guess");
+  assert.deepEqual(backgroundParts({ partId: "P3" }), ["Violin I", "Cello 1"]);
 });
 
 test("a score with no part at all names the song's instrument", () => {
