@@ -510,6 +510,28 @@ class YouTubeLibraryTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn(json.loads(output.read_text(encoding="utf-8"))["value"], range(8))
 
+    def test_a_save_waits_for_another_request_reading_the_file(self) -> None:
+        output = server.LIBRARY / "being-read.json"
+        server.atomic_json(output, {"value": "old"})
+        reading = output.open(encoding="utf-8")  # Windows refuses to replace an open file
+        self.addCleanup(reading.close)
+        done_reading = threading.Timer(.1, reading.close)
+        done_reading.start()
+        self.addCleanup(done_reading.join)
+
+        server.atomic_json(output, {"value": "new"})
+
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"value": "new"})
+
+    def test_a_save_that_stays_refused_says_so_and_leaves_no_temporary_file(self) -> None:
+        output = server.LIBRARY / "refused.json"
+        with mock.patch.object(Path, "replace", side_effect=PermissionError("in use")), \
+                mock.patch.object(server.time, "monotonic", side_effect=[0, .5, 2]), \
+                mock.patch.object(server.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                server.atomic_json(output, {"value": "new"})
+        self.assertEqual([path.name for path in server.LIBRARY.iterdir() if "refused" in path.name], [])
+
     def test_replacing_a_video_pairing_requires_confirmation_and_resets_old_segments(self) -> None:
         write_manifest("song-two")
         video_id = "dQw4w9WgXcQ"

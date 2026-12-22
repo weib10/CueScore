@@ -353,14 +353,15 @@ def main() -> int:
     library = args.library.resolve()
     if library.exists():
         parser.error(f"refusing to write into an existing directory: {library}")
+    youtube_library = library.parent / "youtube-library.json"  # the server keeps it beside the library, not in it
+    if youtube_library.exists():
+        parser.error(f"refusing to overwrite an existing file: {youtube_library}")
     library.mkdir(parents=True)
     for song in SONGS:
         write_song(library, song)
     (library / "folders.json").write_text(
         json.dumps(folders_document(), ensure_ascii=False, indent=2), encoding="utf-8")
-    # The server keeps this file beside the library, not in it.
-    (library.parent / "youtube-library.json").write_text(
-        json.dumps(youtube_document(), ensure_ascii=False, indent=2), encoding="utf-8")
+    youtube_library.write_text(json.dumps(youtube_document(), ensure_ascii=False, indent=2), encoding="utf-8")
     if args.summary:
         summary = {
             "songs": [

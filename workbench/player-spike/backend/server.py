@@ -267,10 +267,27 @@ def _atomic_json_once(path: Path, value: dict[str, Any]) -> None:
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
+        replace_when_unread(temporary, path)
         os.chmod(path, 0o664)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def replace_when_unread(temporary: Path, path: Path) -> None:
+    """Put `temporary` in `path`'s place, waiting up to about a second while another request reads it.
+
+    Windows refuses to replace a file that is open, and every open library page
+    rereads these files every few seconds.
+    """
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.005)
 
 
 def empty_youtube_library() -> dict[str, Any]:
