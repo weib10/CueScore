@@ -1,13 +1,18 @@
 import {
   backToLibrary, celloSong, chooseInstrument, controlProblems, expect, expectInstrument, expectPageImageLoaded, folderButton, isTouchProject,
-  openDrawerTab, openLibrary, readOnlySongs, songCard, test,
+  openDrawerTab, openLibrary, fixtureSongs, readOnlySongs, songCard, test,
 } from "./fixtures";
 
 // Each instrument has a library of its own: the header's 聲部 switch (in the ⋯ menu on the phone) shows
-// one instrument's songs and folders. Clarinet 3 is the default, and 大提琴 holds one read-only song in a folder of its own
-// (fixtures/make_e2e_library.py). Nothing here writes to the server: the switch is remembered on the device.
+// one instrument's songs and folders. Clarinet 3 is the default, and 大提琴 holds one read-only song in a folder of its own,
+// and scratch songs (fixtures/make_e2e_library.py). Nothing here writes to the server: the switch is remembered on the device.
 
-const rowTitles = (page: Parameters<typeof openLibrary>[0]) => page.locator("article.song-row h3");
+const celloTitles = () => fixtureSongs().filter((song) => song.instrument === "cello").map((song) => song.title).sort();
+
+/** The library lists the cello's songs, all of them and no others. */
+async function expectCelloSongs(page: Parameters<typeof openLibrary>[0]): Promise<void> {
+  await expect.poll(async () => (await page.locator("article.song-row h3").allTextContents()).sort()).toEqual(celloTitles());
+}
 
 test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs and folders apart", async ({ page }) => {
   const cello = celloSong();
@@ -20,9 +25,9 @@ test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs a
 
   await chooseInstrument(page, "大提琴");
   await expectInstrument(page, "大提琴");
-  await expect(rowTitles(page)).toHaveText([cello.title]);
+  await expectCelloSongs(page);
   await expect(folderButton(page, "全部")).toHaveAttribute("aria-pressed", "true");
-  await expect(folderButton(page, "全部").locator("b")).toHaveText("1");
+  await expect(folderButton(page, "全部").locator("b")).toHaveText(String(celloTitles().length));
   await expect(folderButton(page, "弦樂練習").locator("b")).toHaveText("1");
   await expect(folderButton(page, "合奏 A"), "Clarinet 3's folders are not offered").toHaveCount(0);
 
@@ -37,7 +42,7 @@ test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs a
   // This device remembers the instrument.
   await page.reload();
   await expectInstrument(page, "大提琴");
-  await expect(rowTitles(page)).toHaveText([cello.title]);
+  await expectCelloSongs(page);
 
   await chooseInstrument(page, "Clarinet 3");
   for (const song of readOnlySongs()) await expect(songCard(page, song), song.title).toBeVisible();
@@ -102,7 +107,7 @@ test("the cello song opens with 大提琴 in its mixer, and going back shows the
   }
   await backToLibrary(page);
   await expectInstrument(page, "大提琴");
-  await expect(rowTitles(page)).toHaveText([cello.title]);
+  await expectCelloSongs(page);
 });
 
 test("a link to the cello song opens it even while the device shows Clarinet 3", async ({ page }) => {
@@ -111,5 +116,5 @@ test("a link to the cello song opens it even while the device shows Clarinet 3",
   await expect(page.getByRole("heading", { level: 1, name: cello.title, exact: true })).toBeVisible();
   await backToLibrary(page);
   await expectInstrument(page, "大提琴");
-  await expect(rowTitles(page)).toHaveText([cello.title]);
+  await expectCelloSongs(page);
 });

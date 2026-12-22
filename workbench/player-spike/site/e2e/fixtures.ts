@@ -48,7 +48,7 @@ export function readOnlySongs(instrument: FixtureInstrument = "clarinet3"): Fixt
   return fixtureSongs().filter((song) => !song.flow && song.instrument === instrument);
 }
 
-/** The one 大提琴 song: read-only, alone in the cello's library. */
+/** The one read-only 大提琴 song; the cello's other songs are scratch songs. */
 export function celloSong(): FixtureSong {
   const [song] = readOnlySongs("cello");
   if (!song) throw new Error("The synthetic library has no 大提琴 song.");

@@ -328,6 +328,21 @@ test.describe("the YouTube section's messages show where the button was pressed"
         });
       });
 
+      test("a message of two lines covers nothing at the end of the section", async ({ page }, testInfo) => {
+        const refusal = "YouTube 自動合輯會隨帳號變動；請貼單支影片或自己建立的播放清單連結";
+        await openYouTubeSection(page, testInfo, [refusal]);
+        await page.getByRole("textbox", { name: "YouTube 連結", exact: true }).fill("https://www.youtube.com/watch?list=RDsynthetic");
+        await page.getByRole("button", { name: "加入 YouTube 來源", exact: true }).click();
+        const message = page.getByRole("alert").filter({ hasText: refusal });
+        await expect(message).toBeVisible();
+        await page.locator(".youtube-messages").evaluate((element) => element.parentElement?.scrollIntoView({ block: "end" }));
+        const overlap = () => message.evaluate((element) => {
+          const card = element.closest(".youtube-messages")?.previousElementSibling;
+          return card ? Math.max(0, card.getBoundingClientRect().bottom - element.getBoundingClientRect().top) : null;
+        });
+        await expect.poll(overlap, "how far the message reaches over the card above it, in px").toBe(0);
+      });
+
       test("pairing and unpairing", async ({ page }, testInfo) => {
         await openYouTubeSection(page, testInfo, [library(video("single-vid1", "合成影片", songId())), library(video("single-vid1", "合成影片"))]);
         await page.getByRole("combobox", { name: "選擇要配對的 YouTube 影片", exact: true }).selectOption("single-vid1");

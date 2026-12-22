@@ -150,11 +150,11 @@ input[type="range"] { accent-color: var(--teal); }
 .speed-preserved span { margin-right: 6px; font-weight: 900; }
 
 .youtube-section { display: flex; flex-direction: column; gap: 12px; }
-/* The section's messages: at its end, and at the bottom of what is in view while its end is further down. The room is
-   always kept and taps go through, so a message coming or going moves nothing and blocks nothing. (The section is a
+/* The section's messages: at its end, and at the bottom of what is in view while its end is further down. The room, two
+   lines of text, is always kept and taps go through, so a message coming or going moves nothing and blocks nothing. (The section is a
    flex column because a grid item cannot stick outside its own row.) */
 .youtube-messages {
-  position: sticky; bottom: max(12px, env(safe-area-inset-bottom)); height: 40px;
+  position: sticky; bottom: max(12px, env(safe-area-inset-bottom)); height: 58px;
   display: grid; align-content: end; gap: 8px; pointer-events: none;
 }
 .youtube-messages .player-message { box-shadow: 0 8px 22px rgba(18, 45, 42, .28); }

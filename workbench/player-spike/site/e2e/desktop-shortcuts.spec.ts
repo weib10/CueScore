@@ -286,8 +286,8 @@ test("Escape closes only the help, and the metronome after it", async ({ page },
 
 test("typing in a text field triggers no shortcut", async ({ page }, testInfo) => {
   const { measure, bpm, loopA, beat, help, main } = await openDesktopPlayer(page, testInfo);
-  // The synthetic library has no video to search, so use the field for adding a YouTube link.
-  await page.locator(".youtube-section-toggle").click();
+  // The YouTube section is open already: the synthetic library has videos to pair.
+  await expect(page.locator(".youtube-section-toggle")).toHaveAttribute("aria-expanded", "true");
   const field = page.getByRole("textbox", { name: "YouTube 連結", exact: true });
   await expect(field).toBeVisible();
   await field.click();

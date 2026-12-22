@@ -50,7 +50,7 @@ READ_ONLY_SONGS = (
                 created_at="2026-01-02T00:00:00+00:00", baseline=True),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
                 created_at="2026-01-01T00:00:00+00:00"),
-    # The 大提琴 library holds this song alone, in a folder of its own (SYNTHETIC_FOLDERS).
+    # The 大提琴 library's one read-only song, in a folder of its own (SYNTHETIC_FOLDERS).
     FixtureSong("e2e0000000000002", "Synthetic Cello Study on Two Pages", pages=2, bpm=72,
                 created_at="2026-01-01T12:00:00+00:00", instrument="cello"),
 )
@@ -65,7 +65,12 @@ SCRATCH_PROJECTS = tuple(
     for browser in ("chromium", "webkit")
     for viewport in ("desktop", "ipad-landscape", "ipad-portrait", "phone")
 )
-SCRATCH_FLOWS = ("status-card", "status-player", "delete", "delete-cancel", "hold-still")
+SCRATCH_FLOWS = (
+    "status-card", "status-player", "delete", "delete-cancel", "hold-still",
+    "full-score", "shared-video", "shared-video-cello",
+)
+# The flows whose scratch songs are cello songs; the others' are Clarinet 3's.
+CELLO_FLOWS = frozenset({"full-score", "shared-video-cello"})
 
 # The folder flow changes folders.json, which the whole library shares, so it runs in
 # its own projects ("folders-<browser>-<viewport>", playwright.config.ts), one after
@@ -86,6 +91,7 @@ def scratch_songs() -> tuple[FixtureSong, ...]:
                 f"Synthetic Scratch Song - {flow} - {project}",
                 pages=1, bpm=90, created_at="2026-01-03T00:00:00+00:00",
                 flow=flow, project=project,
+                instrument="cello" if flow in CELLO_FLOWS else "clarinet3",
             ))
     return tuple(songs)
 
@@ -137,6 +143,26 @@ def folders_document() -> dict:
             song_id: folder.folder_id for folder in SYNTHETIC_FOLDERS for song_id in folder.songs
         },
     }
+
+
+def youtube_document() -> dict:
+    """youtube-library.json as the server writes it: one unpaired video per project for the shared-video flow.
+
+    The videos are listed with their titles already, because adding one asks YouTube for its title.
+    """
+    videos = {
+        f"e2eVideo-{number:02d}": f"Synthetic Video - {project}" for number, project in enumerate(SCRATCH_PROJECTS)
+    }
+    return {
+        "playlist": None,
+        "playlistVideoIds": [],
+        "standaloneVideoIds": list(videos),
+        "videos": {
+            video_id: {"videoId": video_id, "title": title, "songId": None, "segments": []}
+            for video_id, title in videos.items()
+        },
+    }
+
 
 PAGE_WIDTH = 900
 PAGE_HEIGHT = 1273
@@ -332,6 +358,9 @@ def main() -> int:
         write_song(library, song)
     (library / "folders.json").write_text(
         json.dumps(folders_document(), ensure_ascii=False, indent=2), encoding="utf-8")
+    # The server keeps this file beside the library, not in it.
+    (library.parent / "youtube-library.json").write_text(
+        json.dumps(youtube_document(), ensure_ascii=False, indent=2), encoding="utf-8")
     if args.summary:
         summary = {
             "songs": [
