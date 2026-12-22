@@ -25,6 +25,24 @@ files remain inside their package or `.dist-info` directories. This includes
 ONNX Runtime, NumPy, OpenCV, Pillow, RapidOCR, Requests, Shapely and their
 transitive dependencies.
 
+## PyMuPDF 2.3, fontTools 4.69.1
+
+- Purpose: reading the notes of a drawn (vector) score PDF.
+- Source: <https://github.com/pymupdf/PyMuPDF>, <https://github.com/fonttools/fonttools>
+- License: PyMuPDF and the MuPDF library in it under the GNU Affero General Public
+  License v3.0; fontTools under the MIT License.
+- Not part of a release. They are installed into an environment of their own from
+  `windows/pdf-reader-requirements.lock`, with NumPy and Pillow, and keep their license
+  files there.
+
+## Outlines of music signs
+
+- Purpose: telling which sign a character of a music font is, by its shape.
+- `vector_read/signs.json` holds single outlines from the fonts Bravura, Petaluma, Leland,
+  Leipzig and Gootville, in the form Verovio 6.4.0 ships them. It cannot be used as a font.
+- License: SIL Open Font License 1.1. Copyright notices and the license are in
+  `vector_read/SIGNS-LICENSE.txt`.
+
 ## PDF.js 6.2.108
 
 - Purpose: local rendering of the original score PDF in the browser.

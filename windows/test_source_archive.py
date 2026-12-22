@@ -37,6 +37,15 @@ class CorrespondingSourceTests(unittest.TestCase):
             self.assertEqual(source, (STAGE / runtime_name).read_bytes())
             self.assertEqual(hashlib.sha256(source).hexdigest(), entry['sha256'])
 
+    def test_package_files_match_the_release_and_manifest(self):
+        packages = json.loads(self.read('DEPLOYMENT.json'))['packageFiles']
+        self.assertIn('read_vector_part.py', packages)
+        for name, entry in packages.items():
+            self.assertNotIn('..', Path(name).parts)
+            source = self.read(entry['source'])
+            self.assertEqual(source, (STAGE / name).read_bytes(), name)
+            self.assertEqual(hashlib.sha256(source).hexdigest(), entry['sha256'], name)
+
     def test_archive_has_only_regular_relative_source_files(self):
         forbidden = {'access-control.json', 'youtube-library.json', '.env', 'credentials.json'}
         for member in self.archive.getmembers():

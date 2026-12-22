@@ -7,6 +7,7 @@ The Git repository is the authoritative source. Since 2026-11-23, development, t
 - Never copy runtime library, cache, YouTube settings or pairing credentials into source or releases.
 - Original PDFs are read-only. No private scores enter Git or uploads.
 - Never inspect, print, copy or edit access-control.json or other credentials.
+- A part whose PDF is drawn is read from the PDF (vector_read, a process of its own); only scans, full scores and PDFs it does not understand are recognized by homr. A failing reader must never cost an import.
 - Automatic recognition produces draft scores; the player allows switching between the real PDF/scan and the recognized MusicXML notation.
 - Only public synthetic fixtures belong in tests and source archives.
 - Trusted private networks only; no public hosting or Tailscale Funnel.
@@ -14,6 +15,7 @@ The Git repository is the authoritative source. Since 2026-11-23, development, t
 ## Source ownership
 
 - Canonical backend: workbench/player-spike/backend/server.py.
+- PDF reader: workbench/player-spike/backend/vector_read and read_vector_part.py. The service's own Python lacks its packages, so server.py never imports it.
 - Platform integration: windows/run-windows.py.
 - Frontend: workbench/player-spike/portable-src and site/app.
 - windows/server.py is a generated release copy; refresh it while packaging.

@@ -18,6 +18,7 @@ _SOURCE = _LISTS["source"]
 ROOT_FILES = frozenset(_SOURCE["rootFiles"])
 WINDOWS_FILES = frozenset(_LISTS["release"]["runtimeFiles"]) | frozenset(_SOURCE["windowsSourceOnly"])
 PLAYER_ROOT_FILES = frozenset(_SOURCE["playerRootFiles"])
+BACKEND_DATA_FILES = frozenset(_SOURCE["backendDataFiles"])
 SITE_ROOT_FILES = frozenset(_SOURCE["siteRootFiles"])
 SITE_DIRECTORY_SUFFIXES = {
     directory: frozenset(suffixes) for directory, suffixes in _SOURCE["siteDirectories"].items()
@@ -98,7 +99,10 @@ def allowed_source_path(relative: Path) -> bool:
         return player_parts[0] in PLAYER_ROOT_FILES
     section = player_parts[0]
     if section == "backend":
-        return relative.suffix in {".command", ".py", ".swift"}
+        return (
+            relative.suffix in {".command", ".py", ".swift"}
+            or Path(*player_parts[1:]).as_posix() in BACKEND_DATA_FILES
+        )
     if section == "desktop-app":
         return relative.suffix == ".applescript"
     if section == "docs":

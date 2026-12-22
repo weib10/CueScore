@@ -36,6 +36,7 @@ class PublicReleaseTests(unittest.TestCase):
             "server.py", "run-windows.py", "start-windows.cmd", "build-info.json", "tray-windows.ps1",
             "test_source_archive.py", "LICENSE", "使用說明.txt", "public-site/app.js", "public-site/app.css",
             "public-site/index.html", "public-site/pdf.worker.min.mjs", "public-site/cuescore-source.tar.gz",
+            "read_vector_part.py", "vector_read/read.py", "vector_read/signs.json",
         ):
             self.assertIn(required, release_audit.REQUIRED_FILES)
 
@@ -62,6 +63,7 @@ class PublicReleaseTests(unittest.TestCase):
         for extra in (
             "extra.py", "start-windows.ps1", "windows/server.py", "public-site/extra.js",
             "public-site/chunks/nested/app.js", "public-site/audio/notes.txt", "bin/tool.exe",
+            "vector_read/extra.py", "vector_read/nested/read.py",
         ):
             with self.subTest(extra=extra), tempfile.TemporaryDirectory(prefix="clarinet-release-") as directory:
                 root = Path(directory)

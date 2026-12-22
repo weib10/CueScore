@@ -43,7 +43,14 @@ cd ../../..
 
 獨立測試環境只需要 Python 的 pypdfium2 5.14.0 與 Pillow；測試不載入真實曲庫或 OMR 模型。
 完整辨識環境使用 windows/homr-requirements.lock，最後重新安裝 opencv-python==5.0.0.93，避免與 headless 套件共用檔案衝突。
+PDF 直讀的測試（test_vector_read.py）需要 PyMuPDF 和 fontTools；`-Python` 那個環境沒有時會跳過，用 `-PdfReaderPython <直讀環境的 python.exe>` 另外跑。
 PYTHONUTF8=1 必須在啟動辨識子程序時設定，轉接層同時明確指定 pipe 的 UTF-8。
+
+## 匯入分部譜：直讀與辨識
+
+排譜軟體匯出的 PDF 裡，音符本來就是字型和線條。匯入時先由 `read_vector_part.py`（`vector_read/`）直接讀出音符、速度、力度和小節框，不經過圖片辨識；掃描、總譜或看不懂的 PDF 才交給 homr。
+直讀讀不到、當掉或逾時都會改用 homr，不影響匯入；結果和沒把握的小節寫在曲目資料夾的 `clarinet3-reader.log`。
+它在自己的 Python 環境裡執行，位置是安裝目錄旁邊的 `pdf-reader-1`，安裝指令在 `windows/pdf-reader-requirements.lock` 開頭。沒有安裝時每首都用 homr，`/api/health` 的 `pdfReaderReady` 會是 false。
 
 ## 建置
 
@@ -63,7 +70,7 @@ Windows 整合由 windows/run-windows.py 提供；後端的 PDF 入口必須透�
 ## 部署邊界
 
 先完成測試，確認沒有正在辨識的曲目，再停止排程並備份應用檔。
-替換 server.py、run-windows.py、start-windows.cmd、build-info.json、測試與 public-site 應用資產，重新啟動並驗證版本。
+替換 server.py、run-windows.py、read_vector_part.py、vector_read/、start-windows.cmd、build-info.json、測試與 public-site 應用資產，重新啟動並驗證版本。
 啟動失敗須回復應用檔。保留 library、youtube-library.json、cache、access-control.json；不得讀取、複製或輸出配對憑證。
 所有原始 PDF 唯讀，任何樂譜不得放入原始碼版控或上傳。
 每首曲目的練習狀態（練習中、待練、不練了）記錄在曲庫 manifest.json，播放器顯示原始分部譜；網址加上 `?dev=1` 進入開發者模式，才能切換檢視辨識樂譜。

@@ -19,9 +19,11 @@ SITE_FILES = (
     | frozenset(_RELEASE["concatenatedSiteFiles"])
     | frozenset(_RELEASE["generatedSiteFiles"])
 )
+PACKAGE_FILES = frozenset(_RELEASE["packageFiles"])
 REQUIRED_FILES = (
     frozenset(_RELEASE["runtimeFiles"])
     | frozenset(_RELEASE["rootFiles"])
+    | PACKAGE_FILES
     | frozenset(f"public-site/{name}" for name in SITE_FILES)
 )
 # DEPLOYMENT.json and .release-output may be added next to a finished build.
@@ -39,6 +41,8 @@ FIXED_LOCAL_HOSTNAME = re.compile(r"\b[A-Za-z0-9-]+\.local(?::\d+)?\b")
 
 def _allowed(relative: Path) -> bool:
     parts = relative.parts
+    if relative.as_posix() in PACKAGE_FILES:
+        return True
     if len(parts) == 1:
         return relative.name in ROOT_FILES
     if parts[0] == "homr-runtime":

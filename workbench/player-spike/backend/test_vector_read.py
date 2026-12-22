@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Reads little scores drawn by vector_sheet.py. Needs the PDF reader's own Python: test-windows.ps1 -PdfReaderPython."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest import mock
+
+if not importlib.util.find_spec("pymupdf") or not importlib.util.find_spec("fontTools"):
+    raise unittest.SkipTest("PyMuPDF and fontTools are not in this Python; run these with the PDF reader's own")
+
+import pymupdf
+
+from vector_read.mxl import Writer
+from vector_read.read import read
+from vector_sheet import Sheet, spell
+
+TEST_ROOT = tempfile.TemporaryDirectory(prefix="clarinet-vector-read-")
+os.environ["CLARINET_ROOT"] = TEST_ROOT.name
+SPEC = importlib.util.spec_from_file_location("clarinet_vector_read_server_under_test", Path(__file__).with_name("server.py"))
+assert SPEC and SPEC.loader
+server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(server)
+
+
+class Reading(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def read(self, sheet: Sheet):
+        return read(sheet.save(self.dir / "part.pdf"))
+
+    def tune(self, signs: str = "smufl") -> Sheet:
+        """G major, 4/4: quarters, beamed eighths, a dotted half, rests, an F that the key sharpens."""
+        s = Sheet(signs)
+        s.staff(100)
+        s.sign("acc.sharp", 68, 8)
+        s.time(78, 4, 4)
+        s.note(100, 3), s.note(125, 8), s.sign("rest.quarter", 150, 4), s.note(175, 1)
+        s.bar(200)
+        a, b = s.note(210, 2, up=True), s.note(225, 3, up=True)
+        s.beam(a, b, 9.2)
+        s.note(250, 4, "half")
+        s.sign("dot", 260, 5)
+        s.bar(290)
+        s.note(300, -2), s.note(330, 10, "half"), s.sign("rest.eighth", 360, 4), s.note(385, 5, flag=1)
+        s.bar(420)
+        s.note(450, 4, "whole")
+        s.final()
+        return s
+
+    TUNE = ["A4/1 F#5/1 rest/1 F#4/1", "G4/0.5 A4/0.5 B4/3", "C4/1 A5/2 rest/0.5 C5/0.5", "B4/4"]
+
+
+class NotesTest(Reading):
+    def test_reads_a_tune_whatever_its_signs_are_made_of(self) -> None:
+        for signs in ("smufl", "unknown", "outlines"):  # codes that say what they are, codes that say nothing, no font at all
+            with self.subTest(signs):
+                score = self.read(self.tune(signs))
+                self.assertEqual(spell(score), self.TUNE)
+                self.assertEqual((score.kind, score.doubtful, score.issues), ("vector", [], []))
+
+    def test_a_page_stored_on_its_side_reads_the_same(self) -> None:
+        upright, turned = self.tune().doc, pymupdf.open()
+        page = turned.new_page(width=842, height=595)
+        page.show_pdf_page(page.rect, upright, 0, rotate=90)
+        page.set_rotation(90)
+        turned.save(self.dir / "turned.pdf")
+        self.assertEqual(spell(read(self.dir / "turned.pdf")), self.TUNE)
+
+    def test_a_tie_joins_and_a_slur_does_not(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 5, "half", up=False), s.note(180, 5, "half", up=False)
+        s.curve(107, 179, 6.3)
+        s.bar(250)
+        s.note(270, 5, "half", up=False), s.note(350, 6, "half", up=False)
+        s.curve(273, 353, 8.6)
+        s.final()
+        score = self.read(s)
+        self.assertEqual(spell(score), ["C5/2 ~C5/2", "C5/2 D5/2"])
+        self.assertEqual([len(e.slurs) for b in score.bars for e in b.events], [0, 0, 1, 1])
+
+    def test_a_long_rest_counts_its_bars_and_the_printed_number_is_checked(self) -> None:
+        def sheet(number: int) -> Sheet:
+            s = Sheet()
+            s.staff(100)
+            s.time(68, 4, 4)
+            s.page.draw_rect((110, 107.5, 250, 112.5), color=None, fill=(0, 0, 0))
+            s.sign("digit.8", 175, 10.5)
+            s.bar(300)
+            s.note(350, 4, "whole")
+            s.final()
+            s.staff(200)
+            s.text(50, 192, str(number), 8)
+            s.note(300, 4, "whole")
+            s.final()
+            return s
+        score = self.read(sheet(10))
+        self.assertEqual([(b.number, b.count) for b in score.bars], [(1, 8), (9, 1), (10, 1)])
+        self.assertEqual(score.doubtful, [])
+        score = self.read(sheet(11))
+        self.assertEqual([b.issues for b in score.bars], [[], [], ["the page says bar 11, counted 10"]])
+
+    def test_a_bar_that_does_not_add_up_is_pointed_out(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 4, "whole")
+        s.bar(150)
+        s.note(200, 3), s.note(250, 3), s.note(300, 3)
+        s.bar(350)
+        s.note(400, 4, "whole")
+        s.final()
+        self.assertEqual([b.issues for b in self.read(s).bars], [[], ["adds up to 3 of 4 quarters"], []])
+
+    def test_an_accidental_in_brackets_counts_and_an_unknown_sign_in_its_place_is_pointed_out(self) -> None:
+        def sheet(sign: str, x: float) -> Sheet:
+            s = Sheet("unknown")
+            s.staff(100)
+            s.time(68, 4, 4)
+            s.sign(sign, x, 4)
+            s.note(125, 4, "whole")
+            s.final()
+            return s
+        score = self.read(sheet("(flat)", 112))
+        self.assertEqual((spell(score), score.doubtful), (["Bb4/4"], []))
+        score = self.read(sheet("blob", 118))
+        self.assertEqual(spell(score), ["B4/4"])
+        self.assertRegex(score.bars[0].issues[0], "unknown sign in front of a note")
+
+    def test_small_notes_next_to_a_full_bar_of_rest_stay_silent(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        for x in (100, 150, 200, 250):
+            s.note(x, 3)
+        s.bar(300)
+        s.note(320, 8, "half", up=True, size=0.65), s.note(400, 8, "half", up=True, size=0.65)
+        s.final()
+        self.assertEqual(spell(self.read(s))[1], "cue F5/2 cue F5/2")
+
+
+class MarksTest(Reading):
+    def tempo(self, *words: str, signs: str = "smufl", at: float = 78, unit: str = "note.quarter"):
+        s = Sheet(signs)
+        s.staff(100)
+        s.time(78, 4, 4)
+        s.note(100, 4, "whole")
+        s.bar(250)
+        s.note(300, 4, "whole")
+        s.final()
+        x = at
+        for w in words:
+            if w == "NOTE":
+                s.at(unit, x + 1, 80, 0.7)
+                x += 7
+            else:
+                x = s.text(x, 80, w)
+        score = self.read(s)
+        return [(k, t.unit, t.count, t.bpm) for k, b in enumerate(score.bars) for t in b.tempos], score
+
+    def test_a_tempo_belongs_to_the_bar_its_line_of_text_begins_in(self) -> None:
+        self.assertEqual(self.tempo("NOTE", " = 96")[0], [(0, "quarter", 96, 96)])
+        self.assertEqual(self.tempo("Tempo di Marcia ", "NOTE", " = ca. 120", at=190)[0], [(0, "quarter", 120, 120)])
+        self.assertEqual(self.tempo("NOTE", "=120-126", at=262)[0], [(1, "quarter", 123, 123)])
+
+    def test_the_player_gets_quarter_notes_a_minute(self) -> None:
+        found, score = self.tempo("NOTE", " = 108", unit="note.half")
+        self.assertEqual(found, [(0, "half", 108, 216)])
+        Writer(score).write(self.dir / "out.musicxml", "x")
+        first = ET.parse(self.dir / "out.musicxml").getroot().find("part/measure")
+        self.assertEqual([e.tag for e in first if e.tag in ("direction", "note")], ["direction", "note"])
+        self.assertEqual((first.findtext("direction/direction-type/metronome/beat-unit"), first.findtext("direction/direction-type/metronome/per-minute"),
+                          first.find("direction/sound").get("tempo")), ("half", "108", "216"))
+
+    def test_a_tempo_whose_number_is_only_drawn_is_pointed_out(self) -> None:
+        found, score = self.tempo("NOTE", signs="outlines")
+        self.assertEqual(found, [])
+        self.assertIn("a tempo is printed here, its number could not be read", score.bars[0].issues)
+
+    def test_dynamic_letters_side_by_side_are_one_mark(self) -> None:
+        s = self.tune()
+        s.sign("dyn.m", 100, -6), s.sign("dyn.f", 107, -6), s.sign("dyn.p", 210, -6)
+        score = self.read(s)
+        self.assertEqual([[m for _, m in b.dynamics] for b in score.bars], [["mf"], ["p"], [], []])
+
+
+    def test_letters_hairpins_and_marks_around_the_notes(self) -> None:
+        s = self.tune()
+        s.page.draw_rect((203, 70, 217, 84), width=0.8)
+        s.text(206, 81, "A", 12)
+        s.sign("fermata", 147, 9.5)  # over the rest in bar 1
+        s.page.draw_line((211, 128), (260, 125), width=0.6), s.page.draw_line((211, 128), (260, 131), width=0.6)
+        s.page.draw_line((126, 91), (131, 91), width=0.6)  # a tenuto drawn as a stroke over the F
+        score = self.read(s)
+        self.assertEqual([b.rehearsals for b in score.bars], [[], ["A"], [], []])
+        self.assertEqual([[kind for _, kind, _ in b.wedges] for b in score.bars], [[], ["crescendo", "stop"], [], []])
+        self.assertEqual([e.marks for e in score.bars[0].events], [[], ["art.tenuto"], ["fermata"], []])
+        Writer(score).write(self.dir / "out.musicxml", "x")
+        measures = ET.parse(self.dir / "out.musicxml").getroot().findall("part/measure")
+        self.assertEqual([e.tag for m in measures[:2] for e in m.iter() if e.tag in ("tenuto", "fermata", "rehearsal", "wedge")],
+                         ["tenuto", "fermata", "rehearsal", "wedge", "wedge"])
+        self.assertEqual(spell(score), self.TUNE)
+
+
+class KindTest(Reading):
+    def test_a_scan_has_nothing_to_read(self) -> None:
+        picture = self.tune().page.get_pixmap(dpi=100)
+        doc = pymupdf.open()
+        doc.new_page().insert_image((0, 0, 595, 842), pixmap=picture)
+        doc.save(self.dir / "scan.pdf")
+        self.assertEqual(read(self.dir / "scan.pdf").kind, "scan")
+
+    def test_one_scanned_page_among_drawn_ones_is_not_passed_over(self) -> None:
+        s = self.tune()
+        picture = s.page.get_pixmap(dpi=60)
+        s.doc.new_page().insert_image((0, 0, 595, 842), pixmap=picture)
+        self.assertEqual(self.read(s).kind, "unclear")
+
+    def test_staves_that_sound_together_are_a_score(self) -> None:
+        s = self.tune()
+        s.staff(150)
+        s.note(300, 4, "whole")
+        s.final()
+        self.assertEqual(self.read(s).kind, "vector")
+        s.page.draw_line((50, 100), (50, 170), width=0.8)
+        self.assertEqual(self.read(s).kind, "score")
+
+
+class ImportTest(Reading):
+    """The whole way: the server, the reader as a process of its own, and the files a song ends up with."""
+
+    def song(self, pdf: Path) -> Path:
+        song = self.dir / "0123456789abcdef"
+        song.mkdir()
+        pdf.replace(song / "clarinet3-original.pdf")
+        server.atomic_json(song / "manifest.json", {"id": song.name, "title": "曲名 Tune", "instrument": "cello", "partPdf": "clarinet3-original.pdf", "status": "queued"})
+        return song
+
+    def process(self, song: Path, recognizer) -> dict:
+        with (mock.patch.object(server, "pdf_reader_python", lambda: Path(sys.executable)), mock.patch.object(server, "run_homr", recognizer),
+              mock.patch.object(server, "render_pdf", mock.Mock(return_value=["pages/page-1.png"]))):
+            server.process_song(song)
+        return server.load_manifest(song)
+
+    def test_a_drawn_part_becomes_a_song_without_the_recognizer(self) -> None:
+        song = self.song(self.tune().save(self.dir / "part.pdf"))
+        recognizer = mock.Mock()
+        manifest = self.process(song, recognizer)
+        recognizer.assert_not_called()
+        self.assertEqual((manifest["status"], manifest["error"], manifest["musicXml"], manifest["measureMap"]), ("review", None, "clarinet3.musicxml", "measure-map.json"))
+        root = ET.parse(song / "clarinet3.musicxml").getroot()
+        self.assertEqual((root.findtext("work/work-title"), root.findtext("part-list/score-part/part-name")), ("曲名 Tune", "Cello"))
+        boxes = json.loads((song / "measure-map.json").read_text(encoding="utf-8"))
+        self.assertEqual((boxes["source"], len(boxes["measures"]), len(root.findall("part/measure"))), ("pdf-vector-v1", 4, 4))
+        self.assertEqual(json.loads((song / "clarinet3-reader.log").read_text(encoding="utf-8")), {"kind": "vector", "bars": 4, "doubtful": [], "issues": []})
+
+    def test_a_damaged_pdf_goes_to_the_recognizer(self) -> None:
+        (self.dir / "part.pdf").write_bytes(b"%PDF-1.7 and nothing more")
+        song = self.song(self.dir / "part.pdf")
+        recognizer = mock.Mock(return_value=("clarinet3.musicxml", None))
+        self.assertEqual(self.process(song, recognizer)["status"], "review")
+        recognizer.assert_called_once()
+        self.assertIn("error", json.loads((song / "clarinet3-reader.log").read_text(encoding="utf-8")))
+
+
+if __name__ == "__main__":
+    unittest.main()

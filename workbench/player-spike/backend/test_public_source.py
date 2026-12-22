@@ -99,10 +99,24 @@ class PublicSourceTests(unittest.TestCase):
             self.assertTrue(source_audit.allowed_source_path(Path("windows", name)), name)
         copied = list(release["rootFiles"].values()) + list(release["siteFiles"].values())
         copied += [part for parts in release["concatenatedSiteFiles"].values() for part in parts]
+        copied += list(release["packageFiles"].values())
         for relative in copied:
             if "node_modules" in Path(relative).parts:
                 continue
             self.assertTrue(source_audit.allowed_source_path(Path(relative)), relative)
+
+    def test_every_file_of_the_pdf_reader_is_released(self) -> None:
+        # A module that is not listed would work here and be missing on the service's machine.
+        root = source_audit.RELEASE_FILES_PATH.parent
+        backend = root / "workbench/player-spike/backend"
+        found = {path.relative_to(root).as_posix() for path in [backend / "read_vector_part.py", *(backend / "vector_read").iterdir()] if path.is_file()}
+        self.assertEqual(found, set(RELEASE_FILES["release"]["packageFiles"].values()))
+
+    def test_only_the_named_data_files_may_sit_beside_the_backend(self) -> None:
+        backend = Path("workbench/player-spike/backend")
+        self.assertTrue(source_audit.allowed_source_path(backend / "vector_read/signs.json"))
+        for unlisted in ("notes.json", "vector_read/part.json", "vector_read/part.pdf"):
+            self.assertFalse(source_audit.allowed_source_path(backend / unlisted), unlisted)
 
     def test_every_site_stylesheet_is_joined_into_app_css(self) -> None:
         # A stylesheet that is not listed would pass the source allowlist but never reach app.css.

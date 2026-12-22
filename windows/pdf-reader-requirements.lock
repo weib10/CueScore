@@ -1,0 +1,15 @@
+# Packages of the PDF reader (read_vector_part.py), for Python 3.12 on 64-bit Windows.
+#
+# They go into an environment of their own beside the installation. Its name is
+# PDF_READER_RUNTIME in server.py; give it a new number whenever this list changes,
+# so that a release never meets packages it was not tested with:
+#
+#   python -m venv C:\CueScore\pdf-reader-1
+#   C:\CueScore\pdf-reader-1\Scripts\python.exe -m pip install --no-deps --require-hashes -r pdf-reader-requirements.lock
+#
+# --no-deps: the other packages PyMuPDF asks for serve features the reader does not use.
+# Without this environment every part is recognized from its pictures, as before.
+pymupdf==2.3 --hash=sha256:d6c767516bfe00c9b36edbd6f699f8a49638a1504bfeb07b46e248de15513bec
+fonttools==4.69.1 --hash=sha256:fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a
+numpy==2.5.5 --hash=sha256:919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30
+pillow==13.0.0 --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b

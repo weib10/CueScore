@@ -98,9 +98,14 @@ def main():
         runtime[name] = {'source': 'windows/' + name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
     for name, relative in release_files['rootFiles'].items():
         shutil.copyfile(source / relative, output / name)
+    packages = {}
+    for name, relative in release_files['packageFiles'].items():
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, output / name)
+        packages[name] = {'source': relative, 'sha256': hashlib.sha256((source / relative).read_bytes()).hexdigest()}
     assets = {p.relative_to(output).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in site.rglob('*') if p.is_file()}
-    manifest = {'version': version, 'platform': 'windows', 'runtimeFiles': runtime,
+    manifest = {'version': version, 'platform': 'windows', 'runtimeFiles': runtime, 'packageFiles': packages,
                 'publicAssets': assets, 'backendSource': 'workbench/player-spike/backend/server.py'}
     (source / 'DEPLOYMENT.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     sys.path.insert(0, str(player))

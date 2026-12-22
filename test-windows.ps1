@@ -1,4 +1,5 @@
-param([string]$Python = 'python')
+# -PdfReaderPython: the PDF reader's own Python (windows/pdf-reader-requirements.lock), when -Python lacks its packages
+param([string]$Python = 'python', [string]$PdfReaderPython = '')
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
@@ -11,6 +12,9 @@ Push-Location $PSScriptRoot
 try {
     Copy-Item -LiteralPath 'workbench/player-spike/backend/server.py' -Destination 'windows/server.py'
     Invoke-Checked $Python @('-B','-m','unittest','discover','-s','workbench/player-spike/backend','-p','test_*.py')
+    if ($PdfReaderPython) {
+        Invoke-Checked $PdfReaderPython @('-B','-m','unittest','discover','-s','workbench/player-spike/backend','-p','test_vector_read.py')
+    }
     $env:CUESCORE_ADAPTER_SOURCE = Join-Path $PSScriptRoot 'windows'
     Invoke-Checked $Python @('-B','windows/test_review_regressions.py')
     Invoke-Checked $Python @('-B','windows/test_windows_native.py')
