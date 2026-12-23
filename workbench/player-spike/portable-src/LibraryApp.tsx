@@ -409,7 +409,10 @@ export function LibraryApp() {
   const [pageEnd, setPageEnd] = useState("");
   const [importingBackgroundId, setImportingBackgroundId] = useState<string | null>(null);
   const [savingYouTube, setSavingYouTube] = useState(false);
+  /** The PC has answered with the library, or with "pair first". Until then nothing is known about its songs. */
   const [libraryLoaded, setLibraryLoaded] = useState(false);
+  /** Requests for the library that failed since the last one that worked; while there are any, it is asked again. */
+  const [failedLoads, setFailedLoads] = useState(0);
   const [openingSongId, setOpeningSongId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<{ songId: string; label: string } | null>(null);
   const [practiceFilter, setPracticeFilter] = useState<PracticeFilter>("all");
@@ -585,12 +588,15 @@ export function LibraryApp() {
         setPairingCode(null);
         setIpadUrl(null);
         setApiAvailable(true);
+        setFailedLoads(0);
+        setLibraryLoaded(true);
         return;
       }
       if (response.status === 503 && typeof data?.error === "string") {
         // The PC answers, but cannot read a file it needs right now: say which, and keep what is shown.
         setSongsError(data.error);
         setApiAvailable(true);
+        setFailedLoads((count) => count + 1);
         return;
       }
       if (!response.ok || !data || typeof data !== "object") throw new Error("API unavailable");
@@ -635,10 +641,11 @@ export function LibraryApp() {
       setYouTubeLibraryError(unreadableSettings);
       if (!unreadableSettings) setYouTubeLibrary(normalizeYouTubeLibrary(data.youtubeLibrary));
       setApiAvailable(true);
+      setFailedLoads(0);
+      setLibraryLoaded(true);
     } catch {
       setApiAvailable(false);
-    } finally {
-      setLibraryLoaded(true);
+      setFailedLoads((count) => count + 1);
     }
   }, [applyFolders]);
 
@@ -661,6 +668,12 @@ export function LibraryApp() {
   };
 
   useEffect(() => { void refreshSongs(); }, [refreshSongs]);
+  useEffect(() => {
+    if (!failedLoads) return;
+    // The first failure is often a passing one (the iPad's Wi-Fi waking up); after that the PC may be off for a while.
+    const timer = window.setTimeout(() => void refreshSongs(), failedLoads === 1 ? 1000 : 3000);
+    return () => window.clearTimeout(timer);
+  }, [failedLoads, refreshSongs]);
   useEffect(() => {
     if (!devMode) return;
     let cancelled = false;
@@ -1436,9 +1449,9 @@ export function LibraryApp() {
       />
 
       <section className="library-content">
-        {!libraryLoaded && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
-        {libraryLoaded && !apiAvailable && <div className="notice error" role="alert">曲庫服務尚未啟動。請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
-        {libraryLoaded && !pairingRequired && [songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
+        {!libraryLoaded && !failedLoads && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
+        {!apiAvailable && <div className="notice error" role="alert">連不上曲庫，正在自動重試。如果一直連不上，請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
+        {!pairingRequired && [songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
           <div className="notice error" role="alert" key={message}>{message}</div>
         ))}
         {error && (
@@ -1536,7 +1549,7 @@ export function LibraryApp() {
         )}
 
         {libraryLoaded && !pairingRequired && sections.length === 0 && <div className="song-grid">
-          {!songs.length && !songsError && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
+          {!songs.length && !songsError && apiAvailable && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
           {songs.length > 0 && !visibleSongs.length && (
             <LibraryNoMatchCard

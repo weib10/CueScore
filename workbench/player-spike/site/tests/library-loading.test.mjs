@@ -1751,8 +1751,87 @@ test("unreadable files: when the PC cannot read what it needs to answer, the pag
   await settled();
   const tree = library.rerender();
   assert.ok(alertWith(tree, "裝置配對設定檔暫時讀不到"));
-  assert.equal(findElement(tree, (node) => String(node.props?.children).startsWith("曲庫服務尚未啟動")), null);
+  assert.equal(findElement(tree, (node) => String(node.props?.children).startsWith("連不上曲庫")), null);
   assert.equal(findByText(tree, "私人曲庫目前是空的"), null);
+});
+
+/** Holds the page's timers of half a second and more; call the result to run them and get their delays. */
+function holdLongTimers(library) {
+  const timers = [];
+  library.fakeWindow.setTimeout = (callback, delay) => {
+    if (!(delay >= 500)) return setTimeout(callback, delay);
+    const timer = { callback, delay };
+    timers.push(timer);
+    return timer;
+  };
+  library.fakeWindow.clearTimeout = (timer) => {
+    if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1);
+    else clearTimeout(timer);
+  };
+  return async () => {
+    const due = timers.splice(0);
+    for (const { callback } of due) callback();
+    await settled();
+    return due.map(({ delay }) => delay);
+  };
+}
+
+for (const [problem, fail, says] of [
+  ["the PC cannot be reached", () => { throw new TypeError("Load failed"); }, "連不上曲庫"],
+  ["the PC cannot read its settings yet", () => jsonResponse({ error: "設定檔暫時讀不到" }, { ok: false, status: 503 }), "設定檔暫時讀不到"],
+]) {
+  test(`when the first request fails because ${problem}, the library is asked for again until it answers`, async () => {
+    let answering = false;
+    const library = await renderLibrary({
+      hash: "#song=song-1",
+      handleRequest: async (url) => {
+        if (String(url) !== "/api/songs") return textResponse("<score-partwise/>");
+        return answering ? jsonResponse({ songs: [reviewedSong], canWrite: true }) : fail();
+      },
+    });
+    const runTimers = holdLongTimers(library);
+    await settled();
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const tree = library.rerender();
+      assert.ok(findElement(tree, (node) => node.props?.role === "alert" && String(node.props.children).startsWith(says)), `says so (${attempt})`);
+      assert.equal(findByText(tree, "私人曲庫目前是空的"), null, "a library that did not answer is not called empty");
+      assert.equal(findByText(tree, "正在載入曲庫…"), null);
+      assert.equal(library.requests.filter(({ url }) => url === "/api/songs").length, attempt);
+      const [delay] = await runTimers();
+      assert.ok(delay <= 5000, `asks again after a moment (${delay})`);
+    }
+    answering = true;
+    library.rerender();
+    await runTimers();
+    const tree = library.rerender();
+    assert.equal(findElement(tree, (node) => node.props?.role === "alert"), null);
+    assert.deepEqual(cardTitlesIn(tree), [reviewedSong.title]);
+    await settledAfterPaint();
+    assert.equal(library.parsedSongs.length, 1, "the link the page was opened with still opens its song");
+    assert.deepEqual(await runTimers(), [], "once it has answered, it is not asked again");
+  });
+}
+
+test("a library that stops answering keeps its songs on screen and is asked again", async () => {
+  let failing = false;
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) !== "/api/songs") return textResponse("<score/>");
+      if (failing) throw new TypeError("Load failed");
+      return jsonResponse({ songs: [reviewedSong], canWrite: true });
+    },
+  });
+  await settled();
+  assert.deepEqual(cardTitlesIn(library.rerender()), [reviewedSong.title]);
+  failing = true;
+  const runTimers = holdLongTimers(library);
+  let tree = await visitPlayer(library);
+  assert.ok(findElement(tree, (node) => node.props?.role === "alert" && String(node.props.children).startsWith("連不上曲庫")));
+  assert.deepEqual(cardTitlesIn(tree), [reviewedSong.title]);
+  failing = false;
+  await runTimers();
+  tree = library.rerender();
+  assert.equal(findElement(tree, (node) => node.props?.role === "alert"), null, "the message leaves by itself");
 });
 
 test("unreadable files: a library whose songs cannot be read is not called empty", async () => {
