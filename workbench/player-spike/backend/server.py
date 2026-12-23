@@ -5404,7 +5404,8 @@ def queue_song_processing(project: Path, **updates: Any) -> dict[str, Any]:
     """Mark a song as waiting and start its job, both or neither.
 
     The song's last job may have written its final status and still be on its way out: that one is waited
-    for. Marking the song first would leave it waiting for a job that never comes.
+    for. Marking the song first would leave it waiting for a job that never comes. Another request may have
+    started, or even finished, a recognition meanwhile, so whether this one is still wanted is decided last.
     """
     with PROCESSING_JOBS_LOCK:
         ending = PROCESSING_JOBS.get(project.name)
@@ -5415,6 +5416,8 @@ def queue_song_processing(project: Path, **updates: Any) -> dict[str, Any]:
             if project.name in PROCESSING_JOBS:
                 raise RuntimeError("曲目仍在處理中，請稍後再試")
         previous = load_manifest(project)
+        if previous.get("musicXml") and previous.get("status") not in {"error", "cancelled"}:
+            raise RuntimeError("這首已經辨識完成。重新辨識會蓋掉校正過的樂譜，所以不能重新辨識")
         queued = save_manifest(project, status="queued", error=None, **updates)
         try:
             start_song_processing(project)
@@ -6357,7 +6360,8 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
             if action == "cancel":
-                manifest = normalize_manifest(project, load_manifest(project))
+                with MANIFEST_LOCK:  # a song being queued right now has its job once this is free
+                    manifest = normalize_manifest(project, load_manifest(project))
                 if manifest.get("status") not in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "這份樂譜目前沒有在辨識"}, HTTPStatus.CONFLICT)
                     return
@@ -6384,15 +6388,13 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 if manifest.get("status") in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "曲目仍在處理中"}, HTTPStatus.CONFLICT)
                     return
-                if manifest.get("musicXml") and manifest.get("status") not in {"error", "cancelled"}:
-                    self.json_response(
-                        {"error": "這首已經辨識完成。重新辨識會蓋掉校正過的樂譜，所以不能重新辨識"}, HTTPStatus.CONFLICT,
-                    )
-                    return
                 try:
                     queued = queue_song_processing(
                         project, statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
                     )
+                except FileNotFoundError:
+                    self.json_response({"error": "找不到曲目"}, HTTPStatus.NOT_FOUND)
+                    return
                 except RuntimeError as error:
                     self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
                     return

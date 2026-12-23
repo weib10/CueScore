@@ -283,6 +283,71 @@ class RecognitionActionTests(test_folders.ImportTestCase):
         self.assertEqual(status, 202, payload)
         self.wait_for(self.song_id, "review")
 
+    def post_in_background(self, action: str) -> tuple[threading.Thread, list[int]]:
+        answers: list[int] = []
+        thread = threading.Thread(target=lambda: answers.append(self.post(f"/api/songs/{self.song}/{action}")[0]))
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(self.release.set)
+        thread.start()
+        return thread, answers
+
+    def hold_once(self, name: str) -> threading.Event:
+        """Make the first call of a server function wait for `release`; the event says that it has got there."""
+        reached, real = threading.Event(), getattr(self.app, name)
+
+        def held(*args: object, **kwargs: object) -> object:
+            if not reached.is_set():
+                reached.set()
+                self.release.wait(10)
+            return real(*args, **kwargs)
+
+        patcher = mock.patch.object(self.app, name, side_effect=held)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return reached
+
+    def test_of_two_retries_only_one_recognizes_the_song(self) -> None:
+        self.set_manifest(self.song, status="cancelled", musicXml=None)
+        recognize = self.recognize_at_once()
+        reached = self.hold_once("queue_song_processing")
+        first, answers = self.post_in_background("retry-song")
+        self.assertTrue(reached.wait(5))
+        self.assertEqual(self.post(f"/api/songs/{self.song}/retry-song")[0], 202)
+        self.wait_for(self.song, "review")
+        self.release.set()
+        first.join(10)
+        self.assertEqual(answers, [409])
+        self.assertEqual(recognize.call_count, 1)
+
+    def test_a_cancel_while_the_job_is_being_started_cancels_it(self) -> None:
+        self.set_manifest(self.song, status="error", musicXml=None)
+
+        def recognize(project: Path, job: object) -> None:
+            stopped = job.cancelled.wait(1)
+            self.app.save_manifest(project, status="cancelled" if stopped else "review")
+
+        with mock.patch.object(self.app, "process_song", side_effect=recognize):
+            reached = self.hold_once("start_song_processing")
+            retry, _ = self.post_in_background("retry-song")
+            self.assertTrue(reached.wait(5))
+            cancel, answers = self.post_in_background("cancel")
+            time.sleep(.2)
+            self.release.set()
+            retry.join(10)
+            cancel.join(10)
+            self.wait_for(self.song, "cancelled")
+        self.assertEqual(answers, [200])
+
+    def test_a_retry_of_a_song_that_was_deleted_meanwhile_is_answered(self) -> None:
+        self.set_manifest(self.song, status="error", musicXml=None)
+        reached = self.hold_once("queue_song_processing")
+        retry, answers = self.post_in_background("retry-song")
+        self.assertTrue(reached.wait(5))
+        self.assertEqual(self.post(f"/api/songs/{self.song}/delete")[0], 200)
+        self.release.set()
+        retry.join(10)
+        self.assertEqual(answers, [404])
+
     def test_cancelling_a_song_whose_job_is_gone_ends_the_waiting(self) -> None:
         self.set_manifest(self.song, status="queued", musicXml=None)
         status, payload = self.post(f"/api/songs/{self.song}/cancel")
