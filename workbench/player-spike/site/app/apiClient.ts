@@ -84,8 +84,14 @@ export function apiErrorMessage(result: ApiResult<ApiErrorBody>, fallback: strin
 /** GET /api/health: server health, and which build is running (appVersion, appCommit). */
 export const fetchHealth = <T>() => requestJson<T>("/api/health", { cache: "no-store" });
 
-/** GET /api/songs: the library listing. */
-export const fetchSongs = <T>() => requestJson<T>("/api/songs", { cache: "no-store" });
+/** The library takes well under a second; without an answer after this long the connection is taken for dead. */
+const LIBRARY_ANSWER_MS = 15_000;
+
+/** GET /api/songs: the library listing. A browser itself gives up on a dead connection only after a minute or so. */
+export const fetchSongs = <T>() => requestJson<T>("/api/songs", {
+  cache: "no-store",
+  ...(typeof AbortSignal === "undefined" ? {} : { signal: AbortSignal.timeout(LIBRARY_ANSWER_MS) }),
+});
 
 /** POST /api/pair: pair this device using the 6-digit code. */
 export const postPair = <T>(code: string) => postJson<T>("/api/pair", { code });

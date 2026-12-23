@@ -8,7 +8,7 @@ const apiClientSourceUrl = new URL("../app/apiClient.ts", import.meta.url);
 
 // Load the real apiClient into a vm context whose `fetch` records each call and
 // answers with whatever the test queues.
-async function loadApiClient() {
+async function loadApiClient(globals = {}) {
   const calls = [];
   const replies = [];
   const context = vm.createContext({
@@ -18,6 +18,7 @@ async function loadApiClient() {
       if (reply instanceof Error) return Promise.reject(reply);
       return Promise.resolve(reply);
     },
+    ...globals,
   });
   const source = await readFile(apiClientSourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {
@@ -73,6 +74,21 @@ test("fetchSongs: GET /api/songs with cache no-store", async () => {
   assert.equal(result.ok, true);
   assert.equal(result.status, 200);
   assert.deepEqual(plain(result.data), { songs: [], canWrite: true });
+});
+
+test("the library listing gives up when no answer comes, long before the browser would; what changes something waits", async () => {
+  const limits = [];
+  const { api, calls, replies } = await loadApiClient({
+    AbortSignal: { timeout: (ms) => { limits.push(ms); return { ms }; } },
+  });
+  replies.push(jsonReply({ songs: [] }), jsonReply({ ok: true }), jsonReply({}));
+  await api.fetchSongs();
+  assert.deepEqual(limits, [15_000]);
+  assert.deepEqual(calls[0].init.signal, { ms: 15_000 });
+  await api.postPracticeStatus("song-1", "todo");
+  await api.postImport(new FormData(), "clarinet3");
+  assert.deepEqual(limits, [15_000], "an import can take minutes, and giving up on a change leaves it unknown");
+  assert.equal(calls[1].init.signal, undefined);
 });
 
 test("fetchHealth: GET /api/health with cache no-store", async () => {
