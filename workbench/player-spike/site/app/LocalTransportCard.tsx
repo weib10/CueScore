@@ -2,6 +2,9 @@ import { formatSeconds } from "./formatTime";
 import { usePlayheadBeat, type PlayheadBeat } from "./playheadBeat";
 import type { MeasureOccurrence } from "./testSong";
 
+/** The last press on 「這小節怪怪的」: which measures it named, and whether the server has kept it. */
+export type ReportPress = { measures: string; state: "sending" | "kept" | "lost" };
+
 type LocalTransportCardProps = {
   idPrefix: string;
   /** The part being practised, shown under the measure number on the first pass. */
@@ -19,6 +22,9 @@ type LocalTransportCardProps = {
   onPreviousMeasure: () => void;
   onNextMeasure: () => void;
   onTogglePlay: () => Promise<void>;
+  /** Left out where the device may not write to the library: then there is no button. */
+  onReport?: () => void;
+  reportPress: ReportPress | null;
 };
 
 /** The time at the playhead: its text changes once a second, and only then is it drawn again. */
@@ -32,7 +38,15 @@ export function PositionSlider({ idPrefix, playhead, totalBeats, onSeek }: Pick<
   return <input id={`${idPrefix}-score-timeline`} name="scoreBeat" className="timeline-slider" type="range" min="0" max={totalBeats} step=".02" value={beat} onChange={(event) => onSeek(Number(event.target.value))} aria-label="樂譜播放位置" />;
 }
 
-/** Score playback: current measure, time, position slider and the transport buttons. Holds no state. */
+/** The card's one line of news, with its class. A press on 「這小節怪怪的」 is answered here, so that nothing moves for it. */
+function statusLine({ reportPress, audioLoading, pendingPlay, audioReady }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady">) {
+  if (reportPress?.state === "kept") return ["is-ready", `記下了：${reportPress.measures}`];
+  if (reportPress?.state === "lost") return ["is-lost", "沒記到，請再按一次"];
+  if (audioLoading) return ["is-loading", pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"];
+  return audioReady ? ["is-ready", "樂譜聲音已啟動"] : ["", "聲音已準備好，按 ▶ 開始"];
+}
+
+/** Score playback: current measure, time, position slider, the transport buttons and 「這小節怪怪的」. Holds no state. */
 export function LocalTransportCard({
   idPrefix,
   partLabel,
@@ -48,10 +62,14 @@ export function LocalTransportCard({
   onPreviousMeasure,
   onNextMeasure,
   onTogglePlay,
+  onReport,
+  reportPress,
 }: LocalTransportCardProps) {
+  const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady });
   return (
     <section className="now-card local-transport-card">
       <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
+      {onReport && <button type="button" className="quiet-button report-button" onClick={onReport} aria-busy={reportPress?.state === "sending"}>這小節怪怪的</button>}
       <div className="time-readout">
         <ElapsedTime playhead={playhead} secondsAt={secondsAt} />
         <span>/ {formatSeconds(secondsAt(totalBeats))}</span>
@@ -71,9 +89,7 @@ export function LocalTransportCard({
         >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <button type="button" onClick={onNextMeasure} aria-label="下一小節">+1</button>
       </div>
-      <div className={`audio-status${audioLoading ? " is-loading" : audioReady ? " is-ready" : ""}`} role="status"><span />{audioLoading
-        ? pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"
-        : audioReady ? "樂譜聲音已啟動" : "聲音已準備好，按 ▶ 開始"}</div>
+      <div className={`audio-status ${status}`} role="status"><span />{statusText}</div>
     </section>
   );
 }

@@ -54,6 +54,7 @@ test("exports one function per endpoint and nothing else", async () => {
     "postImportBackground",
     "postPair",
     "postPracticeStatus",
+    "postReport",
     "postRetrySong",
     "postSelectPart",
     "postSongAction",
@@ -254,6 +255,15 @@ test("postPracticeStatus: POST /api/songs/<id>/practice with a JSON status", asy
     headers: JSON_HEADERS,
     body: JSON.stringify({ practiceStatus: "practicing" }),
   });
+});
+
+test("postReport: POST /api/songs/<id>/report; without an answer the press counts as not kept, soon enough to press again", async () => {
+  const { api, calls, replies } = await loadApiClient({ AbortSignal: { timeout: (ms) => ({ ms }) } });
+  replies.push(jsonReply({}));
+  const report = { measures: [5, 6], measureIds: ["measure-4", "measure-5"], pass: 1, playing: true, led: "score", bpm: 80, partVolume: 1, backgroundVolume: .7 };
+  await api.postReport("song-1", report);
+  assert.equal(calls[0].url, "/api/songs/song-1/report");
+  assert.deepEqual(plain(calls[0].init), { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(report), signal: { ms: 15_000 } });
 });
 
 test("postRetrySong: bare POST /api/songs/<id>/retry-song", async () => {

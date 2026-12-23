@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { MeasureReport } from "./apiClient";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
 import { DevBuildStamp } from "./DevBuildStamp";
@@ -8,10 +9,12 @@ import type { DevBuild } from "./DevBuildStamp";
 import { DevComparePanel } from "./DevComparePanel";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
+import { createHeardMeasures, measuresText } from "./heardMeasures";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { INSTRUMENTS, type InstrumentId } from "./instruments";
 import { LocalTransportCard } from "./LocalTransportCard";
+import type { ReportPress } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
 import { measureBoxes, printedNumbers, type DevBoxLayer } from "./measureBoxes";
 import {
@@ -102,6 +105,8 @@ type PracticePlayerProps = {
   practiceStatus?: PracticeStatus;
   savingPracticeStatus?: boolean;
   onPracticeStatusChange?: (status: PracticeStatus) => Promise<void> | void;
+  /** Keep a press on 「這小節怪怪的」; answers whether it was kept. */
+  onReport?: (report: MeasureReport) => Promise<boolean>;
   youtubeLibrary?: YouTubeLibrary;
   /** Why the YouTube settings cannot be read, if they cannot; youtubeLibrary is then what was known before. */
   youtubeLibraryError?: string;
@@ -235,6 +240,7 @@ export function PracticePlayer({
   practiceStatus,
   savingPracticeStatus = false,
   onPracticeStatusChange,
+  onReport,
   youtubeLibrary = emptyLibrary,
   youtubeLibraryError = "",
   otherInstrumentSongIds = noSongIds,
@@ -262,6 +268,7 @@ export function PracticePlayer({
   const localPlayingRef = useRef(false);
   const youtubePlayingRef = useRef(false);
   const [playhead] = useState(createPlayheadBeat);
+  const [heard] = useState(createHeardMeasures);
   const loopRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
   const speedRef = useRef(1);
   const playlistSyncRef = useRef("");
@@ -337,6 +344,7 @@ export function PracticePlayer({
   const [youtubeError, setYouTubeError] = useState("");
   const [youtubeNotice, setYouTubeNotice] = useState("");
   const [practiceStatusError, setPracticeStatusError] = useState("");
+  const [reportPress, setReportPress] = useState<ReportPress | null>(null);
   const [youtubeSourceUrl, setYouTubeSourceUrl] = useState("");
   const [liveVideoTitle, setLiveVideoTitle] = useState("");
   const [youtubeQuery, setYouTubeQuery] = useState("");
@@ -543,6 +551,13 @@ export function PracticePlayer({
     return () => window.clearTimeout(timeoutId);
   }, [youtubeNotice]);
 
+  // What was kept is said for a moment. That it was not stays until the next press.
+  useEffect(() => {
+    if (reportPress?.state !== "kept") return;
+    const timeoutId = window.setTimeout(() => setReportPress(null), 6_000);
+    return () => window.clearTimeout(timeoutId);
+  }, [reportPress]);
+
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
@@ -629,8 +644,9 @@ export function PracticePlayer({
       return;
     }
     playhead.set(beat);
+    heard.sounding(occurrenceAt(beat), performance.now());
     frameRef.current = requestAnimationFrame(tick);
-  }, [playhead, song.totalBeats]);
+  }, [heard, occurrenceAt, playhead, song.totalBeats]);
 
   const stopLocalPlayback = useCallback(() => {
     scorePlayRequest.current++;
@@ -672,8 +688,9 @@ export function PracticePlayer({
     if (!await startEngineAt(playhead.get())) return;
     localPlayingRef.current = true;
     setLocalPlaying(true);
+    heard.start(performance.now());
     frameRef.current = requestAnimationFrame(animate);
-  }, [animate, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
+  }, [animate, heard, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
 
   useEffect(() => {
     if (audioLoading || !pendingPlay || !pendingPlayRef.current || localPlayingRef.current) return;
@@ -685,10 +702,11 @@ export function PracticePlayer({
   const seekToBeat = useCallback((beat: number) => {
     const bounded = Math.max(0, Math.min(Math.max(0, song.totalBeats - .001), beat));
     playhead.set(bounded);
+    heard.moved();
     if (localPlayingRef.current) {
       void startEngineAt(bounded);
     }
-  }, [playhead, song.totalBeats, startEngineAt]);
+  }, [heard, playhead, song.totalBeats, startEngineAt]);
 
   const stepPrevMeasure = useCallback(() => {
     if (!timeline.length) return;
@@ -1042,6 +1060,26 @@ export function PracticePlayer({
     });
   };
 
+  const reportMeasures = async () => {
+    if (!onReport) return;
+    const measures = heard.justHeard(currentOccurrence);
+    const numbers = measures.map((measure) => measure.printedNumber);
+    const press: ReportPress = { measures: measuresText(numbers), state: "sending" };
+    setReportPress(press);
+    const kept = await onReport({
+      measures: numbers,
+      measureIds: measures.map((measure) => measure.printedMeasureId),
+      pass: measures[measures.length - 1].pass,
+      playing: localPlaying || youtubePlaying,
+      led: youtubePlaying && !localPlaying ? "video" : "score",
+      bpm: playbackBpm,
+      partVolume,
+      backgroundVolume,
+    });
+    // The line speaks of the last press only.
+    setReportPress((shown) => (shown === press ? { ...press, state: kept ? "kept" : "lost" } : shown));
+  };
+
   const changeDisplayMode = (mode: DisplayMode) => {
     setDisplayModeChoice(mode);
     saveSettings({ displayMode: mode });
@@ -1386,6 +1424,8 @@ export function PracticePlayer({
             onPreviousMeasure={stepPrevMeasure}
             onNextMeasure={stepNextMeasure}
             onTogglePlay={toggleLocalPlayback}
+            onReport={canManageLibrary && onReport ? () => void reportMeasures() : undefined}
+            reportPress={reportPress}
           />
 
           {practiceStatusError && <div className="player-message error" role="alert">{practiceStatusError}</div>}

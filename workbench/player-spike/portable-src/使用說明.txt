@@ -19,6 +19,7 @@ CueScore（Windows PC 與 iPad 共用）
 7. 搜尋框打曲名即可篩選（不分大小寫、全形半形），會和資料夾、練習狀態一起套用；在某個資料夾找不到時，可按「在全部資料夾找」。
 8. 總譜伴奏需手動匯入相同版本的 MusicXML（.musicxml、.xml、.mxl；在曲目的「⋯」選單點「加入總譜」），並選出自己的聲部（Clarinet 3 或大提琴），播放時伴奏不會重複它。
 9. YouTube 僅儲存連結與配對，需要網路；PDF 不會上傳到 YouTube。
+10. 聽到哪一小節怪怪的，按一下「樂譜播放」裡的「這小節怪怪的」（iPad 與手機在「控制」的「混音」分頁）：曲名和剛剛聽到的幾小節會記在這台 PC，讓維護的人查。先暫停再按也可以；要指定某一小節，先點譜上那一小節再按。
 
 停止與恢復服務
 CueScore 畫面上沒有停止服務的按鈕。要停止，請在 PC 的工作排程器選 CueScore Player 並按「結束」，或在 PowerShell 執行 Stop-ScheduledTask 'CueScore Player'；所有裝置都會中斷連線。
@@ -27,5 +28,5 @@ PowerShell 也可執行 Start-ScheduledTask 'CueScore Player'。
 
 資料
 曲庫位於 C:\CueScore\單簧管練習室\library，後續維護來源位於 C:\CueScore\source。
-原始 PDF、曲庫（含資料夾設定 library\folders.json）、YouTube 設定與配對憑證不會因程式更新而被清除。
+原始 PDF、曲庫（含資料夾設定 library\folders.json、「這小節怪怪的」的紀錄 library\reports.jsonl）、YouTube 設定與配對憑證不會因程式更新而被清除。
 授權 AGPL-3.0-only，無擔保；完整來源可從曲庫頁尾下載。

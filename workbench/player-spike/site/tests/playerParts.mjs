@@ -18,6 +18,7 @@ export const playerPartFiles = [
   "playerShortcuts.ts",
   "measureBoxes.ts",
   "measureCompare.ts",
+  "heardMeasures.ts",
   "PlayheadLine.tsx",
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",

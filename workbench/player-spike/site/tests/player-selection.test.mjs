@@ -45,6 +45,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
   }).outputText;
   const storedValues = new Map();
   const listeners = new Map();
+  const clock = { now: 0, nextFrame: null };
   let nextTimeoutId = 1;
   const pendingTimeouts = new Map();
   const fakeSetTimeout = (fn, delay = 0) => {
@@ -83,8 +84,8 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
       getItem: (key) => storedValues.get(key) ?? null,
       setItem: (key, value) => storedValues.set(key, value),
     },
-    performance: { now: () => 0 },
-    requestAnimationFrame: () => 1,
+    performance: { now: () => clock.now },
+    requestAnimationFrame: (draw) => { clock.nextFrame = draw; return 1; },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
   });
@@ -126,7 +127,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
 
     setVolumes() {}
     async play() { this.playCalls += 1; }
-    currentBeat() { return 0; }
+    currentBeat() { return this.beat ?? 0; }
     stop() { this.stopCalls += 1; }
     dispose() { this.stop(); }
   }
@@ -213,6 +214,12 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
   };
   return {
     audioEngines,
+    /** The score sounds on to `beat`, `seconds` later, and the page draws a frame. */
+    playOn: (beat, seconds) => {
+      sharedAudioEngine.beat = beat;
+      clock.now += seconds * 1000;
+      clock.nextFrame();
+    },
     metronomeEngines,
     metronomeType,
     releaseMetronome: () => releaseMetronome(),
@@ -1321,4 +1328,109 @@ test("a11y: toggle buttons expose aria-pressed and every input/select has determ
   const sourceTree = sourceRendered.rerender();
   const sourceInput = findElement(sourceTree, (node) => node.type === "input" && node.props.type === "url");
   assert.ok(sourceInput?.props?.id && sourceInput?.props?.name, "source URL input must have id and name");
+});
+
+/** A player of eight four-beat measures on a device that may write; `answers` are the server's: kept or not. */
+async function renderForReports({ answers = [], ...props } = {}) {
+  const reports = [];
+  const rendered = await renderPracticePlayer({
+    data: {
+      song: { songId: "song", title: "合成曲", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 32, pdfUrl: "/score.pdf" },
+      timeline: Array.from({ length: 8 }, (_, index) => ({
+        occurrenceId: `play-${index}`, printedMeasureId: `measure-${index}`, printedNumber: index + 1, startBeat: index * 4, endBeat: index * 4 + 4, pass: 1,
+      })),
+      measureRects: [], partEvents: [], backgroundEvents: [], metronomeEvents: [],
+    },
+    canManageLibrary: true,
+    onReport: async (report) => { reports.push(JSON.parse(JSON.stringify(report))); return answers.shift() ?? true; },
+    ...props,
+  });
+  const button = () => findElement(rendered.rerender(), (node) => node.type === "button" && node.props.children === "這小節怪怪的");
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    ...rendered,
+    reports,
+    button,
+    press: async () => { button().props.onClick(); await settle(); },
+    line: () => findElement(rendered.rerender(), (node) => String(node.props?.className).startsWith("audio-status")).props.children[1],
+    togglePlay: async () => {
+      findElement(rendered.rerender(), (node) => String(node.props?.className).startsWith("play-button")).props.onClick();
+      await settle();
+    },
+    moveTo: (beat) => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置").props.onChange({ target: { value: String(beat) } }),
+  };
+}
+
+test("這小節怪怪的 while stopped: one press keeps the measure the playhead was put on, and the card says so for a moment", async () => {
+  const player = await renderForReports();
+  const usual = player.line();
+  player.moveTo(17);
+  await player.press();
+  assert.deepEqual(player.reports, [{
+    measures: [5], measureIds: ["measure-4"], pass: 1, playing: false, led: "score", bpm: 80, partVolume: 1, backgroundVolume: .7,
+  }]);
+  assert.equal(player.line(), "記下了：第 5 小節");
+  player.flushTimeouts();
+  assert.equal(player.line(), usual);
+});
+
+test("這小節怪怪的 while it plays names what has just sounded; after stopping too, until the playhead is moved", async () => {
+  const player = await renderForReports();
+  await player.togglePlay();
+  for (const [beat, seconds] of [[0, 0], [3.9, 3], [4, 0], [7.9, 3], [8, 0], [9, 1]]) player.playOn(beat, seconds);
+  await player.press();
+  assert.equal(player.line(), "記下了：第 1–3 小節");
+  assert.deepEqual([player.reports[0].measures, player.reports[0].playing], [[1, 2, 3], true]);
+
+  for (const [beat, seconds] of [[11.9, 2], [12, 0], [14, 2.5]]) player.playOn(beat, seconds);
+  await player.togglePlay();
+  await player.press();
+  assert.deepEqual([player.reports[1].measures, player.reports[1].playing], [[2, 3, 4], false], "measure 1 sounded more than eight seconds before");
+
+  player.moveTo(24);
+  await player.press();
+  assert.deepEqual(player.reports[2].measures, [7]);
+});
+
+test("這小節怪怪的 at the end of the score, with the playhead back at the start, names the last measures", async () => {
+  const player = await renderForReports();
+  player.moveTo(24);
+  await player.togglePlay();
+  for (const [beat, seconds] of [[24, 0], [27.9, 3], [28, 0], [31.9, 3], [32, .1]]) player.playOn(beat, seconds);
+  assert.equal(findElement(player.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置").props.value, 0);
+  await player.press();
+  assert.deepEqual(player.reports[0].measures, [7, 8]);
+});
+
+test("這小節怪怪的 that is not kept says so until the next press", async () => {
+  const player = await renderForReports({ answers: [false, true] });
+  const usual = player.line();
+  await player.press();
+  assert.equal(player.line(), "沒記到，請再按一次");
+  player.flushTimeouts();
+  assert.equal(player.line(), "沒記到，請再按一次");
+  player.button().props.onClick();
+  assert.equal(player.line(), usual, "pressed again: no longer true");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.line(), "記下了：第 1 小節");
+});
+
+test("這小節怪怪的 while a video plays says so; the measures are the ones the score sounded last", async () => {
+  const video = { videoId: "video", songId: "song", title: "合成影片", segments: [] };
+  const player = await renderForReports({
+    selectedVideoId: "video",
+    youtubeLibrary: { playlist: null, playlistVideoIds: [], standaloneVideoIds: ["video"], videos: { video } },
+  });
+  await player.togglePlay();
+  for (const [beat, seconds] of [[0, 0], [3.9, 3], [4, 0], [6, 1]]) player.playOn(beat, seconds);
+  await player.togglePlay();
+  const youtube = findElement(player.rerender(), (node) => node.type === player.youtubePlayerType);
+  youtube.props.onState(1);
+  await player.press();
+  assert.deepEqual([player.reports[0].measures, player.reports[0].playing, player.reports[0].led], [[1, 2], true, "video"]);
+});
+
+test("這小節怪怪的 is not offered where the device may not write to the library", async () => {
+  const player = await renderForReports({ canManageLibrary: false });
+  assert.equal(player.button(), null);
 });

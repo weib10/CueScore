@@ -77,10 +77,13 @@
 .youtube-player-shell iframe, .youtube-frame { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; min-width: 200px; min-height: 200px; border: 0; }
 .youtube-card small { padding: 0 4px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .now-card { padding: 16px; display: grid; grid-template-columns: 1fr auto; gap: 10px; }
-.now-copy { min-width: 0; display: grid; gap: 2px; }
+.now-copy { grid-row: span 2; min-width: 0; display: grid; gap: 2px; }
 .now-copy span, .now-copy small { color: var(--muted); font-size: 12px; }
 .now-copy strong { min-width: 0; overflow: hidden; font-size: 22px; text-overflow: ellipsis; white-space: nowrap; }
-.time-readout { display: flex; align-items: baseline; align-self: end; gap: 3px; }
+/* Held to the card's right edge: beside the measure number it would slide as the number gets longer. */
+.report-button { justify-self: end; align-self: start; }
+.report-button[aria-busy="true"] { opacity: .58; }
+.time-readout { grid-area: 2 / 2; justify-self: end; display: flex; align-items: baseline; align-self: end; gap: 3px; }
 .time-readout strong { font-variant-numeric: tabular-nums; font-size: 19px; }
 .time-readout span { color: var(--muted); font-size: 12px; }
 
@@ -92,6 +95,8 @@ input[type="range"] { accent-color: var(--teal); }
 .audio-status { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .audio-status span { background: var(--dark-idle, #c9cfca); }
 .audio-status.is-ready span { background: #50a461; }
+.audio-status.is-lost { color: var(--dark-warning-text, #9a4e1f); font-weight: 750; }
+.audio-status.is-lost span { background: var(--warm); }
 .audio-status.is-loading { color: var(--teal-dark); font-weight: 750; }
 .audio-status.is-loading span { background: var(--warm); animation: busy-pulse 1s ease-in-out infinite alternate; }
 

@@ -12,6 +12,7 @@ import {
   postImportBackground,
   postPair,
   postPracticeStatus,
+  postReport,
   postRetrySong,
   postSelectPart,
   postSongAction,
@@ -1392,6 +1393,7 @@ export function LibraryApp() {
         practiceStatus={normalizePracticeStatus(activeSong.manifest?.practiceStatus ?? activeSong.data.song.practiceStatus)}
         savingPracticeStatus={savingPracticeStatus}
         onPracticeStatusChange={activeSong.manifest ? updateActivePracticeStatus : undefined}
+        onReport={(report) => postReport(activeSong.data.song.songId, report).then(({ ok }) => ok, () => false)}
         youtubeLibrary={youtubeLibrary}
         youtubeLibraryError={youtubeLibraryError}
         otherInstrumentSongIds={otherInstrumentSongIds}

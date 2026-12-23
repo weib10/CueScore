@@ -66,13 +66,25 @@ async function requestJson<T>(url: string, init: RequestInit): Promise<ApiResult
   return { ok: response.ok, status: response.status, data };
 }
 
+/** An answer takes well under a second; without one after this long the connection is taken for dead. */
+const ANSWER_MS = 15_000;
+
+/**
+ * For requests that may be given up. A browser itself gives up on a dead connection only after a minute or so.
+ * An old browser has no AbortSignal.timeout: it waits as long as it always did.
+ */
+const givingUp = (): RequestInit => (
+  typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? { signal: AbortSignal.timeout(ANSWER_MS) } : {}
+);
+
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
-function postJson<T>(url: string, payload: unknown): Promise<ApiResult<T>> {
+function postJson<T>(url: string, payload: unknown, init: RequestInit = {}): Promise<ApiResult<T>> {
   return requestJson<T>(url, {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
+    ...init,
   });
 }
 
@@ -84,15 +96,8 @@ export function apiErrorMessage(result: ApiResult<ApiErrorBody>, fallback: strin
 /** GET /api/health: server health, and which build is running (appVersion, appCommit). */
 export const fetchHealth = <T>() => requestJson<T>("/api/health", { cache: "no-store" });
 
-/** The library takes well under a second; without an answer after this long the connection is taken for dead. */
-const LIBRARY_ANSWER_MS = 15_000;
-
-/** GET /api/songs: the library listing. A browser itself gives up on a dead connection only after a minute or so. */
-export const fetchSongs = <T>() => requestJson<T>("/api/songs", {
-  cache: "no-store",
-  // An old browser has no AbortSignal.timeout: it waits as long as it always did.
-  ...(typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? { signal: AbortSignal.timeout(LIBRARY_ANSWER_MS) } : {}),
-});
+/** GET /api/songs: the library listing. */
+export const fetchSongs = <T>() => requestJson<T>("/api/songs", { cache: "no-store", ...givingUp() });
 
 /** POST /api/pair: pair this device using the 6-digit code. */
 export const postPair = <T>(code: string) => postJson<T>("/api/pair", { code });
@@ -111,6 +116,27 @@ export function postImport<T>(body: FormData, instrument: InstrumentId, folderId
 /** POST /api/songs/<id>/practice: set the practice status. */
 export const postPracticeStatus = <T>(songId: string, practiceStatus: string) => (
   postJson<T>(`/api/songs/${songId}/practice`, { practiceStatus })
+);
+
+/** One press on 「這小節怪怪的」. The server adds when it was, the song and its own version. */
+export type MeasureReport = {
+  /** The printed numbers of what had just sounded, in the order heard. */
+  measures: number[];
+  /** The same measures by the player's ids: where several movements share one PDF, the numbers start again. */
+  measureIds: string[];
+  /** Which time through, for the last of them. */
+  pass: number;
+  playing: boolean;
+  /** What was playing. A video has no measures: these are then the ones the score sounded last. */
+  led: "score" | "video";
+  bpm: number;
+  partVolume: number;
+  backgroundVolume: number;
+};
+
+/** POST /api/songs/<id>/report: keep a press on 「這小節怪怪的」. Given up and pressed again, it is at worst kept twice. */
+export const postReport = <T>(songId: string, report: MeasureReport) => (
+  postJson<T>(`/api/songs/${songId}/report`, report, givingUp())
 );
 
 /** POST /api/songs/<id>/retry-song: start recognition again. */
