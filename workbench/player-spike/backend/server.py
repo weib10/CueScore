@@ -82,6 +82,7 @@ OMR_LOCK = threading.Lock()
 HOMR_PREFLIGHT_LOCK = threading.Lock()
 PROCESSING_JOBS_LOCK = threading.Lock()
 PROCESSING_JOBS: dict[str, "ProcessingJob"] = {}
+JOB_STOP_WAIT_SECONDS = 10
 # Serialize complete read/modify/write operations, not just file replacement.
 MANIFEST_LOCK = threading.RLock()
 YOUTUBE_LOCK = threading.RLock()
@@ -5386,6 +5387,41 @@ def start_song_processing(project: Path) -> ProcessingJob:
     return job
 
 
+def queue_song_processing(project: Path, **updates: Any) -> dict[str, Any]:
+    """Mark a song as waiting and start its job, both or neither.
+
+    The song's last job may have written its final status and still be on its way out: that one is waited
+    for. Marking the song first would leave it waiting for a job that never comes.
+    """
+    with PROCESSING_JOBS_LOCK:
+        ending = PROCESSING_JOBS.get(project.name)
+    if ending is not None and ending.thread is not None:
+        ending.thread.join(JOB_STOP_WAIT_SECONDS)
+    with MANIFEST_LOCK:
+        with PROCESSING_JOBS_LOCK:
+            if project.name in PROCESSING_JOBS:
+                raise RuntimeError("曲目仍在處理中，請稍後再試")
+        previous = load_manifest(project)
+        queued = save_manifest(project, status="queued", error=None, **updates)
+        try:
+            start_song_processing(project)
+        except BaseException:
+            atomic_json(project / "manifest.json", previous)
+            raise
+    return queued
+
+
+def end_wait_for_a_missing_job(project: Path) -> dict[str, Any]:
+    """After a cancel: a song that still says it is being processed, though no job works on it, is cancelled."""
+    with MANIFEST_LOCK:
+        manifest = load_manifest(project)
+        with PROCESSING_JOBS_LOCK:
+            has_job = project.name in PROCESSING_JOBS
+        if has_job or manifest.get("status") not in {"queued", "rendering", "recognizing"}:
+            return manifest
+        return save_manifest(project, status="cancelled", statusText="辨識已取消，可重新辨識或刪除", error=None)
+
+
 def cancel_song_processing(project: Path, *, wait_seconds: float = 10) -> bool:
     with PROCESSING_JOBS_LOCK:
         job = PROCESSING_JOBS.get(project.name)
@@ -6315,7 +6351,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 if not cancel_song_processing(project, wait_seconds=10):
                     self.json_response({"error": "辨識程序正在停止，請稍後再試"}, HTTPStatus.CONFLICT)
                     return
-                self.json_response(normalize_manifest(project, load_manifest(project)))
+                self.json_response(normalize_manifest(project, end_wait_for_a_missing_job(project)))
                 return
             if action == "delete":
                 try:
@@ -6335,13 +6371,13 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 if manifest.get("status") in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "曲目仍在處理中"}, HTTPStatus.CONFLICT)
                     return
-                queued = save_manifest(
-                    project,
-                    status="queued",
-                    statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
-                    error=None,
-                )
-                start_song_processing(project)
+                try:
+                    queued = queue_song_processing(
+                        project, statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
+                    )
+                except RuntimeError as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
+                    return
                 self.json_response(normalize_manifest(project, queued), HTTPStatus.ACCEPTED)
                 return
             if action == "import-background":
@@ -6607,9 +6643,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         updates["title"] = title
                     needs_part_processing = existing.get("status") in {"error", "cancelled"} or not existing.get("musicXml")
                     if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
-                        updates.update(status="queued", statusText="重新開始本機處理…", error=None)
-                        existing = save_manifest(project, **updates)
-                        start_song_processing(project)
+                        existing = queue_song_processing(project, **updates, statusText="重新開始本機處理…")
                         self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
                         return
                     if updates:

@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import json
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import test_folders
+
+START_SONG_PROCESSING = test_folders.server.start_song_processing
 
 
 TEST_ROOT = tempfile.TemporaryDirectory(prefix="clarinet-score-jobs-")
@@ -145,6 +151,95 @@ class ScoreJobTests(unittest.TestCase):
 
         cancel.assert_called_once_with(project, wait_seconds=10)
         self.assertFalse(project.exists())
+
+
+class RecognitionActionTests(test_folders.ImportTestCase):
+    """Cancelling and retrying never leave a song waiting for a job that does not exist."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.app = test_folders.server
+        self.song = test_folders.SONG_A
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        # ImportTestCase only records the start of a recognition; here it really starts.
+        starter = mock.patch.object(self.app, "start_song_processing", START_SONG_PROCESSING)
+        starter.start()
+        self.addCleanup(starter.stop)
+
+    def set_manifest(self, song_id: str, **updates: object) -> bytes:
+        path = self.library / song_id / "manifest.json"
+        manifest = {**json.loads(path.read_text(encoding="utf-8")), **updates}
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return path.read_bytes()
+
+    def status_of(self, song_id: str) -> str:
+        return json.loads(test_folders.read_while_replaced(self.library / song_id / "manifest.json"))["status"]
+
+    def earlier_job(self, song_id: str) -> None:
+        """A job that has already written its last status but has not left the job list yet."""
+        job = self.app.ProcessingJob(song_id)
+
+        def finish() -> None:
+            self.release.wait(10)
+            with self.app.PROCESSING_JOBS_LOCK:
+                self.app.PROCESSING_JOBS.pop(song_id, None)
+
+        job.thread = threading.Thread(target=finish, daemon=True)
+        self.app.PROCESSING_JOBS[song_id] = job
+        self.addCleanup(self.app.PROCESSING_JOBS.pop, song_id, None)
+        self.addCleanup(job.thread.join, 10)
+        self.addCleanup(self.release.set)
+        job.thread.start()
+
+    def recognize_at_once(self) -> mock.Mock:
+        def finish(project: Path, job: object = None) -> None:
+            self.app.save_manifest(project, status="review", musicXml="clarinet3.musicxml")
+
+        patcher = mock.patch.object(self.app, "process_song", side_effect=finish)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def wait_for(self, song_id: str, status: str) -> None:
+        deadline = time.monotonic() + 5
+        while self.status_of(song_id) != status and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.status_of(song_id), status)
+
+    def test_a_retry_waits_for_the_job_that_is_just_ending(self) -> None:
+        self.set_manifest(self.song, status="cancelled", musicXml=None)
+        self.recognize_at_once()
+        self.earlier_job(self.song)
+        threading.Timer(.2, self.release.set).start()
+        status, payload = self.post(f"/api/songs/{self.song}/retry-song")
+        self.assertEqual(status, 202, payload)
+        self.wait_for(self.song, "review")
+
+    def test_a_retry_that_cannot_start_leaves_the_song_as_it_was(self) -> None:
+        before = self.set_manifest(self.song, status="cancelled", musicXml=None)
+        self.earlier_job(self.song)
+        with mock.patch.object(self.app, "JOB_STOP_WAIT_SECONDS", .1, create=True):
+            status, payload = self.post(f"/api/songs/{self.song}/retry-song")
+        self.assertEqual(status, 409, payload)
+        self.assertEqual((self.library / self.song / "manifest.json").read_bytes(), before)
+
+    def test_importing_a_failed_song_again_waits_for_the_job_that_is_just_ending(self) -> None:
+        self.recognize_at_once()
+        self.assertEqual(self.import_pdf()[0], 202)
+        self.wait_for(self.song_id, "review")
+        self.set_manifest(self.song_id, status="error", musicXml=None)
+        self.earlier_job(self.song_id)
+        threading.Timer(.2, self.release.set).start()
+        status, payload = self.import_pdf()
+        self.assertEqual(status, 202, payload)
+        self.wait_for(self.song_id, "review")
+
+    def test_cancelling_a_song_whose_job_is_gone_ends_the_waiting(self) -> None:
+        self.set_manifest(self.song, status="queued", musicXml=None)
+        status, payload = self.post(f"/api/songs/{self.song}/cancel")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["status"], "cancelled")
+        self.assertEqual(self.status_of(self.song), "cancelled")
 
 
 if __name__ == "__main__":
