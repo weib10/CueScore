@@ -124,6 +124,11 @@ test("a pickup to a new section ends the bar before that section", () => {
     clicks(play(time(4, 4) + note("C", 16), ['number="2" implicit="yes"', note("G", 8)], note("C", 16))),
     ["0!", "1", "2", "3", "4", "5", "6!", "7", "8", "9"],
   );
+  // Also when a full bar of the new section's shorter meter would fit in what the pickup leaves.
+  assert.deepEqual(
+    clicks(play(time(4, 4) + note("C", 16), ['number="2" implicit="yes"', note("G", 4)], time(3, 4) + note("C", 12))),
+    ["0!", "1", "2", "3", "4", "5!", "6", "7"],
+  );
 });
 
 test("the independent metronome opens in 9/8 and 12/8 and counts their big beats or every eighth", () => {
@@ -177,6 +182,8 @@ test("a grace note before the first note of a bar sounds in the bar before, also
     const data = play(...bars);
     assert.deepEqual(notes(data).map(([step, start]) => [step, start]), [["C", 0], ["B", 3.84], ["A", 4]]);
     assert.equal(data.timeline[1].startBeat, 4, "the bars keep their length");
+    // Written after the last note of a bar (the end of a trill) it belongs to that bar, not to the next note.
+    assert.equal(data.partEvents[1].leadsTo, bars[0].includes("<grace/>") ? undefined : 4);
   }
 });
 

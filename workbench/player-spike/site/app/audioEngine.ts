@@ -501,9 +501,10 @@ export class PracticeAudioEngine {
       const startSeconds = scoreSecondsAtBeat(event.startBeat, this.tempoMap, this.bpm);
       const endSeconds = scoreSecondsAtBeat(event.startBeat + event.durationBeats, this.tempoMap, this.bpm);
       const when = time - (scoreSeconds - startSeconds) / this.speed;
-      if (this.context && when >= this.context.currentTime) {
-        this.scheduleNote(event, when, Math.max(.025, (endSeconds - startSeconds) / this.speed));
-      }
+      const end = when + (endSeconds - startSeconds) / this.speed;
+      // Starting right before the end of a loop, part of it may be past already.
+      const from = Math.max(when, (this.context?.currentTime ?? 0) + .012);
+      if (end - from >= .025) this.scheduleNote(event, from, end - from);
     }
   }
 

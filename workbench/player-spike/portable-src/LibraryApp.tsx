@@ -1450,7 +1450,7 @@ export function LibraryApp() {
       <section className="library-content">
         {!libraryLoaded && !failedLoads && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
         {!apiAvailable && <div className="notice error" role="alert">連不上曲庫，正在自動重試。如果一直連不上，請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
-        {!pairingRequired && [songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
+        {[songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
           <div className="notice error" role="alert" key={message}>{message}</div>
         ))}
         {error && (

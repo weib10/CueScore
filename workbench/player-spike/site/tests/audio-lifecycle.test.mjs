@@ -989,6 +989,20 @@ test("a grace note belongs to its note: a loop or a start on that note plays it,
   audio.disposeSharedAudioEngine();
 });
 
+test("starting so close to the end of a loop that its grace note is partly past still plays the rest of it", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const click = { velocity: .5, track: "metronome", instrumentFamily: "percussion" };
+  await audio.getSharedAudioEngine().play({
+    bpm: 60, speed: 1, startBeat: 7.9, stopBeat: 8, loop: { startBeat: 4, endBeat: 8 },
+    events: [{ ...click, midi: 69, startBeat: 3.84, durationBeats: .16, leadsTo: 4 }, { ...click, midi: 67, startBeat: 4, durationBeats: 3.8 }],
+  });
+  const [small, main] = harness.contexts[0].oscillators;
+  assert.equal(Math.round(small.frequency.value), 440);
+  assert.ok(small.startTime >= 0 && small.startTime < main.startTime);
+  audio.disposeSharedAudioEngine();
+});
+
 test("starting a hair before the end of a loop goes on with its first beat", async () => {
   const endBeat = Array.from({ length: 20 }, () => .2).reduce((sum, length) => sum + length, 0);
   assert.ok(endBeat > 4, "the bar line is a rounding error past beat 4");

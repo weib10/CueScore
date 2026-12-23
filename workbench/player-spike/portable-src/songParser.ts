@@ -219,9 +219,10 @@ type ParsedNote = {
   legatoOut: boolean;
   /**
    * A grace note: its place among the `count` that lead to the same note. `start` is where that note starts;
-   * once placed before it, `leadsTo` keeps that.
+   * once placed before it, `leadsTo` keeps that. `ending`: no note follows it in its bar (the end of a trill),
+   * so it belongs to the bar it is in.
    */
-  grace?: { index: number; count: number; leadsTo?: number };
+  grace?: { index: number; count: number; ending?: boolean; leadsTo?: number };
 };
 
 type ParsedMeasure = {
@@ -705,12 +706,15 @@ function parsePart(
     let cursor = 0;
     let furthest = 0;
     /** The grace notes of each voice that are still waiting for the note they lead to. */
-    const openGraces = new Map<string, Array<{ index: number; count: number }>>();
-    const closeGraces = (voiceKey: string): void => {
+    const openGraces = new Map<string, Array<NonNullable<ParsedNote["grace"]>>>();
+    const closeGraces = (voiceKey: string, ending = false): void => {
       const group = openGraces.get(voiceKey);
       if (!group) return;
       const count = group[group.length - 1].index + 1;
-      for (const place of group) place.count = count;
+      for (const place of group) {
+        place.count = count;
+        if (ending) place.ending = true;
+      }
       openGraces.delete(voiceKey);
     };
     let lastNoteStart = 0;
@@ -1108,7 +1112,7 @@ function parsePart(
       furthest = Math.max(furthest, noteStart + (grace ? 0 : duration));
     }
     flushPendingGrace();
-    for (const voiceKey of [...openGraces.keys()]) closeGraces(voiceKey);
+    for (const voiceKey of [...openGraces.keys()]) closeGraces(voiceKey, true);
     attrEvents.sort((a, b) => (a.beat - b.beat) || (a.order - b.order));
     for (let ei = 0; ei < attrEvents.length; ei += 1) {
       const ev = attrEvents[ei];
@@ -1489,7 +1493,7 @@ function placeGraceNotes(
       ...note,
       start: first + note.grace.index * step,
       duration: step,
-      ...(first < note.start ? { grace: { ...note.grace, leadsTo: note.start } } : {}),
+      ...(first < note.start && !note.grace.ending ? { grace: { ...note.grace, leadsTo: note.start } } : {}),
     });
   }
   return placed;
@@ -1585,6 +1589,11 @@ function appendNotes(
   }
 }
 
+/** How long a bar of this time signature is, in quarters. */
+function fullDuration({ timeSignature, duration }: ParsedMeasure): number {
+  return timeSignature ? timeSignature.beats * 4 / timeSignature.beatType : duration;
+}
+
 /**
  * Where the score metronome clicks in a bar, in quarters from its start: the beats of its time signature.
  * A pickup, to the piece or to a section, is the end of a bar, so its beats are counted from there. A short bar
@@ -1593,8 +1602,10 @@ function appendNotes(
 function measureClicks(measure: ParsedMeasure, next: ParsedMeasure | undefined): Array<{ offset: number; accent: boolean }> {
   const signature = measure.timeSignature;
   const beat = signature ? beatInQuarters(signature) : 1;
-  const full = signature ? signature.beats * 4 / signature.beatType : measure.duration;
-  const startsBar = !next || measure.repeatBackward || measure.duration + next.duration <= full + .001;
+  const full = fullDuration(measure);
+  const completedByNext = next !== undefined && next.duration < fullDuration(next) - .001
+    && measure.duration + next.duration <= full + .001;
+  const startsBar = !next || measure.repeatBackward || completedByNext;
   const missing = startsBar ? 0 : Math.max(0, full - measure.duration);
   const clicks: Array<{ offset: number; accent: boolean }> = [];
   for (let index = Math.ceil((missing - .001) / beat); index * beat - missing < measure.duration - .001; index += 1) {

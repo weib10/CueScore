@@ -402,6 +402,23 @@ test("a link to a song still opens it when the device has to be paired first", a
   assert.equal(library.parsedSongs.length, 1);
 });
 
+test("a list the PC cannot read right after pairing is explained", async () => {
+  let paired = false;
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) === "/api/pair") { paired = true; return jsonResponse({ ok: true }); }
+      return paired ? jsonResponse({ error: "設定檔暫時讀不到" }, { ok: false, status: 503 })
+        : jsonResponse({ error: "需要配對", pairingRequired: true }, { ok: false, status: 401 });
+    },
+  });
+  await settled();
+  const panel = () => findElement(library.rerender(), (node) => node.props?.className === "pairing-panel");
+  findElement(panel(), (node) => node.props?.name === "pairingCode").props.onChange({ target: { value: "123456" } });
+  panel().props.onSubmit({ preventDefault() {} });
+  await settled();
+  assert.ok(alertWith(library.rerender(), "設定檔暫時讀不到"));
+});
+
 test("a Tailscale-authorized device opens the library without a pairing request", async () => {
   const library = await renderLibrary({
     handleRequest: async (url) => {
