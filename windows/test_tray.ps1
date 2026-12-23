@@ -1,6 +1,6 @@
 ﻿# Exercise the actual status controls and polling logic with synthetic responses.
 $ErrorActionPreference = 'Stop'
-$source = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'tray-windows.ps1'))
+$source = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'tray-windows.ps1')).Replace("`r`n", "`n")  # Git may have checked it out with CRLF
 $prefix = $source.Substring(0, $source.IndexOf("try {`n    `$timer.Start()"))
 if (-not $prefix) { throw 'Tray entry point not found' }
 $prefix = $prefix.Replace('$notify.Visible = $true', '$notify.Visible = $false')
