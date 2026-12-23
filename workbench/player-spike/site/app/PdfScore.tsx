@@ -1,7 +1,7 @@
 "use client";
 /* Rasterized local scans are the intentional stable iPad path, so this renders plain <img> elements. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { createRenderLedger, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { DevBoxLayer } from "./measureBoxes";
@@ -14,7 +14,8 @@ type PdfScoreProps = {
   pageUrls?: string[];
   measures: MeasureRect[];
   currentMeasureId: string;
-  progress: number;
+  /** The line that shows where playback is; it goes into the box of the current measure. */
+  playheadLine?: ReactNode;
   displayMode: "page" | "continuous";
   onMeasureClick: (measureId: string) => void;
   pageNumber?: number;
@@ -332,7 +333,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
                           }}
                           aria-label={`跳到第 ${measure.printedNumber} 小節`}
                         >
-                          {active && <span className="playhead-line" style={{ left: `${Math.max(0, Math.min(1, props.progress)) * 100}%` }} />}
+                          {active && props.playheadLine}
                         </button>
                       );
                     })}
@@ -352,7 +353,7 @@ function PdfPage({
   pageIndex,
   measures,
   currentMeasureId,
-  progress,
+  playheadLine,
   zoomed,
   onMeasureClick,
   devBoxes,
@@ -361,7 +362,7 @@ function PdfPage({
   pageIndex: number;
   measures: MeasureRect[];
   currentMeasureId: string;
-  progress: number;
+  playheadLine?: ReactNode;
   /** Zoomed pages are sized by CSS from their own shape, so the canvas is rendered for the page box itself. */
   zoomed: boolean;
   onMeasureClick: (measureId: string) => void;
@@ -445,7 +446,7 @@ function PdfPage({
               }}
               aria-label={`跳到第 ${measure.printedNumber} 小節`}
             >
-              {active && <span className="playhead-line" style={{ left: `${Math.max(0, Math.min(1, progress)) * 100}%` }} />}
+              {active && playheadLine}
             </button>
           );
         })}
@@ -537,7 +538,7 @@ function PdfDocumentScore(props: PdfScoreProps) {
             pageIndex={pageIndex}
             measures={props.measures.filter((measure) => measure.pageIndex === pageIndex)}
             currentMeasureId={props.currentMeasureId}
-            progress={props.progress}
+            playheadLine={props.playheadLine}
             zoomed={props.zoom !== undefined && props.zoom !== 100}
             onMeasureClick={props.onMeasureClick}
             devBoxes={props.devBoxes}

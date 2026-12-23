@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import { PlayheadLine } from "./PlayheadLine";
+import type { PlayheadBeat } from "./playheadBeat";
 import { measureOccurrenceSpan, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
 
@@ -9,7 +11,7 @@ type RecognizedScoreProps = {
   musicXml: string;
   timeline: MeasureOccurrence[];
   currentOccurrence: MeasureOccurrence;
-  currentBeat: number;
+  playhead: PlayheadBeat;
   onMeasureClick: (measureId: string) => void;
 };
 
@@ -90,7 +92,7 @@ export function RecognizedScore({
   musicXml,
   timeline,
   currentOccurrence,
-  currentBeat,
+  playhead,
   onMeasureClick,
 }: RecognizedScoreProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -170,12 +172,12 @@ export function RecognizedScore({
     hotspots.find((item) => item.printedMeasureIds.includes(currentOccurrence.printedMeasureId))
   ), [hotspots, currentOccurrence.printedMeasureId]);
 
-  const progress = useMemo(() => {
+  const activeSpan = useMemo(() => {
     const currentIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
     const orderedIds = activeHotspot?.printedMeasureIds ?? [currentOccurrence.printedMeasureId];
-    const { startBeat, endBeat } = measureOccurrenceSpan(timeline, currentIndex, orderedIds);
-    return Math.max(0, Math.min(1, (currentBeat - startBeat) / Math.max(0.001, endBeat - startBeat)));
-  }, [activeHotspot, currentBeat, currentOccurrence, timeline]);
+    return measureOccurrenceSpan(timeline, currentIndex, orderedIds);
+  }, [activeHotspot, currentOccurrence, timeline]);
+  const progressAt = (beat: number) => (beat - activeSpan.startBeat) / Math.max(0.001, activeSpan.endBeat - activeSpan.startBeat);
 
   useEffect(() => {
     if (!hotspots.length) return;
@@ -215,7 +217,7 @@ export function RecognizedScore({
                 }}
                 aria-label={`跳到辨識樂譜第 ${measure.printedNumber} 小節`}
               >
-                {active && <span className="playhead-line" style={{ left: `${progress * 100}%` }} />}
+                {active && <PlayheadLine playhead={playhead} progressAt={progressAt} />}
               </button>
             );
           })}

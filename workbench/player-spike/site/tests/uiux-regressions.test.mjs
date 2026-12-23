@@ -143,7 +143,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
     dispose() { this.stop(); }
   }
 
-  const { hooks, render } = createHookRuntime();
+  const { hooks, render, stateChanges } = createHookRuntime();
   const practiceStatusModule = await compileTsModule(practiceStatusSourceUrl, "practiceStatus.ts", context);
   const totalScoreType = function FakeTotalScoreReview() {};
   const fakeReact = {
@@ -207,6 +207,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
     totalScoreType,
     tree: rerender(),
     rerender,
+    stateChanges,
     drawFrame: () => { for (const frame of frames.splice(0)) frame(); },
     dispatchKey: (event) => {
       for (const handler of listeners.get("keydown") ?? []) handler(event);
@@ -351,6 +352,32 @@ test("4. measure seeking (-1 / +1 / restart) jumps to exact startBeat", async ()
   assert.ok(restartBtn, "should render 回到開頭 button");
   restartBtn.props.onClick();
   assert.equal(slider().props.value, 0, "回到開頭 must seek to beat 0");
+});
+
+test("4b. the frames of one measure draw only what shows the playhead; the player waits for the next measure", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const text = (className) => collectTextOrder(findElement(rendered.rerender(), (node) => node.props?.className === className)).join("");
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置").props.value;
+  const line = () => findElement(rendered.rerender(), (node) => node.type?.name === "FakePdfScore").props.playheadLine.props.style.left;
+  const frame = (beat) => { rendered.audioEngines[0].beat = beat; rendered.drawFrame(); };
+
+  const idle = rendered.stateChanges();
+  findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜").props.onClick();
+  await settledAfterPaint();
+  const playing = rendered.stateChanges();
+  assert.ok(playing > idle, "to start playing is a change of the player");
+
+  for (const beat of [.5, 1.7, 3]) frame(beat);
+  assert.equal(rendered.stateChanges(), playing, "a frame is not: older iPads cannot draw the whole player 60 times a second");
+  assert.equal(slider(), 3);
+  assert.equal(line(), "75%");
+  assert.match(text("now-copy"), /第 1 小節/);
+  assert.match(text("time-readout"), /^0:02/, "3 beats at 80 BPM are 2.25 s");
+
+  frame(5);
+  assert.equal(slider(), 5);
+  assert.equal(line(), "25%");
+  assert.match(text("now-copy"), /第 2 小節/);
 });
 
 test("5. multi-tempo clock calculation honors song.tempoMap", async () => {
@@ -929,7 +956,6 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
       { printedMeasureId: "m2", printedNumber: 2, pageIndex: 1, rect: { x: 0, y: 0, width: 0.2, height: 0.1 } },
     ],
     currentMeasureId: "m1",
-    progress: 0,
     displayMode: "page",
     onMeasureClick: () => {},
   };

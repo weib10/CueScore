@@ -23,6 +23,8 @@ import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
 import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
+import { PlayheadLine } from "./PlayheadLine";
+import { createPlayheadBeat, usePlayheadBeat } from "./playheadBeat";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import {
@@ -223,6 +225,9 @@ const youtubeErrorText = (code: number | "network" | "autoplay"): string => {
   return "這支 YouTube 影片目前無法播放";
 };
 
+/** Where there is no measure. One object, so that asking again does not look like a change. */
+const noOccurrence: MeasureOccurrence = { occurrenceId: "none", printedMeasureId: "none", printedNumber: 0, startBeat: 0, endBeat: 1, pass: 1 };
+
 export function PracticePlayer({
   data = defaultSongData,
   onBack,
@@ -256,7 +261,7 @@ export function PracticePlayer({
   const frameRef = useRef<number | null>(null);
   const localPlayingRef = useRef(false);
   const youtubePlayingRef = useRef(false);
-  const beatRef = useRef(0);
+  const [playhead] = useState(createPlayheadBeat);
   const loopRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
   const speedRef = useRef(1);
   const playlistSyncRef = useRef("");
@@ -293,7 +298,6 @@ export function PracticePlayer({
 
   const [localPlaying, setLocalPlaying] = useState(false);
   const [youtubePlaying, setYouTubePlaying] = useState(false);
-  const [currentBeat, setCurrentBeat] = useState(0);
   const [speed, setSpeed] = useState(1);
   const [partVolume, setPartVolume] = useState(1);
   const [backgroundVolume, setBackgroundVolume] = useState(defaultBackgroundVolume);
@@ -395,9 +399,10 @@ export function PracticePlayer({
   const occurrenceAt = useCallback((beat: number) => (
     timeline.find((item) => beat >= item.startBeat && beat < item.endBeat)
     ?? timeline[timeline.length - 1]
-    ?? { occurrenceId: "none", printedMeasureId: "none", printedNumber: 0, startBeat: 0, endBeat: 1, pass: 1 }
+    ?? noOccurrence
   ), [timeline]);
-  const currentOccurrence = occurrenceAt(currentBeat);
+  // The player is drawn again when the measure changes; within one, only what shows the playhead is.
+  const currentOccurrence = usePlayheadBeat(playhead, occurrenceAt);
   // Developer mode: the measure boxes in use and how they, and the MusicXML, differ from the baseline (if any).
   const devCompare = useMemo(() => {
     if (!devMode) return null;
@@ -421,10 +426,10 @@ export function PracticePlayer({
   const { startIndex: rectStartIndex, endIndex: rectEndIndex, startBeat: rectStartBeat, endBeat: rectEndBeat } = (
     measureOccurrenceSpan(timeline, currentOccurrenceIndex, orderedIdsInRect)
   );
-  const linearMeasureProgress = (currentBeat - rectStartBeat) / Math.max(.001, rectEndBeat - rectStartBeat);
-  const measureProgress = rectStartIndex === rectEndIndex
-    ? evalBeatCurve(currentRect?.beatCurve, linearMeasureProgress)
-    : linearMeasureProgress;
+  const measureProgressAt = (beat: number) => {
+    const linear = (beat - rectStartBeat) / Math.max(.001, rectEndBeat - rectStartBeat);
+    return rectStartIndex === rectEndIndex ? evalBeatCurve(currentRect?.beatCurve, linear) : linear;
+  };
   const automaticLead = useMemo(() => {
     const emphasized = backgroundEvents.filter((event) => (
       (event.ensembleGain ?? 1) > 1.01
@@ -619,31 +624,25 @@ export function PracticePlayer({
     if (beat >= song.totalBeats) {
       engine.stop();
       localPlayingRef.current = false;
-      beatRef.current = 0;
+      playhead.set(0);
       setLocalPlaying(false);
-      setCurrentBeat(0);
       return;
-    } else {
-      beatRef.current = beat;
-      setCurrentBeat(beat);
     }
+    playhead.set(beat);
     frameRef.current = requestAnimationFrame(tick);
-  }, [song.totalBeats]);
+  }, [playhead, song.totalBeats]);
 
   const stopLocalPlayback = useCallback(() => {
     scorePlayRequest.current++;
     pendingPlayRef.current = false;
     setPendingPlay(false);
     const engine = engineRef.current;
-    if (localPlayingRef.current && engine) {
-      beatRef.current = Math.min(engine.currentBeat(), song.totalBeats);
-      setCurrentBeat(beatRef.current);
-    }
+    if (localPlayingRef.current && engine) playhead.set(Math.min(engine.currentBeat(), song.totalBeats));
     engine?.stop();
     stopAnimation();
     localPlayingRef.current = false;
     setLocalPlaying(false);
-  }, [song.totalBeats, stopAnimation]);
+  }, [playhead, song.totalBeats, stopAnimation]);
 
   const toggleLocalPlayback = useCallback(async () => {
     if (localPlayingRef.current) {
@@ -660,22 +659,21 @@ export function PracticePlayer({
       return;
     }
     const activeLoop = loopRef.current;
+    const beat = playhead.get();
     if (
       activeLoop.start !== null
       && activeLoop.end !== null
-      && (beatRef.current < activeLoop.start || beatRef.current >= activeLoop.end - .01)
+      && (beat < activeLoop.start || beat >= activeLoop.end - .01)
     ) {
-      beatRef.current = activeLoop.start;
-      setCurrentBeat(activeLoop.start);
-    } else if (beatRef.current >= song.totalBeats - .01) {
-      beatRef.current = 0;
-      setCurrentBeat(0);
+      playhead.set(activeLoop.start);
+    } else if (beat >= song.totalBeats - .01) {
+      playhead.set(0);
     }
-    if (!await startEngineAt(beatRef.current)) return;
+    if (!await startEngineAt(playhead.get())) return;
     localPlayingRef.current = true;
     setLocalPlaying(true);
     frameRef.current = requestAnimationFrame(animate);
-  }, [animate, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
+  }, [animate, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
 
   useEffect(() => {
     if (audioLoading || !pendingPlay || !pendingPlayRef.current || localPlayingRef.current) return;
@@ -686,16 +684,15 @@ export function PracticePlayer({
 
   const seekToBeat = useCallback((beat: number) => {
     const bounded = Math.max(0, Math.min(Math.max(0, song.totalBeats - .001), beat));
-    beatRef.current = bounded;
-    setCurrentBeat(bounded);
+    playhead.set(bounded);
     if (localPlayingRef.current) {
       void startEngineAt(bounded);
     }
-  }, [song.totalBeats, startEngineAt]);
+  }, [playhead, song.totalBeats, startEngineAt]);
 
   const stepPrevMeasure = useCallback(() => {
     if (!timeline.length) return;
-    const beat = beatRef.current;
+    const beat = playhead.get();
     const occ = occurrenceAt(beat);
     const idx = Math.max(0, timeline.findIndex((item) => item.occurrenceId === occ.occurrenceId));
     if (localPlayingRef.current && beat > occ.startBeat + 0.5) {
@@ -704,15 +701,15 @@ export function PracticePlayer({
       const prev = timeline[Math.max(0, idx - 1)];
       if (prev) seekToBeat(prev.startBeat);
     }
-  }, [occurrenceAt, seekToBeat, timeline]);
+  }, [occurrenceAt, playhead, seekToBeat, timeline]);
 
   const stepNextMeasure = useCallback(() => {
     if (!timeline.length) return;
-    const occ = occurrenceAt(beatRef.current);
+    const occ = occurrenceAt(playhead.get());
     const idx = Math.max(0, timeline.findIndex((item) => item.occurrenceId === occ.occurrenceId));
     const next = timeline[Math.min(timeline.length - 1, idx + 1)];
     if (next) seekToBeat(next.startBeat);
-  }, [occurrenceAt, seekToBeat, timeline]);
+  }, [occurrenceAt, playhead, seekToBeat, timeline]);
 
   const seekYouTube = useCallback((seconds: number) => {
     const bounded = Math.max(0, Math.min(youtubeDuration || seconds, seconds));
@@ -721,20 +718,20 @@ export function PracticePlayer({
   }, [youtubeDuration]);
 
   const onMeasureClick = useCallback((measureId: string) => {
-    const next = timeline.find((item) => item.printedMeasureId === measureId && item.startBeat >= beatRef.current - .01)
+    const next = timeline.find((item) => item.printedMeasureId === measureId && item.startBeat >= playhead.get() - .01)
       ?? timeline.find((item) => item.printedMeasureId === measureId);
     if (next) seekToBeat(next.startBeat);
-  }, [seekToBeat, timeline]);
+  }, [playhead, seekToBeat, timeline]);
 
   const changeBpm = useCallback((value: number) => {
     const nextBpm = boundedPlaybackBpm(value, playbackBpm, song.bpm);
     const next = speedForBpm(nextBpm, song.bpm);
-    if (localPlayingRef.current && engineRef.current) beatRef.current = engineRef.current.currentBeat();
+    if (localPlayingRef.current && engineRef.current) playhead.set(engineRef.current.currentBeat());
     speedRef.current = next;
     setSpeed(next);
     saveSettings({ speed: next, playbackBpm: nextBpm });
-    if (localPlayingRef.current) void startEngineAt(beatRef.current, next);
-  }, [playbackBpm, saveSettings, song.bpm, startEngineAt]);
+    if (localPlayingRef.current) void startEngineAt(playhead.get(), next);
+  }, [playbackBpm, playhead, saveSettings, song.bpm, startEngineAt]);
 
   const handleYouTubeTime = useCallback((seconds: number, duration: number) => {
     setYouTubeTime(seconds);
@@ -814,7 +811,7 @@ export function PracticePlayer({
       closeIndependentMetronome();
       return;
     }
-    const beat = localPlayingRef.current ? engineRef.current?.currentBeat() ?? beatRef.current : beatRef.current;
+    const beat = localPlayingRef.current ? engineRef.current?.currentBeat() ?? playhead.get() : playhead.get();
     const hasTempo = song.scoreTempoAvailable !== false || speedRef.current !== 1;
     const settings = metronomeSession?.songId === song.songId
       ? metronomeSession.settings
@@ -980,7 +977,7 @@ export function PracticePlayer({
     const wasLooping = loopRef.current.end !== null;
     setLoopStart(start); setLoopEnd(retainedEnd);
     loopRef.current = { start, end: retainedEnd };
-    if (wasLooping && localPlayingRef.current) void startEngineAt(beatRef.current);
+    if (wasLooping && localPlayingRef.current) void startEngineAt(playhead.get());
   };
   const setB = () => {
     const existingStart = loopRef.current.start;
@@ -995,12 +992,12 @@ export function PracticePlayer({
     }
     setLoopStart(start); setLoopEnd(end);
     loopRef.current = { start, end };
-    if (localPlayingRef.current) void startEngineAt(beatRef.current);
+    if (localPlayingRef.current) void startEngineAt(playhead.get());
   };
   const clearLoop = () => {
     setLoopStart(null); setLoopEnd(null);
     loopRef.current = { start: null, end: null };
-    if (localPlayingRef.current) void startEngineAt(beatRef.current);
+    if (localPlayingRef.current) void startEngineAt(playhead.get());
   };
 
   /** Close the open popover; `refocus` (完成, Escape) puts the focus back on the button that opened it. */
@@ -1170,8 +1167,7 @@ export function PracticePlayer({
     label: `${song.scoreTempoAvailable === false ? "預設" : "原速"} ${Math.round(song.bpm)} BPM`,
     printed: song.printedTempo,
   };
-  const localTime = beatToScoreSeconds(currentBeat, song.tempoMap, song.bpm) / safeSpeed;
-  const localTotalTime = beatToScoreSeconds(song.totalBeats, song.tempoMap, song.bpm) / safeSpeed;
+  const secondsAt = (beat: number) => beatToScoreSeconds(beat, song.tempoMap, song.bpm) / safeSpeed;
 
   const loopStartMeasure = loopStart === null ? null : occurrenceAt(loopStart).printedNumber;
   const loopEndMeasure = loopEnd === null ? null : occurrenceAt(Math.max(0, loopEnd - .01)).printedNumber;
@@ -1320,7 +1316,7 @@ export function PracticePlayer({
                 musicXml={song.musicXml}
                 timeline={timeline}
                 currentOccurrence={currentOccurrence}
-                currentBeat={currentBeat}
+                playhead={playhead}
                 onMeasureClick={onMeasureClick}
               />
             ) : (
@@ -1329,7 +1325,7 @@ export function PracticePlayer({
                 pageUrls={song.pageUrls}
                 measures={measureRects}
                 currentMeasureId={currentOccurrence.printedMeasureId}
-                progress={measureProgress}
+                playheadLine={<PlayheadLine playhead={playhead} progressAt={measureProgressAt} />}
                 displayMode={displayMode}
                 zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
@@ -1379,10 +1375,9 @@ export function PracticePlayer({
             idPrefix={idPrefix}
             partLabel={instrument.label}
             currentOccurrence={currentOccurrence}
-            currentBeat={currentBeat}
+            playhead={playhead}
             totalBeats={song.totalBeats}
-            localTime={localTime}
-            localTotalTime={localTotalTime}
+            secondsAt={secondsAt}
             localPlaying={localPlaying}
             audioReady={audioReady}
             audioLoading={audioLoading}

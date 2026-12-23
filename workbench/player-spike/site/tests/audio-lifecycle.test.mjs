@@ -321,6 +321,7 @@ async function createPlayerSession(harness, audioNamespace) {
     useMemo: (...args) => activeHooks.useMemo(...args),
     useRef: (...args) => activeHooks.useRef(...args),
     useState: (...args) => activeHooks.useState(...args),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useId: () => "lifecycle-test-id",
   };
   const inlineParts = new Set();

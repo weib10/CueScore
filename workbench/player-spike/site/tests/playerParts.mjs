@@ -7,6 +7,8 @@ import ts from "typescript";
  * PracticePlayer owns all their state, so the vm harnesses compile the real
  * modules and expand them in place (see jsxRuntime's `inline` set): the tree a
  * test inspects is then the same one PracticePlayer rendered before the split.
+ * PlayheadLine and two pieces of LocalTransportCard read the playhead's store (playheadBeat.ts);
+ * the harnesses read a store again at every render, so these can be expanded in place too.
  */
 export const playerPartFiles = [
   "formatTime.ts",
@@ -16,6 +18,7 @@ export const playerPartFiles = [
   "playerShortcuts.ts",
   "measureBoxes.ts",
   "measureCompare.ts",
+  "PlayheadLine.tsx",
   "PlayerTopBar.tsx",
   "PlayerBarControls.tsx",
   "ScreenAwakeTip.tsx",
@@ -46,15 +49,15 @@ const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
 /**
  * Compile the split pieces into `context` and add them to `modules` under the
  * specifiers PracticePlayer imports ("./PlayerTopBar"), after appBrand, the instrument
- * registry and youtubeTypes (which the pieces and PracticePlayer import). Their own imports resolve
+ * registry, youtubeTypes and the playhead's store (which the pieces and PracticePlayer import). Their own imports resolve
  * through the same map, so they see the harness's fakes (ThemeSwitch, YouTubePlayer).
  * Every exported component goes into `inline`. The hooks in playerHookFiles are compiled
  * the same way (but not inlined); the three a vm cannot run (the column collapse and the
- * orientation need useSyncExternalStore, the help dialog needs a real <dialog>) get inert stand-ins unless
+ * orientation need a real window, the help dialog needs a real <dialog>) get inert stand-ins unless
  * the harness already put its own into `modules`.
  */
 export async function linkPlayerParts(context, modules, inline) {
-  for (const file of ["appBrand.tsx", "instruments.ts", "youtubeTypes.ts", ...playerPartFiles, ...playerHookFiles]) {
+  for (const file of ["appBrand.tsx", "instruments.ts", "youtubeTypes.ts", "playheadBeat.ts", ...playerPartFiles, ...playerHookFiles]) {
     const url = appUrl(file);
     const javascript = ts.transpileModule(await readFile(url, "utf8"), {
       compilerOptions: {
@@ -79,7 +82,7 @@ export async function linkPlayerParts(context, modules, inline) {
   }
   const standIns = {
     "./useColumnCollapse": { useColumnCollapse: () => ({ collapsible: false, collapsed: false, toggle() {}, collapseRef: { current: null }, expandRef: { current: null } }) },
-    // useSyncExternalStore is not in the harness's React: the vm window is taken to be upright (portrait).
+    // The vm window has no matchMedia: it is taken to be upright (portrait).
     "./useLandscape": { useLandscape: () => false },
     "./ShortcutHelp": { ShortcutHelp: function FakeShortcutHelp() {} },
   };

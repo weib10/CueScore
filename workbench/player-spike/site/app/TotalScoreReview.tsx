@@ -75,7 +75,7 @@ export function TotalScoreReview({ title, pdfUrl, onClose }: {
       </nav>
       <div className="total-score-viewport" ref={viewportRef}>
         <div style={{ width: `${zoom}%` }}>
-          <PdfScore pdfUrl={pdfUrl} measures={[]} currentMeasureId="" progress={0} displayMode="page" onMeasureClick={() => {}} pageNumber={page} onPageCount={setPageCount} />
+          <PdfScore pdfUrl={pdfUrl} measures={[]} currentMeasureId="" displayMode="page" onMeasureClick={() => {}} pageNumber={page} onPageCount={setPageCount} />
         </div>
       </div>
     </dialog>

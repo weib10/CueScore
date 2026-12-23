@@ -101,7 +101,6 @@ const threePageProps = (overrides = {}) => ({
     { printedMeasureId: "m4", printedNumber: 4, pageIndex: 2, rect: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 } },
   ],
   currentMeasureId: "m1",
-  progress: 0,
   displayMode: "page",
   onMeasureClick: () => {},
   ...overrides,
@@ -129,6 +128,17 @@ test("1. Safari MemoryCache hit (img.complete=true, naturalWidth>0) clears loadi
   assert.ok(pageEl && !hasClass(pageEl, "is-loading"), "real score page is visible");
   assert.equal(pageEl.props["data-page"], 1);
   assert.ok(findElement(pageEl, (node) => hasClass(node, "measure-hotspot")), "measure hotspots appear once loaded");
+});
+
+test("1b. the playhead line goes into the box of the current measure and nowhere else", async () => {
+  const { rerender } = await mountPdfScore();
+  const line = { type: "span", props: { className: "playhead-line" } };
+  const props = threePageProps({ currentMeasureId: "m2", playheadLine: line });
+  findElement(rerender(props), (node) => node.type === "img").props.ref({ complete: true, naturalWidth: 1800, naturalHeight: 2400 });
+  const tree = rerender(props);
+  assert.equal(findElements(tree, (node) => hasClass(node, "playhead-line")).length, 1);
+  const box = findElement(tree, (node) => hasClass(node, "measure-hotspot") && node.props["data-measure-id"] === "m2");
+  assert.ok(findElement(box, (node) => hasClass(node, "playhead-line")));
 });
 
 test("2. broken cached image (img.complete=true, naturalWidth=0) enters .score-error without onError and recovers on retry", async () => {
