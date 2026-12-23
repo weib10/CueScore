@@ -16,6 +16,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,18 @@ def stuck_rmtree(path: Any, ignore_errors: bool = False, **_: Any) -> None:
     (Path(path) / "clarinet3.musicxml").unlink(missing_ok=True)
     if not ignore_errors:
         raise PermissionError(13, "simulated: a file is open")
+
+
+def read_while_replaced(path: Path) -> str:
+    """Read a file the server may be replacing: Windows refuses the open for that moment, so ask again."""
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.002)
 
 
 class FoldersTestCase(unittest.TestCase):
@@ -872,7 +885,7 @@ class ConcurrencyTests(FoldersTestCase):
             while not stop.is_set():
                 try:
                     if self.folders_path.exists():
-                        json.loads(self.folders_path.read_text(encoding="utf-8"))
+                        json.loads(read_while_replaced(self.folders_path))
                     payload = self.songs_payload()
                     if "foldersError" in payload:
                         problems.append(payload["foldersError"])
