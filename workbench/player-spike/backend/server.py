@@ -6371,6 +6371,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 if manifest.get("status") in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "曲目仍在處理中"}, HTTPStatus.CONFLICT)
                     return
+                if manifest.get("musicXml") and manifest.get("status") not in {"error", "cancelled"}:
+                    self.json_response(
+                        {"error": "這首已經辨識完成。重新辨識會蓋掉校正過的樂譜，所以不能重新辨識"}, HTTPStatus.CONFLICT,
+                    )
+                    return
                 try:
                     queued = queue_song_processing(
                         project, statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),

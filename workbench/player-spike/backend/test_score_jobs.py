@@ -215,6 +215,18 @@ class RecognitionActionTests(test_folders.ImportTestCase):
         self.assertEqual(status, 202, payload)
         self.wait_for(self.song, "review")
 
+    def test_a_song_that_is_already_recognized_is_not_recognized_again(self) -> None:
+        # Its MusicXML may have been corrected by hand, and a new recognition writes over it.
+        recognize = self.recognize_at_once()
+        for song_status in ("review", "confirmed"):
+            with self.subTest(status=song_status):
+                before = self.set_manifest(self.song, status=song_status, musicXml="clarinet3.musicxml")
+                status, payload = self.post(f"/api/songs/{self.song}/retry-song")
+                self.assertEqual(status, 409, payload)
+                self.assertIn("已經辨識完成", payload["error"])
+                self.assertEqual((self.library / self.song / "manifest.json").read_bytes(), before)
+        recognize.assert_not_called()
+
     def test_a_retry_that_cannot_start_leaves_the_song_as_it_was(self) -> None:
         before = self.set_manifest(self.song, status="cancelled", musicXml=None)
         self.earlier_job(self.song)
