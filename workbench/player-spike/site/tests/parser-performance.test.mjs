@@ -466,6 +466,12 @@ test("songDataFromMusicXml output is 100% deepEqual to baseline a67435c on gate2
           assert.equal(event.track, "part");
           return { ...event, track: "clarinet" };
         }),
+        // The baseline accented the first click of every bar. The edge case opens with a one-beat pickup: that is beat 4.
+        metronomeEvents: afterData.metronomeEvents.map((event, index) => {
+          if (index > 0 || testCase.name !== "edge-case-stress.musicxml") return event;
+          assert.deepEqual([event.midi, event.velocity], [81, .22], "a pickup is not accented");
+          return { ...event, midi: 88, velocity: .34 };
+        }),
         measureRects: afterData.measureRects.map((item) => {
           const rest = { ...item };
           delete rest.beatCurve;

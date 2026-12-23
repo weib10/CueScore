@@ -41,7 +41,7 @@
 .metronome-settings { padding: 12px 14px; }
 .metronome-settings fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
 .metronome-settings legend { padding: 0; margin-bottom: 5px; font-size: 14px; font-weight: 700; }
-.metronome-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+.metronome-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 .metronome-presets button, .metronome-extra select {
   min-height: 44px; border: 1px solid var(--line); border-radius: 8px;
   padding: 0 2px; background: var(--paper); color: var(--ink); font-size: 13px;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   boundMetronomeBpm,
+  compoundEighths,
   maximumMetronomeBpm,
   metronomeAccent,
   metronomeBeatCount,
@@ -8,6 +9,8 @@ import {
   minimumMetronomeBpm,
   type MetronomeSettings,
 } from "./metronome";
+
+const chineseCount: Record<number, string> = { 2: "兩", 3: "三", 4: "四", 6: "六", 9: "九", 12: "十二" };
 
 export function IndependentMetronome({
   id, settings, beat, status, error, onChange, onClose, onToggle,
@@ -28,7 +31,7 @@ export function IndependentMetronome({
   const setBpm = (value: number) => onChange({ bpm: boundMetronomeBpm(value, settings.bpm) });
   const count = metronomeBeatCount(settings);
   const label = status === "starting" ? "取消開始" : status === "playing" ? "停止打拍" : "開始打拍";
-  const sixPulses = settings.meter === "6/8" && settings.sixClicks;
+  const eighths = compoundEighths(settings.meter);
 
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="independent-metronome">
@@ -54,7 +57,7 @@ export function IndependentMetronome({
               onBlur={(event) => { setBpm(event.currentTarget.valueAsNumber); setTempoDraft(null); }}
               onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
             />
-            <span>{settings.meter === "6/8" ? "BPM（大拍）" : "BPM"}</span>
+            <span>{eighths ? "BPM（大拍）" : "BPM"}</span>
           </label>
           <button type="button" aria-label="節拍器速度加 1 BPM" onClick={() => setBpm(settings.bpm + 1)}>+</button>
         </div>
@@ -86,15 +89,15 @@ export function IndependentMetronome({
             {metronomeMeters.map((meter) => (
               <button key={meter} type="button" aria-pressed={settings.meter === meter}
                 onClick={() => onChange({ meter })}>
-                {meter === "6/8" ? meter : meter === "custom" ? "自訂" : `${meter} 拍`}
+                {compoundEighths(meter) ? meter : meter === "custom" ? "自訂" : `${meter} 拍`}
               </button>
             ))}
           </div>
-          {settings.meter === "6/8" && (
-            <label className="metronome-extra">6/8 打法
-              <select id={`${id}-compound`} name="independentMetronomeCompound" value={String(settings.sixClicks)} onChange={(event) => onChange({ sixClicks: event.currentTarget.value === "true" })}>
-                <option value="false">只打兩大拍</option>
-                <option value="true">打六下（3＋3）</option>
+          {eighths > 0 && (
+            <label className="metronome-extra">{settings.meter} 打法
+              <select id={`${id}-compound`} name="independentMetronomeCompound" value={String(settings.everyEighth)} onChange={(event) => onChange({ everyEighth: event.currentTarget.value === "true" })}>
+                <option value="false">只打{chineseCount[eighths / 3]}大拍</option>
+                <option value="true">打{chineseCount[eighths]}下（{Array(eighths / 3).fill("3").join("＋")}）</option>
               </select>
             </label>
           )}
@@ -115,7 +118,8 @@ export function IndependentMetronome({
           </label>
           <label className="metronome-accent">
             <input id={`${id}-accent`} name="independentMetronomeAccent" type="checkbox" checked={settings.accent} onChange={(event) => onChange({ accent: event.currentTarget.checked })} />
-            {sixPulses ? "第 1、4 下重音" : "首拍重音"}
+            {eighths > 0 && settings.everyEighth
+              ? `第 ${Array.from({ length: eighths / 3 }, (_, beat) => beat * 3 + 1).join("、")} 下重音` : "首拍重音"}
           </label>
         </details>
       </div>

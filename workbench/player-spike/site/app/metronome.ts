@@ -1,6 +1,6 @@
 import type { MeasureOccurrence, TempoPoint } from "./testSong";
 
-export const metronomeMeters = ["2", "3", "4", "6/8", "custom"] as const;
+export const metronomeMeters = ["2", "3", "4", "custom", "6/8", "9/8", "12/8"] as const;
 export const minimumMetronomeBpm = 30;
 export const maximumMetronomeBpm = 250;
 
@@ -8,7 +8,8 @@ export type MetronomePattern = {
   bpm: number;
   meter: typeof metronomeMeters[number];
   customCount: number;
-  sixClicks: boolean;
+  /** In 6/8, 9/8 and 12/8: click every eighth, not only the big beats. */
+  everyEighth: boolean;
 };
 
 export type MetronomeSound = { volume: number; accent: boolean };
@@ -16,6 +17,16 @@ export type MetronomeSettings = MetronomePattern & MetronomeSound;
 
 export function boundMetronomeBpm(bpm: number, fallback: number): number {
   return Math.min(maximumMetronomeBpm, Math.max(minimumMetronomeBpm, Math.round(Number.isFinite(bpm) ? bpm : fallback)));
+}
+
+/** Quarter notes from one beat of the time signature to the next: 6/8, 9/8 and 12/8 are counted in dotted quarters. */
+export function beatInQuarters({ beats, beatType }: { beats: number; beatType: number }): number {
+  return (beatType >= 8 && beats > 3 && beats % 3 === 0 ? 3 : 1) * 4 / beatType;
+}
+
+/** The number of eighths in a meter that is counted in dotted quarters; 0 for the others. */
+export function compoundEighths(meter: MetronomePattern["meter"]): number {
+  return meter === "6/8" || meter === "9/8" || meter === "12/8" ? Number.parseInt(meter, 10) : 0;
 }
 
 export function scoreMetronomePattern(
@@ -37,30 +48,32 @@ export function scoreMetronomePattern(
   const valid = signature && Number.isInteger(signature.beats) && signature.beats >= 1 && signature.beats <= 12
     && Number.isInteger(signature.beatType) && signature.beatType > 0;
   const beats = valid ? signature.beats : 4;
-  const compound = valid && beats === 6 && signature.beatType === 8;
+  const compound = valid && signature.beatType === 8 && (beats === 6 || beats === 9 || beats === 12)
+    ? `${beats}/8` as const : null;
   const pulseInQuarters = compound ? 1.5 : valid ? 4 / signature.beatType : 1;
   const bpm = quarterBpm > 0 && speed > 0 ? quarterBpm * speed / pulseInQuarters : NaN;
   return {
     bpm: boundMetronomeBpm(bpm, 84),
-    meter: compound ? "6/8" : beats === 2 ? "2" : beats === 3 ? "3" : beats === 4 ? "4" : "custom",
+    meter: compound ?? (beats === 2 ? "2" : beats === 3 ? "3" : beats === 4 ? "4" : "custom"),
     customCount: beats === 2 || beats === 3 || beats === 4 || compound ? 5 : beats,
-    sixClicks: false,
+    everyEighth: false,
   };
 }
 
-export function metronomeBeatCount({ meter, sixClicks, customCount }: MetronomePattern): number {
-  if (meter === "6/8") return sixClicks ? 6 : 2;
+export function metronomeBeatCount({ meter, everyEighth, customCount }: MetronomePattern): number {
+  const eighths = compoundEighths(meter);
+  if (eighths) return everyEighth ? eighths : eighths / 3;
   return meter === "custom" ? customCount : Number(meter);
 }
 
 export function metronomeAccent(settings: MetronomeSettings, beat: number): 0 | 1 | 2 {
   if (!settings.accent) return 0;
   if (beat === 0) return 2;
-  return settings.meter === "6/8" && settings.sixClicks && beat === 3 ? 1 : 0;
+  return compoundEighths(settings.meter) && settings.everyEighth && beat % 3 === 0 ? 1 : 0;
 }
 
 function interval(settings: MetronomePattern): number {
-  return 60 / settings.bpm / (settings.meter === "6/8" && settings.sixClicks ? 3 : 1);
+  return 60 / settings.bpm / (compoundEighths(settings.meter) && settings.everyEighth ? 3 : 1);
 }
 
 export class IndependentMetronomeAudio {

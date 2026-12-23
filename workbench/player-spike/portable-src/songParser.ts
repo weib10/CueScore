@@ -1,4 +1,5 @@
 import { INSTRUMENTS, isOwnPart, parseInstrumentId, withPart, type InstrumentId } from "../site/app/instruments";
+import { beatInQuarters } from "../site/app/metronome";
 import type { PracticeSongData } from "../site/app/PracticePlayer";
 import { normalizePracticeStatus, type PracticeStatus } from "../site/app/practiceStatus";
 import type {
@@ -1491,6 +1492,22 @@ function appendNotes(
   }
 }
 
+/**
+ * Where the score metronome clicks in a bar, in quarters from its start: the beats of its time signature.
+ * A pickup (a short bar that is not the last one) is the end of a bar, so its beats are counted from there.
+ */
+function measureClicks(measure: ParsedMeasure, isLast: boolean): Array<{ offset: number; accent: boolean }> {
+  const signature = measure.timeSignature;
+  const beat = signature ? beatInQuarters(signature) : 1;
+  const full = signature ? signature.beats * 4 / signature.beatType : measure.duration;
+  const missing = isLast ? 0 : Math.max(0, full - measure.duration);
+  const clicks: Array<{ offset: number; accent: boolean }> = [];
+  for (let index = Math.ceil((missing - .001) / beat); index * beat - missing < measure.duration - .001; index += 1) {
+    clicks.push({ offset: Math.max(0, index * beat - missing), accent: index === 0 });
+  }
+  return clicks;
+}
+
 export function songDataFromMusicXml(
   xmlText: string,
   manifest: SongManifest,
@@ -1578,12 +1595,12 @@ export function songDataFromMusicXml(
       });
     }
 
-    for (let metronomeBeat = 0; metronomeBeat < measure.duration - .001; metronomeBeat += 1) {
+    for (const { offset, accent } of measureClicks(measure, measureIndex === ownPart.measures.length - 1)) {
       metronomeEvents.push({
-        startBeat: beat + metronomeBeat,
+        startBeat: beat + offset,
         durationBeats: .07,
-        midi: metronomeBeat === 0 ? 88 : 81,
-        velocity: metronomeBeat === 0 ? .34 : .22,
+        midi: accent ? 88 : 81,
+        velocity: accent ? .34 : .22,
         track: "metronome",
         instrumentFamily: "percussion",
       });
