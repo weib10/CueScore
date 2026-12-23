@@ -246,3 +246,68 @@ test("a tremolo that starts or stops without its other note is played as written
   const data = play(time(4, 4) + tremolo("F", 8, "half", "start", 3) + note("G", 4) + tremolo("A", 4, "quarter", "stop", 3));
   assert.deepEqual(notes(data).map(([step, start]) => [step, start]), [["F", 0], ["G", 2], ["A", 3]]);
 });
+
+const key = (fifths) => `<attributes><key><fifths>${fifths}</fifths></key></attributes>`;
+/** A note with an ornament, its marks as MusicXML. */
+const ornamented = (step, duration, marks, { alter = "", inside = "" } = {}) => (
+  `<note><pitch><step>${step}</step>${alter && `<alter>${alter}</alter>`}<octave>4</octave></pitch><duration>${duration}</duration>${inside}<voice>1</voice>`
+  + `<notations><ornaments>${marks}</ornaments></notations></note>`
+);
+const midis = (data) => data.partEvents.map((event) => event.midi + 2);
+/** How the notes of a trill differ from the first one. */
+const upper = (data) => midis(data)[1] - midis(data)[0];
+const trill = "<trill-mark/>";
+
+test("a trill alternates with the note above, about thirteen notes a second, and ends on its own note", () => {
+  const data = play(`<direction><sound tempo="60"/></direction>${time(4, 4)}` + ornamented("G", 8, trill) + note("C", 8));
+  const played = notes(data).slice(0, -1);
+  assert.equal(played.length, 25, "two seconds");
+  assert.deepEqual([...new Set(played.filter((_, index) => index % 2 === 0).map(([step]) => step))], ["G"]);
+  assert.deepEqual([...new Set(played.filter((_, index) => index % 2).map(([step]) => step))], ["A"]);
+  assert.ok(played.at(-1)[2] <= 2, "it leaves the next note alone");
+  assert.equal(notes(data).at(-1)[1], 2);
+});
+
+test("a trill's upper note follows the key, the accidentals of its bar and the one printed at the sign", () => {
+  const alone = time(4, 4) + ornamented("E", 16, trill);
+  assert.equal(upper(play(alone)), 1);
+  assert.equal(upper(play(key(1) + alone)), 2, "F sharp in G major");
+  assert.equal(upper(play(key(-1) + time(4, 4) + ornamented("A", 16, trill))), 1, "B flat in F major");
+  assert.equal(upper(play(time(4, 4) + ornamented("B", 16, trill))), 1, "over the octave");
+  assert.equal(upper(play(alone.replace(trill, `${trill}<accidental-mark>sharp</accidental-mark>`))), 2);
+  const flatB = note("B", 8).replace("</step>", "</step><alter>-1</alter>");
+  const data = play(time(4, 4) + flatB + ornamented("A", 8, trill), ornamented("A", 16, trill));
+  assert.equal(midis(data)[2] - midis(data)[1], 1, "the flat still counts");
+  assert.equal(midis(data).at(-2) - midis(data).at(-1), 2, "but not in the next bar");
+});
+
+test("a trill runs on over a tie, and a short last note is held plain", () => {
+  const tie = (...types) => ({ inside: types.map((type) => `<tie type="${type}"/>`).join("") });
+  const tied = (step, duration) => note(step, duration).replace("<voice>", '<tie type="stop"/><voice>');
+  const long = play(time(4, 4) + ornamented("G", 16, trill, tie("start")), tied("G", 16));
+  assert.ok(notes(long).filter(([, start]) => start >= 4).length > 10);
+  const landing = play(time(4, 4) + ornamented("G", 16, trill, tie("start")), tied("G", 2) + note("C", 14));
+  const inBar = notes(landing).filter(([, start]) => start >= 4);
+  assert.deepEqual(inBar.map(([step]) => step), ["C"], "nothing is struck in the second bar before the C");
+  const [step, , end] = notes(landing).filter(([, start]) => start < 4).at(-1);
+  assert.equal(step, "G");
+  assert.ok(end > 4.4, "its last note is held into the next bar");
+});
+
+test("a trill stops for the grace notes that end it", () => {
+  const played = notes(play(time(4, 4) + ornamented("G", 8, trill) + grace("F") + grace("G") + note("A", 8)));
+  assert.deepEqual(played.slice(-3).map(([step, start]) => [step, start]), [["F", 1.68], ["G", 1.84], ["A", 2]]);
+  assert.ok(played.slice(0, -3).every(([, , end]) => end <= 1.68));
+});
+
+test("turns and mordents are quick notes at the start, and the rest of the note is held", () => {
+  const steps = (mark) => notes(play(time(4, 4) + ornamented("G", 16, mark)));
+  assert.equal(steps("<turn/>").map(([step]) => step).join(""), "AGFG");
+  assert.equal(steps("<inverted-turn/>").map(([step]) => step).join(""), "FGAG");
+  assert.equal(steps("<delayed-turn/>").map(([step]) => step).join(""), "GAGFG");
+  assert.equal(steps("<mordent/>").map(([step]) => step).join(""), "GFG");
+  assert.equal(steps("<inverted-mordent/>").map(([step]) => step).join(""), "GAG");
+  const [, , last] = steps("<mordent/>");
+  assert.ok(last[1] < .5 && last[2] > 3.8);
+  assert.ok(steps("<delayed-turn/>")[1][1] > 3);
+});

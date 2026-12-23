@@ -228,7 +228,14 @@ type ParsedNote = {
    * quarters. `velocity` is without the note's accent, which is for the first stroke only.
    */
   tremolo?: { type: string; step: number; velocity: number };
+  ornament?: Ornament;
 };
+
+/** A trill, turn or mordent, and how many semitones its upper and lower neighbours are away from the note. */
+type Ornament = { sign: string; up: number; down: number };
+
+/** An ornament on a note that sounds. `until`: where a trill ends when it is tied to a short last note. */
+type PlayedOrnament = Ornament & { until?: number };
 
 type ParsedMeasure = {
   sequenceIndex: number;
@@ -480,6 +487,28 @@ function computePitch(pitch: Element | undefined, unpitched: Element | undefined
   const alter = isPitch ? finiteNumber(alterText, 0) : 0;
   const octave = finiteNumber(octaveText, 4);
   return (octave + 1) * 12 + (stepSemitones[step] ?? 0) + alter + transpose;
+}
+
+const noteLetters = "CDEFGAB";
+const sharpOrder = "FCGDAEB";
+const accidentalAlters: Record<string, number> = {
+  sharp: 1, flat: -1, natural: 0, "double-sharp": 2, "sharp-sharp": 2, "flat-flat": -2, "natural-sharp": 1, "natural-flat": -1,
+};
+const ornamentSigns = new Set([
+  "trill-mark", "turn", "delayed-turn", "inverted-turn", "delayed-inverted-turn", "mordent", "inverted-mordent",
+]);
+
+/** The note above (1) or below (-1) as the page has it: its letter and octave, and its alteration by the key. */
+function neighbourOf(pitch: Element, direction: 1 | -1, fifths: number): { place: string; natural: number; keyAlter: number } {
+  const position = noteLetters.indexOf(childText(pitch, "step")) + direction;
+  const letter = noteLetters[(position + 7) % 7];
+  const octave = finiteNumber(childText(pitch, "octave"), 4) + Math.floor(position / 7);
+  const sharps = sharpOrder.indexOf(letter);
+  return {
+    place: `${letter}${octave}`,
+    natural: (octave + 1) * 12 + stepSemitones[letter],
+    keyAlter: fifths > sharps ? 1 : -fifths > 6 - sharps ? -1 : 0,
+  };
 }
 
 function hasActiveSlur(activeSlurs: Set<string>, prefix: string): boolean {
@@ -773,6 +802,8 @@ function parsePart(
     let trailingGraceCount = 0;
     let trailingMidHeaderPad = 0;
     const notes: ParsedNote[] = [];
+    /** The alterations written so far in this bar, by staff, letter and octave: they hold for an ornament's neighbour. */
+    const barAlters = new Map<string, number>();
     const slotQuarterByOnset = new Map<number, number>();
     const onsetMetaByKey = new Map<number, MeasureOnset>();
     const graceCountByKey = new Map<number, number>();
@@ -1020,6 +1051,8 @@ function parsePart(
       let noteType = "";
       let tremoloType = "";
       let tremoloStrokes = 0;
+      let ornamentSign = "";
+      const ornamentAlters: { above?: number; below?: number } = {};
       let slurEntries: Array<{ number: string; type: string }> | null = null;
 
       const noteChildren = item.children;
@@ -1081,6 +1114,14 @@ function parsePart(
                 tremoloType = sign.getAttribute("type") || "single";
                 tremoloStrokes = finiteNumber(sign.textContent?.trim(), 0);
               }
+              for (let oi = 0; oi < ntc.children.length; oi += 1) {
+                const mark = ntc.children[oi];
+                if (ornamentSigns.has(mark.localName)) ornamentSign ||= mark.localName;
+                else if (mark.localName === "accidental-mark") {
+                  const alter = accidentalAlters[mark.textContent?.trim() ?? ""];
+                  ornamentAlters[mark.getAttribute("placement") === "below" ? "below" : "above"] ??= alter;
+                }
+              }
             }
           }
         }
@@ -1133,8 +1174,28 @@ function parsePart(
       }
       const slurred = slurredBefore || slurEntries !== null;
       const legatoOut = hasActiveSlur(activeSlurs, slurPrefix);
+      if (pitchEl) {
+        barAlters.set(
+          `${staff}:${childText(pitchEl, "step")}${childText(pitchEl, "octave")}`,
+          finiteNumber(childText(pitchEl, "alter"), 0),
+        );
+      }
       if (!cue) {
         const midi = computePitch(pitchEl, unpitchedEl, transpose);
+        let ornament: Ornament | undefined;
+        if (ornamentSign && midi !== null && !grace) {
+          const distance = (direction: 1 | -1, written: number | undefined): number => {
+            if (!pitchEl) return 0;
+            const { place, natural, keyAlter } = neighbourOf(pitchEl, direction, keyFifths);
+            if (written !== undefined) barAlters.set(`${staff}:${place}`, written);
+            return natural + (barAlters.get(`${staff}:${place}`) ?? keyAlter) + transpose - midi;
+          };
+          ornament = {
+            sign: ornamentSign,
+            up: distance(1, ornamentAlters.above),
+            down: distance(-1, ornamentAlters.below),
+          };
+        }
         if (midi !== null && duration > 0) {
           let velocity = currentVelocity;
           if (hasAccent) velocity *= 1.12;
@@ -1167,6 +1228,7 @@ function parsePart(
                 velocity: currentVelocity,
               },
             } : {}),
+            ...(ornament ? { ornament } : {}),
           });
         }
       }
@@ -1578,6 +1640,8 @@ function appendNotes(
     scale?: number;
     /** What each voice played last; shared by all bars of the performance. */
     lastNotes: Map<string, NoteEvent[]>;
+    /** The notes with an ornament, for playOrnaments. */
+    ornaments: Map<NoteEvent, PlayedOrnament>;
   },
 ): void {
   const scale = options.scale ?? 1;
@@ -1614,6 +1678,8 @@ function appendNotes(
       && Math.abs(active.endBeat - startBeat) < .04,
     );
     if (canContinue && active) {
+      const ornament = options.ornaments.get(active.event);
+      if (ornament && !note.tieStart && !note.ornament && note.duration <= .5) ornament.until = startBeat;
       active.event.durationBeats = Math.max(active.event.durationBeats, endBeat - active.event.startBeat);
       active.event.legato = active.event.legato || note.slurred;
       active.endBeat = endBeat;
@@ -1641,6 +1707,10 @@ function appendNotes(
       partName: options.part.name,
     };
     output.push(event);
+    // The full scores are read by machine, and the turns and mordents found in them were slurs: only trills count there.
+    if (note.ornament && (options.track === "part" || note.ornament.sign === "trill-mark")) {
+      options.ornaments.set(event, { ...note.ornament });
+    }
     if (last && Math.abs(last[0].startBeat - startBeat) < .001) last.push(event);
     else options.lastNotes.set(voiceKey, [event]);
     // Keep the immediately preceding matching note as a repair candidate too.
@@ -1653,6 +1723,47 @@ function appendNotes(
       sourceMeasureIndex: options.sourceMeasureIndex,
     });
   }
+}
+
+/** How many notes a second an ornament plays, whatever the tempo. */
+const ornamentRate = 13;
+
+/**
+ * Write trills, turns and mordents out as the notes they stand for. It works on the notes as they sound, after ties
+ * have joined them and grace notes have taken their time, so a trill runs on over its ties and stops for its ending.
+ */
+function playOrnaments(events: NoteEvent[], ornaments: Map<NoteEvent, PlayedOrnament>, tempoMap: TempoPoint[]): NoteEvent[] {
+  if (!ornaments.size) return events;
+  return events.flatMap((event) => {
+    const ornament = ornaments.get(event);
+    if (!ornament) return [event];
+    // On percussion a trill sign is a roll.
+    const drum = event.instrumentFamily === "percussion";
+    const up = drum ? 0 : ornament.up;
+    const down = drum ? 0 : ornament.down;
+    const bpm = tempoMap.reduce((found, point) => (point.beat <= event.startBeat + .001 ? point.bpm : found), tempoMap[0]?.bpm ?? legacyPlaybackBpm);
+    const quick = bpm / 60 / ornamentRate;
+    const length = event.durationBeats;
+    /** Each note's distance from the written one, and where it starts; the last one lasts as long as the note. */
+    let played: Array<[distance: number, start: number]>;
+    if (ornament.sign === "trill-mark") {
+      const trilled = (ornament.until ?? event.startBeat + length) - event.startBeat;
+      const count = Math.max(3, 2 * Math.round((trilled / quick - 1) / 2) + 1); // odd: it ends on the written note
+      played = Array.from({ length: count }, (_, index) => [index % 2 ? up : 0, index * trilled / count]);
+    } else {
+      const turn = ornament.sign.includes("inverted-turn") ? [down, 0, up, 0] : [up, 0, down, 0];
+      const figure = ornament.sign.endsWith("turn") ? turn : [0, ornament.sign === "mordent" ? down : up, 0];
+      const delayed = ornament.sign.startsWith("delayed");
+      const step = Math.min(quick, length / (figure.length + (delayed ? 2 : 1)));
+      const first = delayed ? length - step * figure.length : 0;
+      played = figure.map((distance, index) => [distance, first + index * step]);
+      if (delayed) played.unshift([0, 0]);
+    }
+    return played.map(([distance, start], index) => {
+      const end = index < played.length - 1 ? Math.min(length, played[index + 1][1] + .03) : length;
+      return { ...event, midi: event.midi + distance, startBeat: event.startBeat + start, durationBeats: end - start, legato: true };
+    });
+  });
 }
 
 /** How long a bar of this time signature is, in quarters. */
@@ -1702,6 +1813,7 @@ export function songDataFromMusicXml(
   const tempoMap: TempoPoint[] = [];
   const partTies = new Map<string, TieState>();
   const lastNotes = new Map<string, NoteEvent[]>();
+  const ornaments = new Map<NoteEvent, PlayedOrnament>();
   let beat = 0;
   const scoreTempo = partScore.firstTempo ?? (normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm);
   const baseTempo = scoreTempo ?? legacyPlaybackBpm;
@@ -1754,6 +1866,7 @@ export function songDataFromMusicXml(
       part: ownPartInfo,
       track: "part",
       lastNotes,
+      ornaments,
     });
 
     for (const part of backgroundParts) {
@@ -1767,6 +1880,7 @@ export function songDataFromMusicXml(
         part: part.info,
         track: "background",
         lastNotes: lastBackgroundNotes,
+        ornaments,
         scale: scale >= .5 && scale <= 2 ? scale : 1,
       });
     }
@@ -1825,8 +1939,8 @@ export function songDataFromMusicXml(
     },
     timeline,
     measureRects,
-    partEvents: partEvents.sort((a, b) => a.startBeat - b.startBeat),
-    backgroundEvents: backgroundEvents.sort((a, b) => a.startBeat - b.startBeat),
+    partEvents: playOrnaments(partEvents, ornaments, tempoMap).sort((a, b) => a.startBeat - b.startBeat),
+    backgroundEvents: playOrnaments(backgroundEvents, ornaments, tempoMap).sort((a, b) => a.startBeat - b.startBeat),
     metronomeEvents,
   };
 }
