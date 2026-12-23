@@ -217,6 +217,8 @@ type ParsedNote = {
   tieStop: boolean;
   slurred: boolean;
   legatoOut: boolean;
+  /** A grace note: its place among the `count` that lead to the same note. `start` is where that note starts. */
+  grace?: { index: number; count: number };
 };
 
 type ParsedMeasure = {
@@ -699,6 +701,15 @@ function parsePart(
 
     let cursor = 0;
     let furthest = 0;
+    /** The grace notes of each voice that are still waiting for the note they lead to. */
+    const openGraces = new Map<string, Array<{ index: number; count: number }>>();
+    const closeGraces = (voiceKey: string): void => {
+      const group = openGraces.get(voiceKey);
+      if (!group) return;
+      const count = group[group.length - 1].index + 1;
+      for (const place of group) place.count = count;
+      openGraces.delete(voiceKey);
+    };
     let lastNoteStart = 0;
     let hasStartTimeChange = false;
     let startKeyChangeAccidentals = 0;
@@ -1043,6 +1054,7 @@ function parsePart(
       const voice = voiceEl?.textContent?.trim() || "1";
       const staff = staffEl?.textContent?.trim() || "1";
       const slurPrefix = `${voice}:${staff}:`;
+      if (!grace && !chord) closeGraces(slurPrefix);
       const slurredBefore = hasActiveSlur(activeSlurs, slurPrefix);
       if (slurEntries) {
         for (let si = 0; si < slurEntries.length; si += 1) {
@@ -1062,6 +1074,14 @@ function parsePart(
           if (hasAccent) velocity *= 1.12;
           if (hasStrongAccent) velocity *= 1.2;
           if (hasStaccato) velocity *= .92;
+          let gracePlace: ParsedNote["grace"];
+          if (grace) {
+            const group = openGraces.get(slurPrefix) ?? [];
+            const last = group[group.length - 1]?.index ?? -1;
+            gracePlace = { index: chord ? Math.max(0, last) : last + 1, count: 1 };
+            group.push(gracePlace);
+            openGraces.set(slurPrefix, group);
+          }
           notes.push({
             start: noteStart,
             duration,
@@ -1073,6 +1093,7 @@ function parsePart(
             tieStop,
             slurred,
             legatoOut,
+            ...(gracePlace ? { grace: gracePlace } : {}),
           });
         }
       }
@@ -1080,9 +1101,11 @@ function parsePart(
         lastNoteStart = noteStart;
         if (!grace) cursor += rawDuration;
       }
-      furthest = Math.max(furthest, noteStart + duration);
+      // A grace note takes no time of its own: one after the last note must not make the bar longer.
+      furthest = Math.max(furthest, noteStart + (grace ? 0 : duration));
     }
     flushPendingGrace();
+    for (const voiceKey of [...openGraces.keys()]) closeGraces(voiceKey);
     attrEvents.sort((a, b) => (a.beat - b.beat) || (a.order - b.order));
     for (let ei = 0; ei < attrEvents.length; ei += 1) {
       const ev = attrEvents[ei];
@@ -1416,6 +1439,54 @@ function backgroundMeasureFor(
   return byLabel.get(mainMeasure.printedLabel) ?? sameIndex;
 }
 
+/** How long a grace note sounds, in quarters, when the note before it leaves the room. */
+const graceBeats = .16;
+
+/**
+ * Give grace notes their own moment: just before the beat of the note they lead to, taken from the end of the
+ * note before (at most half of it). With nothing before them they start on the beat, and their note follows.
+ * Returns the notes with their real starts; `lastNotes` holds what each voice played last, across bars.
+ */
+function placeGraceNotes(
+  notes: ParsedNote[],
+  baseBeat: number,
+  scale: number,
+  lastNotes: Map<string, NoteEvent[]>,
+  partId: string,
+): ParsedNote[] {
+  if (!notes.some((note) => note.grace)) return notes;
+  const placed: ParsedNote[] = [];
+  /** Per voice: where its last note in this bar started, and how far its next note is pushed back. */
+  const previousStart = new Map<string, number>();
+  const pushed = new Map<string, { start: number; by: number }>();
+  let step = 0;
+  let first = 0;
+  for (const note of notes) {
+    const voiceKey = `${partId}:${note.voice}:${note.staff}`;
+    if (!note.grace) {
+      const push = pushed.get(voiceKey);
+      const by = push && Math.abs(push.start - note.start) < .001 ? Math.min(push.by, note.duration / 2) : 0;
+      placed.push(by ? { ...note, start: note.start + by, duration: note.duration - by } : note);
+      previousStart.set(voiceKey, note.start);
+      continue;
+    }
+    if (note.grace.index === 0) {
+      const wanted = note.grace.count * graceBeats;
+      const inThisBar = previousStart.get(voiceKey);
+      const before = lastNotes.get(voiceKey)?.[0]?.startBeat;
+      const room = inThisBar !== undefined ? (note.start - inThisBar) / 2
+        : before !== undefined ? (note.start - (before - baseBeat) / scale) / 2
+        : note.start + baseBeat / scale;
+      const taken = room > .001 ? Math.min(wanted, room) : 0;
+      if (!taken) pushed.set(voiceKey, { start: note.start, by: wanted });
+      step = (taken || wanted) / note.grace.count;
+      first = note.start - taken;
+    }
+    placed.push({ ...note, start: first + note.grace.index * step, duration: step });
+  }
+  return placed;
+}
+
 function appendNotes(
   output: NoteEvent[],
   activeTies: Map<string, TieState>,
@@ -1427,14 +1498,25 @@ function appendNotes(
     part: ScorePartInfo;
     track: TrackName;
     scale?: number;
+    /** What each voice played last; shared by all bars of the performance. */
+    lastNotes: Map<string, NoteEvent[]>;
   },
 ): void {
   const scale = options.scale ?? 1;
   for (const [key, state] of activeTies) {
     if (state.endBeat < options.baseBeat - .01) activeTies.delete(key);
   }
-  for (const note of notes) {
+  for (const note of placeGraceNotes(notes, options.baseBeat, scale, options.lastNotes, options.part.id)) {
     const startBeat = options.baseBeat + note.start * scale;
+    const voiceKey = `${options.part.id}:${note.voice}:${note.staff}`;
+    const last = options.lastNotes.get(voiceKey);
+    if (note.grace) {
+      for (const event of last ?? []) {
+        if (event.startBeat < startBeat - .001) {
+          event.durationBeats = Math.min(event.durationBeats, startBeat - event.startBeat);
+        }
+      }
+    }
     const rawEnd = startBeat + note.duration * scale;
     // A slur joins different pitches rather than merging them like a tie.  A
     // tiny overlap removes the artificial gap left by the synth envelope,
@@ -1480,6 +1562,8 @@ function appendNotes(
       partName: options.part.name,
     };
     output.push(event);
+    if (last && Math.abs(last[0].startBeat - startBeat) < .001) last.push(event);
+    else options.lastNotes.set(voiceKey, [event]);
     // Keep the immediately preceding matching note as a repair candidate too.
     // OMR sometimes recognizes only the tie-stop end of a printed tie; that
     // explicit stop is still enough to join it safely when pitch, voice,
@@ -1529,6 +1613,7 @@ export function songDataFromMusicXml(
   const metronomeEvents: NoteEvent[] = [];
   const tempoMap: TempoPoint[] = [];
   const partTies = new Map<string, TieState>();
+  const lastNotes = new Map<string, NoteEvent[]>();
   let beat = 0;
   const scoreTempo = partScore.firstTempo ?? (normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm);
   const baseTempo = scoreTempo ?? legacyPlaybackBpm;
@@ -1544,6 +1629,7 @@ export function songDataFromMusicXml(
     backgroundParts = backgroundScore.parts.filter((part) => part.info.id !== excludedId);
   }
   const backgroundTies = new Map<string, TieState>();
+  const lastBackgroundNotes = new Map<string, NoteEvent[]>();
   const backgroundLabelIndexCache = new WeakMap<ParsedPart, Map<string, ParsedMeasure>>();
 
   order.forEach((measureIndex, occurrenceIndex) => {
@@ -1579,6 +1665,7 @@ export function songDataFromMusicXml(
       sourceMeasureIndex: measureIndex,
       part: ownPartInfo,
       track: "part",
+      lastNotes,
     });
 
     for (const part of backgroundParts) {
@@ -1591,6 +1678,7 @@ export function songDataFromMusicXml(
         sourceMeasureIndex: backgroundMeasure.sequenceIndex,
         part: part.info,
         track: "background",
+        lastNotes: lastBackgroundNotes,
         scale: scale >= .5 && scale <= 2 ? scale : 1,
       });
     }

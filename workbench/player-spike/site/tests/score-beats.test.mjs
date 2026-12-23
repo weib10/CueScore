@@ -115,3 +115,48 @@ test("the independent metronome opens in 9/8 and 12/8 and counts their big beats
     );
   }
 });
+
+const grace = (step) => `<note><grace/><pitch><step>${step}</step><octave>4</octave></pitch><voice>1</voice></note>`;
+const midiOf = { C: 60, D: 62, E: 64, F: 65, G: 67, A: 69, B: 71 };
+/** The part's notes as step, start and end in beats. The song's part sounds a tone lower than it is written. */
+const notes = (data) => data.partEvents.map((event) => [
+  Object.keys(midiOf).find((step) => midiOf[step] === event.midi + 2),
+  near(event.startBeat), near(event.startBeat + event.durationBeats),
+]);
+
+test("a grace note sounds just before its note and takes its time from the note before", () => {
+  const [before, small, main] = notes(play(time(4, 4) + note("C", 8) + grace("B") + note("A", 8)));
+  assert.deepEqual(small.slice(0, 2), ["B", 1.84]);
+  assert.ok(small[2] <= 2, "it has ended when its note starts");
+  assert.ok(before[2] <= 1.84, "the note before makes room");
+  assert.deepEqual(main.slice(0, 2), ["A", 2], "its note stays on the beat");
+});
+
+test("several grace notes follow each other", () => {
+  const played = notes(play(time(4, 4) + note("C", 8) + grace("F") + grace("G") + note("F", 8)));
+  assert.deepEqual(played.map(([step, start]) => [step, start]), [["C", 0], ["F", 1.68], ["G", 1.84], ["F", 2]]);
+  assert.ok(played[1][2] <= 1.84);
+});
+
+test("a grace note before the first note of a bar sounds in the bar before, also when it is written there", () => {
+  for (const bars of [
+    [time(4, 4) + note("C", 16), grace("B") + note("A", 16)],
+    [time(4, 4) + note("C", 16) + grace("B"), note("A", 16)],
+  ]) {
+    const data = play(...bars);
+    assert.deepEqual(notes(data).map(([step, start]) => [step, start]), [["C", 0], ["B", 3.84], ["A", 4]]);
+    assert.equal(data.timeline[1].startBeat, 4, "the bars keep their length");
+  }
+});
+
+test("a grace note never takes more than half of a short note before it", () => {
+  const played = notes(play(time(4, 4) + note("C", 1) + grace("F") + grace("G") + note("A", 15)));
+  assert.deepEqual(played.map(([step, start]) => [step, start]), [["C", 0], ["F", .125], ["G", .188], ["A", .25]]);
+});
+
+test("with nothing before it, a grace note starts on the beat and its note follows", () => {
+  const [small, main] = notes(play(time(4, 4) + grace("B") + note("A", 16)));
+  assert.deepEqual(small.slice(0, 2), ["B", 0]);
+  assert.deepEqual(main.slice(0, 2), ["A", .16]);
+  assert.ok(main[2] <= 4);
+});

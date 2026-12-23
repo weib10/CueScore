@@ -459,6 +459,14 @@ test("songDataFromMusicXml output is 100% deepEqual to baseline a67435c on gate2
       const { partEvents, ...unrenamed } = afterData;
       const { instrument, ...songBeforeInstruments } = afterData.song;
       assert.equal(instrument, "clarinet3", `${testCase.name}: a manifest with no instrument is Clarinet 3`);
+      if (testCase.name === "edge-case-stress.musicxml") {
+        // The baseline played this score's opening grace note together with its note. Now it comes first.
+        const [small, main] = partEvents;
+        const [smallBefore, mainBefore] = beforeData.clarinetEvents;
+        assert.deepEqual([small.midi, small.startBeat, main.midi, main.startBeat], [smallBefore.midi, 0, mainBefore.midi, .16]);
+        Object.assign(small, { startBeat: smallBefore.startBeat, durationBeats: smallBefore.durationBeats });
+        Object.assign(main, { startBeat: mainBefore.startBeat, durationBeats: mainBefore.durationBeats });
+      }
       const normalizedAfterData = {
         ...unrenamed,
         song: songBeforeInstruments,
