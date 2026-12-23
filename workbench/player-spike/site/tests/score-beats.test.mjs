@@ -97,6 +97,35 @@ test("a short last bar starts on its first beat: it is what the pickup left over
   );
 });
 
+const repeatStart = '<barline location="left"><repeat direction="forward"/></barline>';
+const repeatEnd = '<barline location="right"><repeat direction="backward"/></barline>';
+
+test("a short bar before a repeat sign, or one that the next bar completes, starts on its first beat", () => {
+  // The pickup's beat is left out of the bar that repeats back to it.
+  assert.deepEqual(
+    clicks(play(
+      ['number="0" implicit="yes"', time(4, 4) + note("G", 4)], repeatStart + note("C", 16),
+      ['number="2" implicit="yes"', note("C", 12) + repeatEnd],
+    )).slice(0, 8),
+    ["0", "1!", "2", "3", "4", "5!", "6", "7"],
+  );
+  // One printed bar cut in two by the repeat signs: the second half goes on counting.
+  assert.deepEqual(
+    clicks(play(
+      time(4, 4) + note("C", 16), ['number="2" implicit="yes"', note("C", 6)],
+      ['number="X1" implicit="yes"', repeatStart + note("C", 10)], note("C", 16) + repeatEnd,
+    )).slice(0, 9),
+    ["0!", "1", "2", "3", "4!", "5", "6", "7", "8!"],
+  );
+});
+
+test("a pickup to a new section ends the bar before that section", () => {
+  assert.deepEqual(
+    clicks(play(time(4, 4) + note("C", 16), ['number="2" implicit="yes"', note("G", 8)], note("C", 16))),
+    ["0!", "1", "2", "3", "4", "5", "6!", "7", "8", "9"],
+  );
+});
+
 test("the independent metronome opens in 9/8 and 12/8 and counts their big beats or every eighth", () => {
   const settingsFor = (beats) => ({
     ...metronome.scoreMetronomePattern(0, { beats, beatType: 8 }, [{ beat: 0, bpm: 180 }], 180, 1),
@@ -130,6 +159,8 @@ test("a grace note sounds just before its note and takes its time from the note 
   assert.ok(small[2] <= 2, "it has ended when its note starts");
   assert.ok(before[2] <= 1.84, "the note before makes room");
   assert.deepEqual(main.slice(0, 2), ["A", 2], "its note stays on the beat");
+  const data = play(time(4, 4) + note("C", 8) + grace("B") + note("A", 8));
+  assert.deepEqual(data.partEvents.map((event) => event.leadsTo), [undefined, 2, undefined], "it says which note it belongs to");
 });
 
 test("several grace notes follow each other", () => {

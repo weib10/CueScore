@@ -955,3 +955,50 @@ test("stopping ends the loop, and playing without one ends at the last beat", as
   assert.deepEqual(scheduledBeats(harness).slice(afterStop).map(({ beat }) => beat), [0, 1, 2, 3]);
   audio.disposeSharedAudioEngine();
 });
+
+test("a grace note belongs to its note: a loop or a start on that note plays it, one that ends there does not", async () => {
+  // Bar 2 (beats 4 to 8) opens with a grace note, and so does bar 3. The first one is slurred, so it overlaps a little.
+  const click = (midi, startBeat, durationBeats, leadsTo) => ({
+    startBeat, durationBeats, midi, velocity: .5, track: "metronome", instrumentFamily: "percussion", ...(leadsTo ? { leadsTo } : {}),
+  });
+  const events = [click(60, 0, 3.84), click(69, 3.84, .19, 4), click(67, 4, 3.84), click(63, 7.84, .16, 8), click(64, 8, 4)];
+  const heard = (harness) => harness.contexts[0].oscillators.map((oscillator) => [
+    Math.round(69 + 12 * Math.log2(oscillator.frequency.value / 440)), oscillator.startTime,
+  ]).sort((a, b) => a[1] - b[1]);
+  for (const speed of [1, .5]) {
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const engine = audio.getSharedAudioEngine();
+    await engine.play({ bpm: 60, speed, startBeat: 4, stopBeat: 12, loop: { startBeat: 4, endBeat: 8 }, events });
+    assert.ok(heard(harness)[0][1] > .012, "the first one is not cut short");
+    assert.equal(engine.currentBeat(), 4);
+    harness.runClock(12 / speed);
+    const laps = heard(harness).slice(0, 6);
+    assert.deepEqual(laps.map(([midi]) => midi), [69, 67, 69, 67, 69, 67]);
+    for (let index = 0; index < 6; index += 2) {
+      assert.ok(Math.abs(laps[index + 1][1] - laps[index][1] - .16 / speed) < 1e-6, "just before its note");
+      if (index) assert.ok(Math.abs(laps[index + 1][1] - laps[index - 1][1] - 4 / speed) < 1e-6, "the lap keeps its length");
+    }
+    audio.disposeSharedAudioEngine();
+  }
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  await audio.getSharedAudioEngine().play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 12, events });
+  harness.runClock(13);
+  assert.deepEqual(heard(harness).map(([midi]) => midi), [60, 69, 67, 63, 64], "played through, each sounds once");
+  audio.disposeSharedAudioEngine();
+});
+
+test("starting a hair before the end of a loop goes on with its first beat", async () => {
+  const endBeat = Array.from({ length: 20 }, () => .2).reduce((sum, length) => sum + length, 0);
+  assert.ok(endBeat > 4, "the bar line is a rounding error past beat 4");
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  await engine.prepare(beatEvents(4));
+  harness.contexts[0].currentTime = 100; // late enough for that error to vanish in the clock's own rounding
+  await engine.play({ bpm: 60, speed: 1, startBeat: 4, stopBeat: 8, loop: { startBeat: 0, endBeat }, events: beatEvents(4) });
+  harness.runClock(112);
+  assert.deepEqual(scheduledBeats(harness).slice(0, 8).map(({ beat }) => beat), [0, 1, 2, 3, 0, 1, 2, 3]);
+  audio.disposeSharedAudioEngine();
+});

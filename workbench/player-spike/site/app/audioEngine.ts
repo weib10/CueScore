@@ -462,21 +462,33 @@ export class PracticeAudioEngine {
     this.stopSources();
     if (!this.context || (this.context.state as string) === "closed") return;
     this.anchorTime = this.context.currentTime + .045;
-    this.anchorBeat = options.startBeat;
     this.bpm = options.bpm;
     this.speed = options.speed;
     this.tempoMap = normalizedTempoMap(options.tempoMap, options.bpm);
-    this.anchorScoreSeconds = scoreSecondsAtBeat(options.startBeat, this.tempoMap, options.bpm);
     this.loop = options.loop && options.loop.endBeat > options.loop.startBeat ? {
       ...options.loop,
       startSeconds: scoreSecondsAtBeat(options.loop.startBeat, this.tempoMap, options.bpm),
       endSeconds: scoreSecondsAtBeat(options.loop.endBeat, this.tempoMap, options.bpm),
     } : null;
+    // At the end of the loop, or a rounding error before it, is at its start.
+    const startBeat = this.loop && options.startBeat >= this.loop.endBeat - .001 ? this.loop.startBeat : options.startBeat;
+    this.anchorBeat = startBeat;
+    this.anchorScoreSeconds = scoreSecondsAtBeat(startBeat, this.tempoMap, options.bpm);
     this.playbackStopBeat = this.loop ? this.loop.endBeat : options.stopBeat;
     this.queuedEvents = [...options.events].sort((a, b) => a.startBeat - b.startBeat);
-    this.startLap(options.startBeat, this.anchorTime, this.anchorScoreSeconds);
+    // The grace notes of the first note come before it, so they need a moment first.
+    const leadSeconds = this.graceNotesOf(startBeat).reduce((longest, event) => Math.max(
+      longest, this.anchorScoreSeconds - scoreSecondsAtBeat(event.startBeat, this.tempoMap, options.bpm),
+    ), 0);
+    this.anchorTime += leadSeconds / this.speed;
+    this.startLap(startBeat, this.anchorTime, this.anchorScoreSeconds);
     this.scheduleWindow();
     this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
+  }
+
+  /** The grace notes that lead to the note on this beat. */
+  private graceNotesOf(beat: number): NoteEvent[] {
+    return this.queuedEvents.filter((event) => event.leadsTo !== undefined && Math.abs(event.leadsTo - beat) < .001);
   }
 
   private startLap(beat: number, time: number, scoreSeconds: number): void {
@@ -485,6 +497,14 @@ export class PracticeAudioEngine {
     this.lapScoreSeconds = scoreSeconds;
     this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > beat);
     if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
+    for (const event of this.graceNotesOf(beat)) {
+      const startSeconds = scoreSecondsAtBeat(event.startBeat, this.tempoMap, this.bpm);
+      const endSeconds = scoreSecondsAtBeat(event.startBeat + event.durationBeats, this.tempoMap, this.bpm);
+      const when = time - (scoreSeconds - startSeconds) / this.speed;
+      if (this.context && when >= this.context.currentTime) {
+        this.scheduleNote(event, when, Math.max(.025, (endSeconds - startSeconds) / this.speed));
+      }
+    }
   }
 
   currentBeat(): number {
@@ -550,6 +570,10 @@ export class PracticeAudioEngine {
       if (event.startBeat >= scheduleThrough) break;
       this.nextEventIndex += 1;
       const eventEnd = event.startBeat + event.durationBeats;
+      // A grace note is played with its note: not here when that is the first one (startLap) or beyond the end.
+      if (event.leadsTo !== undefined && (
+        event.leadsTo <= this.playbackStartBeat + .001 || event.leadsTo >= this.playbackStopBeat - .001
+      )) continue;
       if (eventEnd <= nowBeat || event.startBeat >= this.playbackStopBeat) continue;
       const clippedStart = Math.max(event.startBeat, nowBeat, this.playbackStartBeat);
       const clippedEnd = Math.min(eventEnd, this.playbackStopBeat);

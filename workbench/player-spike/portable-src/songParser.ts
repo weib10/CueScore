@@ -217,8 +217,11 @@ type ParsedNote = {
   tieStop: boolean;
   slurred: boolean;
   legatoOut: boolean;
-  /** A grace note: its place among the `count` that lead to the same note. `start` is where that note starts. */
-  grace?: { index: number; count: number };
+  /**
+   * A grace note: its place among the `count` that lead to the same note. `start` is where that note starts;
+   * once placed before it, `leadsTo` keeps that.
+   */
+  grace?: { index: number; count: number; leadsTo?: number };
 };
 
 type ParsedMeasure = {
@@ -1482,7 +1485,12 @@ function placeGraceNotes(
       step = (taken || wanted) / note.grace.count;
       first = note.start - taken;
     }
-    placed.push({ ...note, start: first + note.grace.index * step, duration: step });
+    placed.push({
+      ...note,
+      start: first + note.grace.index * step,
+      duration: step,
+      ...(first < note.start ? { grace: { ...note.grace, leadsTo: note.start } } : {}),
+    });
   }
   return placed;
 }
@@ -1552,6 +1560,7 @@ function appendNotes(
       velocity: options.track === "background" ? note.velocity * .72 : note.velocity,
       track: options.track,
       legato: note.slurred,
+      ...(note.grace?.leadsTo !== undefined ? { leadsTo: options.baseBeat + note.grace.leadsTo * scale } : {}),
       instrumentFamily: options.part.instrumentFamily ?? familyForPart(
         [options.part.name, options.part.abbreviation, options.part.instrumentName].filter(Boolean).join(" "),
         options.part.midiProgram,
@@ -1578,13 +1587,15 @@ function appendNotes(
 
 /**
  * Where the score metronome clicks in a bar, in quarters from its start: the beats of its time signature.
- * A pickup (a short bar that is not the last one) is the end of a bar, so its beats are counted from there.
+ * A pickup, to the piece or to a section, is the end of a bar, so its beats are counted from there. A short bar
+ * that closes the piece or a repeat, or that the next short bar completes, is the start of one.
  */
-function measureClicks(measure: ParsedMeasure, isLast: boolean): Array<{ offset: number; accent: boolean }> {
+function measureClicks(measure: ParsedMeasure, next: ParsedMeasure | undefined): Array<{ offset: number; accent: boolean }> {
   const signature = measure.timeSignature;
   const beat = signature ? beatInQuarters(signature) : 1;
   const full = signature ? signature.beats * 4 / signature.beatType : measure.duration;
-  const missing = isLast ? 0 : Math.max(0, full - measure.duration);
+  const startsBar = !next || measure.repeatBackward || measure.duration + next.duration <= full + .001;
+  const missing = startsBar ? 0 : Math.max(0, full - measure.duration);
   const clicks: Array<{ offset: number; accent: boolean }> = [];
   for (let index = Math.ceil((missing - .001) / beat); index * beat - missing < measure.duration - .001; index += 1) {
     clicks.push({ offset: Math.max(0, index * beat - missing), accent: index === 0 });
@@ -1683,7 +1694,7 @@ export function songDataFromMusicXml(
       });
     }
 
-    for (const { offset, accent } of measureClicks(measure, measureIndex === ownPart.measures.length - 1)) {
+    for (const { offset, accent } of measureClicks(measure, ownPart.measures[measureIndex + 1])) {
       metronomeEvents.push({
         startBeat: beat + offset,
         durationBeats: .07,

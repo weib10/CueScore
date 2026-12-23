@@ -16,6 +16,8 @@ export type NoteEvent = {
   midi: number;
   velocity: number;
   track: TrackName;
+  /** A grace note: the beat of the note it leads to, just after it. */
+  leadsTo?: number;
   /** A phrase/slur note uses a softer envelope so adjacent pitches sound connected. */
   legato?: boolean;
   instrumentFamily?: InstrumentFamily;
