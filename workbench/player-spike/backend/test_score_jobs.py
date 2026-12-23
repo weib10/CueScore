@@ -153,6 +153,43 @@ class ScoreJobTests(unittest.TestCase):
         self.assertFalse(project.exists())
 
 
+class SafeSaveTests(unittest.TestCase):
+    """A power cut during a save leaves the old file or the new one, never an empty one."""
+
+    def order_of_saving(self, save: object) -> list[str]:
+        order: list[str] = []
+        real_sync, real_replace = os.fsync, Path.replace
+
+        def sync(descriptor: int) -> None:
+            order.append(f"on disk: {os.fstat(descriptor).st_size > 0}")
+            real_sync(descriptor)
+
+        def replace(source: Path, target: Path) -> Path:
+            order.append("renamed")
+            return real_replace(source, target)
+
+        with mock.patch.object(server.os, "fsync", side_effect=sync), \
+             mock.patch.object(Path, "replace", autospec=True, side_effect=replace):
+            save()
+        return order
+
+    def test_json_is_on_disk_before_it_takes_the_old_files_place(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            order = self.order_of_saving(lambda: server.atomic_json(path, {"title": "synthetic"}))
+            self.assertEqual(order, ["on disk: True", "renamed"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"title": "synthetic"})
+
+    def test_an_uploaded_score_is_on_disk_before_it_takes_the_old_files_place(self) -> None:
+        score = (b'<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Flute</part-name>'
+                 b'</score-part></part-list><part id="P1"/></score-partwise>')
+        with tempfile.TemporaryDirectory() as directory:
+            order = self.order_of_saving(
+                lambda: server.store_background_musicxml(Path(directory), score, "clarinet3"))
+            self.assertEqual(order, ["on disk: True", "renamed"])
+            self.assertEqual((Path(directory) / "total-score.musicxml").read_bytes(), score)
+
+
 class RecognitionActionTests(test_folders.ImportTestCase):
     """Cancelling and retrying never leave a song waiting for a job that does not exist."""
 

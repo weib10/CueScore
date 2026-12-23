@@ -258,6 +258,17 @@ def app_commit() -> str | None:
         return None
 
 
+def write_to_disk(path: Path, content: bytes) -> None:
+    """Write a file and wait until the disk has it.
+
+    Renaming a file that is still only in memory can leave an empty one behind after a power cut.
+    """
+    with path.open("wb") as file:
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+
+
 def atomic_json(path: Path, value: dict[str, Any]) -> None:
     with ATOMIC_WRITE_LOCK:
         _atomic_json_once(path, value)
@@ -270,7 +281,9 @@ def _atomic_json_once(path: Path, value: dict[str, Any]) -> None:
     # A sibling with a unique name keeps each JSON replacement atomic.
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        # The platform's own line endings, as write_text gave these files.
+        text = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", os.linesep)
+        write_to_disk(temporary, text.encode("utf-8"))
         replace_when_unread(temporary, path)
         os.chmod(path, 0o664)
     finally:
@@ -1908,7 +1921,7 @@ def extract_score_parts(music_xml_path: Path) -> list[dict[str, Any]]:
 def store_background_musicxml(project: Path, payload: bytes, instrument_id: str) -> dict[str, Any]:
     output_path = project / "total-score.musicxml"
     temporary = project / "total-score.musicxml.uploading"
-    temporary.write_bytes(payload)
+    write_to_disk(temporary, payload)
     try:
         detected_parts = extract_score_parts(temporary)
         if not detected_parts:
