@@ -657,8 +657,7 @@ export function LibraryApp() {
       const response = await postPair<ApiError>(pairingInput);
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法配對"));
       setPairingInput("");
-      setPairingRequired(false);
-      await refreshSongs();
+      await refreshSongs(); // shows the library once its songs are known
       showToast("iPad 已配對；之後會自動連接這個私人曲庫");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "無法配對");

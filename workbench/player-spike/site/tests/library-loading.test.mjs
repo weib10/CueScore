@@ -380,6 +380,28 @@ test("a new iPad pairs once before the private library is shown", async () => {
   assert.equal(songsRequests, 2, "pairing should refresh the library exactly once");
 });
 
+test("a link to a song still opens it when the device has to be paired first", async () => {
+  let paired = false;
+  const library = await renderLibrary({
+    hash: "#song=song-1",
+    handleRequest: async (url) => {
+      if (String(url) === "/api/pair") { paired = true; return jsonResponse({ ok: true }); }
+      if (String(url) !== "/api/songs") return textResponse("<score-partwise/>");
+      // The list takes a moment, so the page is drawn once between pairing and the songs.
+      if (paired) { library.rerender(); return jsonResponse({ songs: [reviewedSong], canWrite: true }); }
+      return jsonResponse({ error: "需要配對", pairingRequired: true }, { ok: false, status: 401 });
+    },
+  });
+  await settled();
+  const panel = () => findElement(library.rerender(), (node) => node.props?.className === "pairing-panel");
+  findElement(panel(), (node) => node.props?.name === "pairingCode").props.onChange({ target: { value: "123456" } });
+  panel().props.onSubmit({ preventDefault() {} });
+  await settled();
+  library.rerender();
+  await settledAfterPaint();
+  assert.equal(library.parsedSongs.length, 1);
+});
+
 test("a Tailscale-authorized device opens the library without a pairing request", async () => {
   const library = await renderLibrary({
     handleRequest: async (url) => {
