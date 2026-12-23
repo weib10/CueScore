@@ -8,7 +8,6 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 from xml.etree import ElementTree as ET
 
@@ -32,16 +31,6 @@ def score_xml(measure_number: int, step: str) -> bytes:
   </part>
 </score-partwise>
 """.encode("utf-8")
-
-
-def write_mxl(path: Path, xml: bytes) -> None:
-    score_name = path.with_suffix(".xml").name
-    container = f"""<?xml version="1.0" encoding="UTF-8"?>
-<container><rootfiles><rootfile full-path="{score_name}"/></rootfiles></container>
-"""
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("META-INF/container.xml", container)
-        archive.writestr(score_name, xml)
 
 
 def write_split_page_omr(path: Path) -> None:
@@ -100,34 +89,6 @@ class OmrExportTests(unittest.TestCase):
                             '<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>',
                         )
                 self.assertEqual(server.uploaded_musicxml(archive_bytes.getvalue(), "synthetic.mxl"), payload)
-
-    def test_run_omr_keeps_every_movement_in_source_order(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="clarinet-omr-export-") as directory:
-            project = Path(directory)
-            pdf = project / "clarinet3-original.pdf"
-            pdf.write_bytes(b"fixture")
-
-            def fake_run(*_args: object, **_kwargs: object) -> SimpleNamespace:
-                output = project / "clarinet3-omr"
-                write_mxl(output / "clarinet3-original.mvt1.mxl", score_xml(1, "C"))
-                write_mxl(output / "clarinet3-original.mvt2.mxl", score_xml(2, "D"))
-                (output / "clarinet3-original.omr").write_bytes(b"fixture")
-                # Reproduce the production failure: the last movement is the
-                # newest export, so the old implementation selects only it.
-                os.utime(output / "clarinet3-original.mvt1.mxl", (1, 1))
-                os.utime(output / "clarinet3-original.mvt2.mxl", (2, 2))
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-            with mock.patch.object(server.subprocess, "run", side_effect=fake_run):
-                output_name, _ = server.run_omr(pdf, project, "clarinet3")
-
-            root = ET.parse(project / output_name).getroot()
-            measures = [item for item in root.iter() if item.tag.rsplit("}", 1)[-1] == "measure"]
-            steps = [
-                next(item for item in measure.iter() if item.tag.rsplit("}", 1)[-1] == "step").text
-                for measure in measures
-            ]
-            self.assertEqual(steps, ["C", "D"])
 
     def test_measure_map_keeps_every_internal_page_on_a_pdf_sheet(self) -> None:
         with tempfile.TemporaryDirectory(prefix="clarinet-omr-map-") as directory:

@@ -18,6 +18,9 @@ try {
     $env:CUESCORE_ADAPTER_SOURCE = Join-Path $PSScriptRoot 'windows'
     Invoke-Checked $Python @('-B','windows/test_review_regressions.py')
     Invoke-Checked $Python @('-B','windows/test_windows_native.py')
+    if ([Environment]::UserInteractive) {  # it opens the status window for a moment
+        Invoke-Checked 'powershell' @('-NoProfile','-ExecutionPolicy','Bypass','-File','windows/test_tray.ps1')
+    }
     Push-Location 'workbench/player-spike/site'
     try {
         Invoke-Checked 'node' @('--experimental-vm-modules','--test','tests/*.test.mjs')
