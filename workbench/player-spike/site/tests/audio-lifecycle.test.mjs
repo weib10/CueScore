@@ -104,6 +104,7 @@ function createAudioHarness({
   const decodeCalls = [];
   const recordedTimeoutDelays = [];
   const windowListeners = new Map();
+  const intervals = new Set();
   const storedValues = new Map();
 
   class FakeAudioContext {
@@ -167,8 +168,8 @@ function createAudioHarness({
         immediateStopCalls: 0,
         setPeriodicWave(wave) { this.periodicWave = wave; },
         connect() {},
-        start() { this.started = true; },
-        stop(when) { if (when === undefined) this.immediateStopCalls += 1; },
+        start(when) { this.started = true; this.startTime = when; },
+        stop(when) { if (when === undefined) this.immediateStopCalls += 1; else this.stopTime = when; },
         addEventListener() {},
       };
       this.oscillators.push(osc);
@@ -252,8 +253,8 @@ function createAudioHarness({
     cancelAnimationFrame: () => undefined,
     setTimeout: wrappedSetTimeout,
     clearTimeout,
-    setInterval: () => 1,
-    clearInterval: () => undefined,
+    setInterval: (callback) => { intervals.add(callback); return callback; },
+    clearInterval: (callback) => { intervals.delete(callback); },
   };
 
   const context = vm.createContext({
@@ -283,6 +284,14 @@ function createAudioHarness({
     fetchCalls,
     decodeCalls,
     recordedTimeoutDelays,
+    /** Let the audio clock run, the engine's timer firing every `step` seconds. No picture is drawn. */
+    runClock(until, step = .75) {
+      const [context] = contexts;
+      while (context.currentTime < until) {
+        context.currentTime = Math.min(until, context.currentTime + step);
+        for (const callback of [...intervals]) callback();
+      }
+    },
     dispatchWindowEvent(type, event) {
       for (const handler of windowListeners.get(type) ?? []) handler(event);
     },
@@ -875,5 +884,74 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
   }
   const spread = Math.max(...levels) - Math.min(...levels);
   assert.ok(spread < 2, `held notes are within ${spread.toFixed(1)} dB of each other`);
+  audio.disposeSharedAudioEngine();
+});
+
+/** Clicks, one per beat, each with its own pitch: synthesized, so no samples are needed. */
+const beatEvents = (count) => Array.from({ length: count }, (_, beat) => ({
+  startBeat: beat, durationBeats: .5, midi: 60 + beat, velocity: .5, track: "metronome", instrumentFamily: "percussion",
+}));
+const scheduledBeats = (harness) => harness.contexts[0].oscillators.map((oscillator) => ({
+  beat: Math.round(69 + 12 * Math.log2(oscillator.frequency.value / 440)) - 60,
+  at: oscillator.startTime,
+}));
+
+test("an A-B loop goes round without a gap, with nobody drawing the screen", async () => {
+  for (const [name, options, lap] of [
+    ["one tempo", { bpm: 60, speed: 1 }, 4],
+    ["slower practice", { bpm: 60, speed: .5 }, 8],
+    // Beats 2 and 3 at 60, beats 4 and 5 at 120.
+    ["a tempo change inside", { bpm: 60, speed: 1, tempoMap: [{ beat: 0, bpm: 60 }, { beat: 4, bpm: 120 }] }, 3],
+  ]) {
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const engine = audio.getSharedAudioEngine();
+    await engine.play({ ...options, startBeat: 3, stopBeat: 6, loop: { startBeat: 2, endBeat: 6 }, events: beatEvents(8) });
+    harness.runClock(lap * 5);
+    const heard = scheduledBeats(harness);
+    assert.deepEqual(heard.slice(0, 11).map(({ beat }) => beat), [3, 4, 5, 2, 3, 4, 5, 2, 3, 4, 5], name);
+    // The same beat of each lap comes exactly one lap after the last one.
+    for (const beat of [2, 3, 4, 5]) {
+      const times = heard.filter((item) => item.beat === beat).map(({ at }) => at);
+      assert.ok(times.length >= 5, `${name}: beat ${beat} is played every lap`);
+      for (let index = 1; index < times.length; index += 1) {
+        assert.ok(Math.abs(times[index] - times[index - 1] - lap) < 1e-6, `${name}: lap ${index} of beat ${beat}`);
+      }
+    }
+    audio.disposeSharedAudioEngine();
+  }
+});
+
+test("the position goes round with the loop and never leaves it", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  await engine.play({ bpm: 60, speed: 1, startBeat: 2, stopBeat: 6, loop: { startBeat: 2, endBeat: 6 }, events: beatEvents(8) });
+  const [context] = harness.contexts;
+  const startsAt = scheduledBeats(harness)[0].at;
+  for (const [seconds, beat] of [[0, 2], [3.5, 5.5], [4.5, 2.5], [8, 2], [403.25, 5.25]]) {
+    context.currentTime = startsAt + seconds;
+    assert.ok(Math.abs(engine.currentBeat() - beat) < 1e-6, `${seconds} s: ${engine.currentBeat()}`);
+  }
+  for (let seconds = 0; seconds < 40; seconds += .01) {
+    context.currentTime = startsAt + seconds;
+    const beat = engine.currentBeat();
+    assert.ok(beat >= 2 && beat < 6, `${seconds} s: ${beat}`);
+  }
+  audio.disposeSharedAudioEngine();
+});
+
+test("stopping ends the loop, and playing without one ends at the last beat", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 4, loop: { startBeat: 0, endBeat: 4 }, events: beatEvents(4) });
+  engine.stop();
+  const afterStop = scheduledBeats(harness).length;
+  harness.runClock(30);
+  assert.equal(scheduledBeats(harness).length, afterStop);
+  await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 4, events: beatEvents(4) });
+  harness.runClock(60);
+  assert.deepEqual(scheduledBeats(harness).slice(afterStop).map(({ beat }) => beat), [0, 1, 2, 3]);
   audio.disposeSharedAudioEngine();
 });

@@ -81,6 +81,7 @@ const twoBarScore = {
 
 async function mountPracticePlayer(props, { stored = {} } = {}) {
   const listeners = new Map();
+  const frames = [];
   const storedValues = new Map(Object.entries(stored));
   const fakeWindow = {
     location: { origin: "http://192.168.0.10:3000" },
@@ -107,7 +108,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
       setItem: (key, value) => storedValues.set(key, value),
     },
     performance: { now: () => 0 },
-    requestAnimationFrame: () => 1,
+    requestAnimationFrame: (callback) => frames.push(callback),
     setTimeout,
     clearTimeout,
   });
@@ -206,6 +207,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
     totalScoreType,
     tree: rerender(),
     rerender,
+    drawFrame: () => { for (const frame of frames.splice(0)) frame(); },
     dispatchKey: (event) => {
       for (const handler of listeners.get("keydown") ?? []) handler(event);
     },
@@ -406,7 +408,35 @@ test("6. A-B loop swaps reversed B and jumps into loop on playback start", async
   const playBtn = findElement(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
   playBtn.props.onClick();
   await settled();
-  assert.equal(rendered.audioEngines[0].playHistory[0].startBeat, 8, "playback starting outside loop jumps to loop start");
+  const [engine] = rendered.audioEngines;
+  assert.equal(engine.playHistory[0].startBeat, 8, "playback starting outside loop jumps to loop start");
+  const loops = () => engine.playHistory.map(({ loop }) => loop && [loop.startBeat, loop.endBeat]);
+  assert.deepEqual(loops(), [[8, 12]], "the engine goes round by itself");
+
+  // The engine is at the very end of a lap, then in the next one: the screen only shows it.
+  for (const beat of [11.999, 8.01]) {
+    engine.beat = beat;
+    rendered.drawFrame();
+    assert.equal(Number(slider().props.value), beat);
+  }
+  await settled();
+  assert.equal(engine.playCalls, 1, "no restart, so no gap");
+
+  // Moving A, setting B and clearing while it plays all reach the engine.
+  loopButtons()[0].props.onClick();
+  await settled();
+  findElement(rendered.rerender(), (node) => node.props?.className === "clear-loop").props.onClick();
+  await settled();
+  assert.deepEqual(loops(), [[8, 12], [8, 12], null]);
+  slider().props.onChange({ target: { value: "0" } });
+  await settled();
+  loopButtons()[1].props.onClick();
+  await settled();
+  assert.deepEqual(loops().at(-1), [0, 4]);
+  // Going past the end of the loop while it plays starts it again from A.
+  slider().props.onChange({ target: { value: "8" } });
+  await settled();
+  assert.equal(engine.playHistory.at(-1).startBeat, 0);
 });
 
 test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores volume", async () => {

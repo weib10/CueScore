@@ -597,23 +597,26 @@ export function PracticePlayer({
     const request = ++scorePlayRequest.current;
     const engine = await ensureEngine();
     if (request !== scorePlayRequest.current) return false;
-    const stopBeat = loopRef.current.end ?? song.totalBeats;
+    const { start, end } = loopRef.current;
+    const loop = start !== null && end !== null ? { startBeat: start, endBeat: end } : null;
     engine.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
-    await engine.play({ bpm: song.bpm, speed: nextSpeed, startBeat: beat, stopBeat, events: allEvents, tempoMap: song.tempoMap });
+    await engine.play({
+      bpm: song.bpm,
+      speed: nextSpeed,
+      startBeat: loop && beat >= loop.endBeat ? loop.startBeat : beat,
+      stopBeat: song.totalBeats,
+      loop,
+      events: allEvents,
+      tempoMap: song.tempoMap,
+    });
     return request === scorePlayRequest.current;
   }, [allEvents, backgroundVolume, partVolume, ensureEngine, metronomeOn, song.bpm, song.tempoMap, song.totalBeats]);
 
   const animate = useCallback(function tick() {
     const engine = engineRef.current;
     if (!engine || !localPlayingRef.current) return;
-    let beat = engine.currentBeat();
-    const activeLoop = loopRef.current;
-    if (activeLoop.start !== null && activeLoop.end !== null && beat >= activeLoop.end - .01) {
-      beat = activeLoop.start;
-      beatRef.current = beat;
-      setCurrentBeat(beat);
-      void startEngineAt(beat);
-    } else if (beat >= song.totalBeats) {
+    const beat = engine.currentBeat();
+    if (beat >= song.totalBeats) {
       engine.stop();
       localPlayingRef.current = false;
       beatRef.current = 0;
@@ -625,7 +628,7 @@ export function PracticePlayer({
       setCurrentBeat(beat);
     }
     frameRef.current = requestAnimationFrame(tick);
-  }, [song.totalBeats, startEngineAt]);
+  }, [song.totalBeats]);
 
   const stopLocalPlayback = useCallback(() => {
     scorePlayRequest.current++;
@@ -974,8 +977,10 @@ export function PracticePlayer({
   const setA = () => {
     const start = currentOccurrence.startBeat;
     const retainedEnd = loopRef.current.end && loopRef.current.end > start ? loopRef.current.end : null;
+    const wasLooping = loopRef.current.end !== null;
     setLoopStart(start); setLoopEnd(retainedEnd);
     loopRef.current = { start, end: retainedEnd };
+    if (wasLooping && localPlayingRef.current) void startEngineAt(beatRef.current);
   };
   const setB = () => {
     const existingStart = loopRef.current.start;

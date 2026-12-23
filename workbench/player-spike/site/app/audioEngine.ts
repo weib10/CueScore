@@ -120,6 +120,8 @@ type EngineOptions = {
   speed: number;
   startBeat: number;
   stopBeat: number;
+  /** Play this range round and round (stopBeat is then its end); the first lap may start inside it. */
+  loop?: { startBeat: number; endBeat: number } | null;
   events: NoteEvent[];
   tempoMap?: TempoPoint[];
 };
@@ -172,6 +174,10 @@ export class PracticeAudioEngine {
   private anchorTime = 0;
   private anchorBeat = 0;
   private anchorScoreSeconds = 0;
+  private loop: { startBeat: number; endBeat: number; startSeconds: number; endSeconds: number } | null = null;
+  /** The lap being scheduled, which can be ahead of the one being heard: when it starts, and where in the score. */
+  private lapTime = 0;
+  private lapScoreSeconds = 0;
   private bpm = 84;
   private speed = 1;
   private tempoMap: TempoPoint[] = [{ beat: 0, bpm: 84 }];
@@ -460,21 +466,37 @@ export class PracticeAudioEngine {
     this.bpm = options.bpm;
     this.speed = options.speed;
     this.tempoMap = normalizedTempoMap(options.tempoMap, options.bpm);
-    this.playbackStartBeat = options.startBeat;
-    this.playbackStopBeat = options.stopBeat;
     this.anchorScoreSeconds = scoreSecondsAtBeat(options.startBeat, this.tempoMap, options.bpm);
+    this.loop = options.loop && options.loop.endBeat > options.loop.startBeat ? {
+      ...options.loop,
+      startSeconds: scoreSecondsAtBeat(options.loop.startBeat, this.tempoMap, options.bpm),
+      endSeconds: scoreSecondsAtBeat(options.loop.endBeat, this.tempoMap, options.bpm),
+    } : null;
+    this.playbackStopBeat = this.loop ? this.loop.endBeat : options.stopBeat;
     this.queuedEvents = [...options.events].sort((a, b) => a.startBeat - b.startBeat);
-    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > options.startBeat);
-    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
+    this.startLap(options.startBeat, this.anchorTime, this.anchorScoreSeconds);
     this.scheduleWindow();
     this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
+  }
+
+  private startLap(beat: number, time: number, scoreSeconds: number): void {
+    this.playbackStartBeat = beat;
+    this.lapTime = time;
+    this.lapScoreSeconds = scoreSeconds;
+    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > beat);
+    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
   }
 
   currentBeat(): number {
     if (!this.context || (this.context.state as string) === "closed") return this.anchorBeat;
     const scoreSeconds = this.anchorScoreSeconds
       + Math.max(0, this.context.currentTime - this.anchorTime) * this.speed;
-    return beatAtScoreSeconds(scoreSeconds, this.tempoMap, this.bpm);
+    const { loop } = this;
+    if (!loop) return beatAtScoreSeconds(scoreSeconds, this.tempoMap, this.bpm);
+    const inLoop = scoreSeconds < loop.endSeconds ? scoreSeconds
+      : loop.startSeconds + (scoreSeconds - loop.endSeconds) % (loop.endSeconds - loop.startSeconds);
+    const beat = beatAtScoreSeconds(inLoop, this.tempoMap, this.bpm);
+    return beat < loop.endBeat ? beat : loop.startBeat; // rounding at the seam
   }
 
   stop(): void {
@@ -500,11 +522,28 @@ export class PracticeAudioEngine {
 
   private scheduleWindow(): void {
     if (!this.context || !this.queuedEvents.length) return;
-    const nowBeat = Math.max(this.playbackStartBeat, this.currentBeat());
-    const nowScoreSeconds = scoreSecondsAtBeat(nowBeat, this.tempoMap, this.bpm);
+    const throughTime = Math.max(this.context.currentTime, this.anchorTime) + Math.max(4, 8 * this.speed) / this.speed;
+    this.scheduleLap(throughTime);
+    // The next lap starts at the very moment this one ends, whether or not the screen is being drawn.
+    while (this.loop) {
+      const lapEnd = this.lapTime + (this.loop.endSeconds - this.lapScoreSeconds) / this.speed;
+      if (lapEnd >= throughTime || lapEnd <= this.lapTime) break;
+      this.startLap(this.loop.startBeat, lapEnd, this.loop.startSeconds);
+      this.scheduleLap(throughTime);
+    }
+  }
+
+  /** Schedule what this lap plays until `throughTime`. */
+  private scheduleLap(throughTime: number): void {
+    if (!this.context) return;
+    const scoreSecondsAt = (time: number) => this.lapScoreSeconds + Math.max(0, time - this.lapTime) * this.speed;
+    const nowBeat = Math.max(
+      this.playbackStartBeat,
+      beatAtScoreSeconds(scoreSecondsAt(this.context.currentTime), this.tempoMap, this.bpm),
+    );
     const scheduleThrough = Math.min(
       this.playbackStopBeat,
-      beatAtScoreSeconds(nowScoreSeconds + Math.max(4, 8 * this.speed), this.tempoMap, this.bpm),
+      beatAtScoreSeconds(scoreSecondsAt(throughTime), this.tempoMap, this.bpm),
     );
     while (this.nextEventIndex < this.queuedEvents.length) {
       const event = this.queuedEvents[this.nextEventIndex];
@@ -516,8 +555,8 @@ export class PracticeAudioEngine {
       const clippedEnd = Math.min(eventEnd, this.playbackStopBeat);
       const when = Math.max(
         this.context.currentTime + .012,
-        this.anchorTime + (
-          scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm) - this.anchorScoreSeconds
+        this.lapTime + (
+          scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm) - this.lapScoreSeconds
         ) / this.speed,
       );
       const duration = Math.max(.025, (
@@ -526,7 +565,7 @@ export class PracticeAudioEngine {
       ) / this.speed);
       this.scheduleNote(event, when, duration);
     }
-    if (this.nextEventIndex >= this.queuedEvents.length && this.schedulerTimer !== null) {
+    if (!this.loop && this.nextEventIndex >= this.queuedEvents.length && this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
