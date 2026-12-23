@@ -89,6 +89,10 @@ test("the library listing gives up when no answer comes, long before the browser
   await api.postImport(new FormData(), "clarinet3");
   assert.deepEqual(limits, [15_000], "an import can take minutes, and giving up on a change leaves it unknown");
   assert.equal(calls[1].init.signal, undefined);
+
+  const old = await loadApiClient({ AbortSignal: {} });
+  old.replies.push(jsonReply({ songs: [] }));
+  assert.equal((await old.api.fetchSongs()).ok, true, "a browser without AbortSignal.timeout still gets its library");
 });
 
 test("fetchHealth: GET /api/health with cache no-store", async () => {

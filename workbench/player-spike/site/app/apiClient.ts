@@ -90,7 +90,8 @@ const LIBRARY_ANSWER_MS = 15_000;
 /** GET /api/songs: the library listing. A browser itself gives up on a dead connection only after a minute or so. */
 export const fetchSongs = <T>() => requestJson<T>("/api/songs", {
   cache: "no-store",
-  ...(typeof AbortSignal === "undefined" ? {} : { signal: AbortSignal.timeout(LIBRARY_ANSWER_MS) }),
+  // An old browser has no AbortSignal.timeout: it waits as long as it always did.
+  ...(typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? { signal: AbortSignal.timeout(LIBRARY_ANSWER_MS) } : {}),
 });
 
 /** POST /api/pair: pair this device using the 6-digit code. */
