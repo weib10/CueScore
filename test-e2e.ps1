@@ -1,7 +1,8 @@
 param(
     [string]$Python = 'python',
     [string]$WorkDir = '',
-    [string]$Project = ''
+    [string]$Project = '',
+    [int]$Workers = 0
 )
 # Browser end-to-end tests against the real packaged player.
 # Builds a release with build-windows.py into a temporary directory, writes a
@@ -10,6 +11,7 @@ param(
 # The server is stopped and the temporary directory removed whether or not the
 # tests pass. Not part of test-windows.ps1: CI has no browsers.
 # Only some Playwright projects: -Project 'chromium-desktop,webkit-phone'
+# Browsers at once: -Workers 4 (Playwright's own default is half the logical processors)
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
@@ -95,6 +97,7 @@ try {
     Push-Location 'workbench/player-spike/site'
     try {
         $arguments = @('test') + @($Project -split ',' | Where-Object { $_ } | ForEach-Object { '--project=' + $_.Trim() })
+        if ($Workers) { $arguments += "--workers=$Workers" }
         & '.\node_modules\.bin\playwright.cmd' @arguments
         $exitCode = $LASTEXITCODE
     } finally { Pop-Location }
