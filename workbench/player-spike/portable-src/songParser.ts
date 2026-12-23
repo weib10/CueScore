@@ -223,6 +223,11 @@ type ParsedNote = {
    * so it belongs to the bar it is in.
    */
   grace?: { index: number; count: number; ending?: boolean; leadsTo?: number };
+  /**
+   * A tremolo sign: this note alternates with the next one (start, stop) or repeats (single), every `step`
+   * quarters. `velocity` is without the note's accent, which is for the first stroke only.
+   */
+  tremolo?: { type: string; step: number; velocity: number };
 };
 
 type ParsedMeasure = {
@@ -624,6 +629,49 @@ export function buildMeasureBeatCurve(
   return curve;
 }
 
+/** Flags on the stem of a short note: a tremolo's strokes come on top of them. */
+const noteFlags: Record<string, number> = { eighth: 1, "16th": 2, "32nd": 3 };
+
+/**
+ * Write tremolos out as the notes they stand for. Two notes with the sign between them share one written length and
+ * alternate, slurred; a sign on one stem repeats that note. A sign whose other note is missing is left as written.
+ */
+function playTremolos(notes: ParsedNote[]): ParsedNote[] {
+  const written = new Map<ParsedNote, ParsedNote[]>();
+  for (const marked of notes) {
+    const sign = marked.tremolo;
+    if (!sign || sign.type === "stop" || written.has(marked)) continue;
+    const voice = notes.filter((note) => !note.grace && note.voice === marked.voice && note.staff === marked.staff);
+    const chordAt = (start: number) => voice.filter((note) => Math.abs(note.start - start) < .001);
+    const chords = [chordAt(marked.start)];
+    if (sign.type === "start") {
+      const next = Math.min(...voice.filter((note) => note.start > marked.start + .001).map((note) => note.start));
+      const other = chordAt(next);
+      if (!other.some((note) => note.tremolo?.type === "stop")) continue;
+      chords.push(other);
+    }
+    const last = chords[chords.length - 1][0];
+    const length = last.start + last.duration - marked.start;
+    const count = Math.round(length / sign.step);
+    if (count < 2) continue;
+    const step = length / count;
+    const slurred = chords.length > 1;
+    const strokes = Array.from({ length: count }, (_, index) => chords[index % chords.length].map((note) => ({
+      ...note,
+      start: marked.start + index * step,
+      duration: step,
+      velocity: index ? sign.velocity : note.velocity,
+      tieStart: false,
+      tieStop: false,
+      slurred: slurred || note.slurred,
+      legatoOut: index < count - 1 ? slurred : last.legatoOut,
+    }))).flat();
+    for (const note of chords.flat()) written.set(note, []);
+    written.set(chords[0][0], strokes);
+  }
+  return written.size ? notes.flatMap((note) => written.get(note) ?? [note]) : notes;
+}
+
 function parsePart(
   part: Element,
   info: ScorePartInfo,
@@ -969,6 +1017,9 @@ function parsePart(
       let hasStrongAccent = false;
       let hasStaccato = false;
       let hasAccidental = false;
+      let noteType = "";
+      let tremoloType = "";
+      let tremoloStrokes = 0;
       let slurEntries: Array<{ number: string; type: string }> | null = null;
 
       const noteChildren = item.children;
@@ -993,6 +1044,8 @@ function parsePart(
           isRest = true;
         } else if (nTag === "accidental") {
           hasAccidental = true;
+        } else if (nTag === "type") {
+          noteType = nc.textContent?.trim() ?? "";
         } else if (nTag === "unpitched") {
           if (!unpitchedEl) unpitchedEl = nc;
         } else if (nTag === "tie") {
@@ -1021,6 +1074,12 @@ function parsePart(
                 if (artTag === "accent") hasAccent = true;
                 else if (artTag === "strong-accent") hasStrongAccent = true;
                 else if (artTag === "staccato") hasStaccato = true;
+              }
+            } else if (ntTag === "ornaments") {
+              const sign = firstChild(ntc, "tremolo");
+              if (sign) {
+                tremoloType = sign.getAttribute("type") || "single";
+                tremoloStrokes = finiteNumber(sign.textContent?.trim(), 0);
               }
             }
           }
@@ -1101,6 +1160,13 @@ function parsePart(
             slurred,
             legatoOut,
             ...(gracePlace ? { grace: gracePlace } : {}),
+            ...(tremoloStrokes > 0 && !grace ? {
+              tremolo: {
+                type: tremoloType,
+                step: .5 ** (tremoloStrokes + (noteFlags[noteType] ?? 0)),
+                velocity: currentVelocity,
+              },
+            } : {}),
           });
         }
       }
@@ -1216,7 +1282,7 @@ function parsePart(
       printedMeasureId: `measure-${sequenceIndex}`,
       duration,
       timeSignature,
-      notes,
+      notes: playTremolos(notes),
       startTempo,
       tempoEvents,
       repeatForward,

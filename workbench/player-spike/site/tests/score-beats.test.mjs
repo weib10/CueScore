@@ -198,3 +198,51 @@ test("with nothing before it, a grace note starts on the beat and its note follo
   assert.deepEqual(main.slice(0, 2), ["A", .16]);
   assert.ok(main[2] <= 4);
 });
+
+/** A note with a tremolo sign: `kind` is start or stop (two notes in alternation) or single (one note repeated). */
+const tremolo = (step, duration, type, kind, strokes, { inside = "", notations = "", extra = "" } = {}) => (
+  `<note>${extra}<pitch><step>${step}</step><octave>4</octave></pitch><duration>${duration}</duration>${inside}<voice>1</voice><type>${type}</type>`
+  + `<notations>${notations}<ornaments><tremolo type="${kind}">${strokes}</tremolo></ornaments></notations></note>`
+);
+const steps = (data) => notes(data).map(([step]) => step).join("");
+const starts = (data) => notes(data).map(([, start]) => start);
+
+test("a tremolo between two half notes alternates them in sixteenths for one half note", () => {
+  const pair = tremolo("A", 4, "half", "start", 2, { notations: '<slur type="start"/><articulations><accent/></articulations>' })
+    + tremolo("G", 4, "half", "stop", 2, { notations: '<slur type="stop"/>' });
+  const data = play(time(4, 4) + pair + pair, note("C", 16));
+  assert.equal(steps(data), "AGAGAGAGAGAGAGAGC");
+  assert.deepEqual(starts(data), [...Array.from({ length: 16 }, (_, index) => index / 4), 4]);
+  const [first, second, third] = data.partEvents;
+  assert.ok(first.velocity > second.velocity, "the accent is for the first note only");
+  assert.equal(second.velocity, third.velocity);
+  assert.ok(data.partEvents.slice(0, 16).every((event) => event.legato), "the notes are slurred together");
+  assert.deepEqual(data.timeline.map((bar) => bar.startBeat), [0, 4], "the bars keep their length");
+});
+
+test("three strokes are thirty-seconds, and the flags of short notes count as strokes", () => {
+  const half = play(time(2, 4) + tremolo("F", 4, "half", "start", 3) + tremolo("G", 4, "half", "stop", 3));
+  assert.equal(steps(half), "FG".repeat(8));
+  assert.equal(starts(half)[1], .125);
+  const eighths = play(time(1, 4) + tremolo("F", 1, "eighth", "start", 2) + tremolo("G", 1, "eighth", "stop", 2));
+  assert.deepEqual(starts(eighths), [0, .125, .25, .375]);
+});
+
+test("a tremolo on one stem repeats its note, with every note of the chord", () => {
+  const data = play(time(4, 4) + tremolo("C", 4, "quarter", "single", 1) + note("E", 4, "<chord/>") + note("D", 8));
+  assert.equal(steps(data), "CECED");
+  assert.deepEqual(starts(data), [0, 0, .5, .5, 1]);
+});
+
+test("a tied tremolo keeps repeating in the next bar", () => {
+  const data = play(
+    time(1, 4) + tremolo("C", 4, "quarter", "single", 1, { inside: '<tie type="start"/>' }),
+    tremolo("C", 4, "quarter", "single", 1, { inside: '<tie type="stop"/>' }),
+  );
+  assert.deepEqual(starts(data), [0, .5, 1, 1.5]);
+});
+
+test("a tremolo that starts or stops without its other note is played as written", () => {
+  const data = play(time(4, 4) + tremolo("F", 8, "half", "start", 3) + note("G", 4) + tremolo("A", 4, "quarter", "stop", 3));
+  assert.deepEqual(notes(data).map(([step, start]) => [step, start]), [["F", 0], ["G", 2], ["A", 3]]);
+});
