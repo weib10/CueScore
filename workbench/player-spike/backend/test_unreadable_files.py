@@ -147,7 +147,7 @@ class DamagedManifestTests(test_folders.FoldersTestCase):
             self.manifest.write_bytes(content)
             for action, body in (
                 ("practice", {"practiceStatus": "practicing"}), ("cancel", {}), ("retry-song", {}),
-                ("select-part", {"partId": "P1"}),
+                ("select-part", {"partId": "P1"}), ("report", {"measures": [5]}),
             ):
                 with self.subTest(file=label, action=action):
                     status, payload = self.post(f"/api/songs/{SONG_A}/{action}", body)

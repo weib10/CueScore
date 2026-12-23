@@ -1298,6 +1298,45 @@ def update_practice_status(project: Path, practice_status: str) -> dict[str, Any
     return save_manifest(project, practiceStatus=practice_status)
 
 
+# 「這小節怪怪的」: one line per press in library/reports.jsonl, for whoever maintains the scores.
+REPORTS_LOCK = threading.Lock()
+MAX_REPORTED_MEASURES = 100
+# What the player says besides the bar numbers; kept as it came. Numbers can start again within one PDF, so the
+# player's own ids say which bar "5" is.
+REPORT_DETAILS = ("measureIds", "pass", "playing", "led", "bpm", "partVolume", "backgroundVolume")
+
+
+def reported_measures(value: Any) -> list[int]:
+    if (
+        not isinstance(value, list)
+        or not 0 < len(value) <= MAX_REPORTED_MEASURES
+        or any(type(number) is not int or number < 0 for number in value)
+    ):
+        raise ValueError("看不出是哪幾小節")
+    return value
+
+
+def add_report(project: Path, body: dict[str, Any]) -> dict[str, Any]:
+    measures = reported_measures(body.get("measures"))
+    with MANIFEST_LOCK:
+        title = normalize_manifest(project, load_manifest(project))["title"]
+    report = {
+        "at": now_iso(),
+        "songId": project.name,
+        "title": title,
+        "measures": measures,
+        **{name: body[name] for name in REPORT_DETAILS if name in body},
+        "appVersion": app_version(),
+        "appCommit": app_commit(),
+    }
+    line = json.dumps(report, ensure_ascii=False) + "\n"
+    with REPORTS_LOCK, (LIBRARY / "reports.jsonl").open("ab") as file:
+        file.write(line.encode("utf-8"))
+        file.flush()
+        os.fsync(file.fileno())
+    return report
+
+
 def local_ipv4_addresses() -> list[str]:
     """Query current non-loopback IPv4 addresses dynamically, preferring primary route."""
     candidates: list[str] = []
@@ -6144,6 +6183,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     body = self.read_json()
                     practice_status = str(body.get("practiceStatus") or "").strip()
                     self.json_response(normalize_manifest(project, update_practice_status(project, practice_status)))
+                except Exception as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+                return
+            if action == "report":
+                try:
+                    self.json_response(add_report(project, self.read_json()))
                 except Exception as error:
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
