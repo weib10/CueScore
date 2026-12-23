@@ -1,10 +1,10 @@
 {
-  "version": "20261222T184226Z-windows-native1",
+  "version": "20261223T023941Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "51d5ec7442ba8bb6b6c3142168e41de6ca821e1fb76cd9d3f39a775a6d39c307"
+      "sha256": "30c7475f33f378fea6829990b652c2eb684faea6b5558247406c118558bd557d"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "984516b8b0d4d1ad390cf2f388c3f0ad2ff9fb805b4bdf4263010ef44d9fccb1"
+      "sha256": "0bceb9d8f98c5f667ae7a468f0864dee69840be1b748dcd2deaab75f2ba2d9d0"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -94,8 +94,8 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "b4d191db45faab89fb636192acb4ffef1ea88c9a2e8ef7aaaba65604c5665267",
-    "public-site/app.js": "47a61e92daad15f2ee02c55d60181215754862c8b93eb0d397b1513208f39541",
+    "public-site/app.css": "67ded5b30909831cef2f69d662aaa83bfc9461ef27d62968dbbbd310fe84b1c2",
+    "public-site/app.js": "cd4e9dd8c358d3a97de31c419b6df88a24211e2e496a7b2c445a31f66908fdcf",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",

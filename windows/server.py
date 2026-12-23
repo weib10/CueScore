@@ -61,9 +61,7 @@ LIBRARY = ROOT / "library"
 DELETED_SONG_FOLDER = re.compile(r"\.deleting-.+-[0-9a-f]{32}")
 SONG_IN_USE_MESSAGE = "這首曲目的檔案正在使用中（可能有裝置正在開啟它），請稍後再刪除"
 SONG_YOUTUBE_SAVE_FAILED_MESSAGE = "無法更新這首曲目的 YouTube 配對，曲目沒有刪除，請稍後再試"
-BIN = ROOT / "bin"
 BUILD_INFO_FILE = ROOT / "build-info.json"
-AUDIVERIS = Path(os.environ.get("CLARINET_AUDIVERIS", str(ROOT / "tools" / "Audiveris.exe")))
 PRACTICE_STATUSES = ("practicing", "todo", "archived")
 DEFAULT_PRACTICE_STATUS = "todo"
 SONG_STATUSES = ("queued", "rendering", "recognizing", "review", "confirmed", "cancelled", "error")
@@ -72,16 +70,14 @@ HOST = os.environ.get("CLARINET_HOST", "0.0.0.0")
 PORT = int(os.environ.get("CLARINET_PORT", "3000"))
 MAX_UPLOAD = 250 * 1024 * 1024
 MAX_MUSICXML_UPLOAD = 50 * 1024 * 1024
-MAX_AUTO_BACKGROUND_PAGES = 12
-MAX_BACKGROUND_OMR_SECONDS = 6 * 60
 MAX_HOMR_PAGE_SECONDS = 10 * 60
 MAX_HOMR_START_SECONDS = 20
 MAX_PDF_READER_SECONDS = 2 * 60
 ATOMIC_WRITE_LOCK = threading.RLock()
-OMR_LOCK = threading.Lock()
 HOMR_PREFLIGHT_LOCK = threading.Lock()
 PROCESSING_JOBS_LOCK = threading.Lock()
 PROCESSING_JOBS: dict[str, "ProcessingJob"] = {}
+JOB_STOP_WAIT_SECONDS = 10
 # Serialize complete read/modify/write operations, not just file replacement.
 MANIFEST_LOCK = threading.RLock()
 YOUTUBE_LOCK = threading.RLock()
@@ -257,6 +253,17 @@ def app_commit() -> str | None:
         return None
 
 
+def write_to_disk(path: Path, content: bytes) -> None:
+    """Write a file and wait until the disk has it.
+
+    Renaming a file that is still only in memory can leave an empty one behind after a power cut.
+    """
+    with path.open("wb") as file:
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+
+
 def atomic_json(path: Path, value: dict[str, Any]) -> None:
     with ATOMIC_WRITE_LOCK:
         _atomic_json_once(path, value)
@@ -269,7 +276,9 @@ def _atomic_json_once(path: Path, value: dict[str, Any]) -> None:
     # A sibling with a unique name keeps each JSON replacement atomic.
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        # The platform's own line endings, as write_text gave these files.
+        text = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", os.linesep)
+        write_to_disk(temporary, text.encode("utf-8"))
         replace_when_unread(temporary, path)
         os.chmod(path, 0o664)
     finally:
@@ -1667,80 +1676,6 @@ def pdf_page_count(pdf_path: Path) -> int:
     raise RuntimeError("請使用 run-windows.py 啟動 PDF 處理服務")
 
 
-def extract_musicxml(mxl_path: Path, output_path: Path) -> None:
-    with zipfile.ZipFile(mxl_path) as archive:
-        candidate: str | None = None
-        try:
-            container = ET.fromstring(archive.read("META-INF/container.xml"))
-            for element in container.iter():
-                if element.tag.rsplit("}", 1)[-1] == "rootfile":
-                    candidate = element.attrib.get("full-path")
-                    if candidate:
-                        break
-        except (KeyError, ET.ParseError):
-            pass
-        if not candidate:
-            candidate = next(
-                (name for name in archive.namelist() if name.lower().endswith((".xml", ".musicxml")) and not name.startswith("META-INF/")),
-                None,
-            )
-        if not candidate:
-            raise RuntimeError("Audiveris 沒有產生 MusicXML")
-        output_path.write_bytes(archive.read(candidate))
-        ensure_shared_output_mode(output_path)
-
-
-def merge_musicxml_exports(mxl_paths: list[Path], output_path: Path) -> None:
-    """Write every sequential Audiveris movement as one playable score.
-
-    Audiveris can split a single instrumental PDF into several ``.mvtN.mxl``
-    exports when it mistakes an indented system for a new movement. Selecting
-    only the newest export makes the audio start on a later PDF page while the
-    player still displays page one. The movement suffix is the source order,
-    so concatenate measures for matching parts in that order.
-    """
-    if not mxl_paths:
-        raise RuntimeError("Audiveris 沒有產生 MusicXML")
-    if len(mxl_paths) == 1:
-        extract_musicxml(mxl_paths[0], output_path)
-        return
-
-    roots = [ET.fromstring(uploaded_musicxml(path.read_bytes(), path.name)) for path in mxl_paths]
-    merged = roots[0]
-    merged_parts = {
-        part.attrib.get("id", ""): part
-        for part in merged
-        if _local_name(part) == "part"
-    }
-    for movement in roots[1:]:
-        movement_parts = {
-            part.attrib.get("id", ""): part
-            for part in movement
-            if _local_name(part) == "part"
-        }
-        if movement_parts.keys() != merged_parts.keys():
-            raise RuntimeError("Audiveris 將樂譜切成了不一致的聲部，請匯入 MusicXML 修正")
-        for part_id, movement_part in movement_parts.items():
-            for measure in movement_part:
-                if _local_name(measure) == "measure":
-                    merged_parts[part_id].append(measure)
-
-    ET.ElementTree(merged).write(output_path, encoding="utf-8", xml_declaration=True)
-    ensure_shared_output_mode(output_path)
-
-
-def ordered_mxl_exports(output_dir: Path) -> list[Path]:
-    candidates = list(output_dir.glob("*.mxl"))
-    movements: list[tuple[int, Path]] = []
-    for candidate in candidates:
-        match = re.search(r"\.mvt(\d+)\.mxl$", candidate.name, re.IGNORECASE)
-        if match:
-            movements.append((int(match.group(1)), candidate))
-    if movements:
-        return [path for _, path in sorted(movements, key=lambda item: item[0])]
-    return sorted(candidates, key=lambda path: path.stat().st_mtime, reverse=True)
-
-
 def uploaded_musicxml(data: bytes, filename: str) -> bytes:
     """Return validated, uncompressed score-partwise MusicXML bytes."""
     if not data or len(data) > MAX_MUSICXML_UPLOAD:
@@ -1907,7 +1842,7 @@ def extract_score_parts(music_xml_path: Path) -> list[dict[str, Any]]:
 def store_background_musicxml(project: Path, payload: bytes, instrument_id: str) -> dict[str, Any]:
     output_path = project / "total-score.musicxml"
     temporary = project / "total-score.musicxml.uploading"
-    temporary.write_bytes(payload)
+    write_to_disk(temporary, payload)
     try:
         detected_parts = extract_score_parts(temporary)
         if not detected_parts:
@@ -5182,133 +5117,6 @@ def read_drawn_part(
     return read
 
 
-def run_omr(
-    pdf_path: Path,
-    project: Path,
-    stem: str,
-    *,
-    xml_name: str | None = None,
-    timeout_seconds: int = 12 * 3600,
-    job: ProcessingJob | None = None,
-) -> tuple[str, Path]:
-    output_dir = project / f"{stem}-omr"
-    output_dir.mkdir(exist_ok=True)
-    for stale_export in output_dir.glob("*.mxl"):
-        stale_export.unlink()
-    command = [
-        str(AUDIVERIS), "-batch",
-    ]
-    command.extend(["-transcribe", "-export", "-save", "-swap", "-output", str(output_dir), str(pdf_path)])
-    acquired = False
-    try:
-        while not acquired:
-            if job is not None and job.cancelled.is_set():
-                raise ProcessingCancelled("辨識已取消")
-            acquired = OMR_LOCK.acquire(timeout=.25)
-        if job is None:
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
-        else:
-            completed = run_managed_process(command, job, timeout_seconds=timeout_seconds)
-    except subprocess.TimeoutExpired as error:
-        partial_stdout = error.stdout if isinstance(error.stdout, str) else ""
-        partial_stderr = error.stderr if isinstance(error.stderr, str) else ""
-        log_path = project / f"{stem}-omr.log"
-        log_path.write_text(partial_stdout + "\n" + partial_stderr, encoding="utf-8")
-        ensure_shared_output_mode(log_path)
-        raise RuntimeError("樂譜辨識失敗：辨識超過時間上限") from error
-    finally:
-        if acquired:
-            OMR_LOCK.release()
-    log_path = project / f"{stem}-omr.log"
-    log_path.write_text(completed.stdout + "\n" + completed.stderr, encoding="utf-8")
-    ensure_shared_output_mode(log_path)
-    candidates = ordered_mxl_exports(output_dir)
-    if completed.returncode != 0 or not candidates:
-        output = completed.stdout + "\n" + completed.stderr
-        if "NegativeArraySizeException" in output:
-            detail = "辨識器無法判讀這一頁的五線系統；請使用重新辨識或匯入 MusicXML"
-        elif "Timeout" in output:
-            detail = "辨識超過時間上限"
-        elif "too low interline" in output:
-            detail = "五線間距太小，解析度不足"
-        else:
-            detail = "沒有 MusicXML 輸出"
-        raise RuntimeError(f"樂譜辨識失敗：{detail}")
-    output_xml_name = xml_name or f"{stem}.musicxml"
-    merge_musicxml_exports(candidates, project / output_xml_name)
-    omr_candidates = sorted(output_dir.glob("*.omr"), key=lambda path: path.stat().st_mtime, reverse=True)
-    if not omr_candidates:
-        raise RuntimeError("樂譜辨識完成但缺少 OMR 座標檔")
-    return output_xml_name, omr_candidates[0]
-
-
-def build_background(project: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    total_pdf = project / manifest["totalPdf"]
-    # A normal-size ensemble score can be read directly. Do not automatically
-    # launch the former 2x fallback: on dense 30+ staff scans a single page can
-    # spend ten minutes in STEMS and a whole book can occupy the PC for hours.
-    page_count = pdf_page_count(total_pdf)
-    if page_count > MAX_AUTO_BACKGROUND_PAGES:
-        raise RuntimeError(f"總譜共有 {page_count} 頁，不適合在背景自動辨識")
-    total_music_xml, _ = run_omr(
-        total_pdf,
-        project,
-        "total-score",
-        xml_name="total-score.musicxml",
-        timeout_seconds=MAX_BACKGROUND_OMR_SECONDS,
-    )
-    detected_parts = extract_score_parts(project / total_music_xml)
-    part_id = likely_own_part(detected_parts, song_instrument_id(manifest))
-    names = "、".join(str(part["name"]) for part in detected_parts[:5])
-    if len(detected_parts) > 5:
-        names += f"等 {len(detected_parts)} 個聲部"
-    status = f"總譜已辨識：{names or '已建立背景聲部'}"
-    if not part_id:
-        status += with_part("；請選擇哪一軌是{part}", song_instrument_id(manifest))
-    return {
-        "totalMusicXml": total_music_xml,
-        "hasBackgroundDraft": bool(detected_parts),
-        "detectedParts": detected_parts,
-        "partId": part_id,
-        "backgroundStatus": status,
-        "backgroundNeedsSource": False,
-    }
-
-
-def process_background(project: Path) -> None:
-    manifest = load_manifest(project)
-    final_status = "confirmed" if manifest.get("status") == "confirmed" else "review"
-    final_status_text = COMPLETED_STATUS_TEXT
-    try:
-        save_manifest(
-            project,
-            backgroundProcessing=True,
-            backgroundStatus=with_part("正在建立總譜其他分部；最多約六分鐘，{part}可先播放…", song_instrument_id(manifest)),
-        )
-        updates = build_background(project, manifest)
-        save_manifest(
-            project,
-            **updates,
-            backgroundProcessing=False,
-            status=final_status,
-            statusText=final_status_text,
-            error=None,
-        )
-    except Exception as error:
-        save_manifest(
-            project,
-            hasBackgroundDraft=False,
-            backgroundProcessing=False,
-            backgroundNeedsSource=True,
-            backgroundStatus=(
-                "這份總譜頁數很多或聲部太密集，PDF 無法可靠地自動辨識。"
-                "請在 PC 匯入同版本 MusicXML（.musicxml、.xml 或 .mxl）來加入其他分部聲音。"
-            ),
-            status=final_status,
-            statusText=final_status_text,
-        )
-
-
 def process_song(project: Path, job: ProcessingJob | None = None) -> None:
     try:
         if job is not None and job.cancelled.is_set():
@@ -5384,6 +5192,44 @@ def start_song_processing(project: Path) -> ProcessingJob:
             PROCESSING_JOBS.pop(song_id, None)
             raise
     return job
+
+
+def queue_song_processing(project: Path, **updates: Any) -> dict[str, Any]:
+    """Mark a song as waiting and start its job, both or neither.
+
+    The song's last job may have written its final status and still be on its way out: that one is waited
+    for. Marking the song first would leave it waiting for a job that never comes. Another request may have
+    started, or even finished, a recognition meanwhile, so whether this one is still wanted is decided last.
+    """
+    with PROCESSING_JOBS_LOCK:
+        ending = PROCESSING_JOBS.get(project.name)
+    if ending is not None and ending.thread is not None:
+        ending.thread.join(JOB_STOP_WAIT_SECONDS)
+    with MANIFEST_LOCK:
+        with PROCESSING_JOBS_LOCK:
+            if project.name in PROCESSING_JOBS:
+                raise RuntimeError("曲目仍在處理中，請稍後再試")
+        previous = load_manifest(project)
+        if previous.get("musicXml") and previous.get("status") not in {"error", "cancelled"}:
+            raise RuntimeError("這首已經辨識完成。重新辨識會蓋掉校正過的樂譜，所以不能重新辨識")
+        queued = save_manifest(project, status="queued", error=None, **updates)
+        try:
+            start_song_processing(project)
+        except BaseException:
+            atomic_json(project / "manifest.json", previous)
+            raise
+    return queued
+
+
+def end_wait_for_a_missing_job(project: Path) -> dict[str, Any]:
+    """After a cancel: a song that still says it is being processed, though no job works on it, is cancelled."""
+    with MANIFEST_LOCK:
+        manifest = load_manifest(project)
+        with PROCESSING_JOBS_LOCK:
+            has_job = project.name in PROCESSING_JOBS
+        if has_job or manifest.get("status") not in {"queued", "rendering", "recognizing"}:
+            return manifest
+        return save_manifest(project, status="cancelled", statusText="辨識已取消，可重新辨識或刪除", error=None)
 
 
 def cancel_song_processing(project: Path, *, wait_seconds: float = 10) -> bool:
@@ -6020,12 +5866,6 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         )
         return False
 
-    def require_this_host(self) -> bool:
-        if is_this_host_client(self.client_address[0]):
-            return True
-        self.json_response({"error": "這個操作只能在執行播放器的 PC 上使用"}, HTTPStatus.FORBIDDEN)
-        return False
-
     def _serve_file(
         self,
         target: Path,
@@ -6308,14 +6148,15 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
             if action == "cancel":
-                manifest = normalize_manifest(project, load_manifest(project))
+                with MANIFEST_LOCK:  # a song being queued right now has its job once this is free
+                    manifest = normalize_manifest(project, load_manifest(project))
                 if manifest.get("status") not in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "這份樂譜目前沒有在辨識"}, HTTPStatus.CONFLICT)
                     return
                 if not cancel_song_processing(project, wait_seconds=10):
                     self.json_response({"error": "辨識程序正在停止，請稍後再試"}, HTTPStatus.CONFLICT)
                     return
-                self.json_response(normalize_manifest(project, load_manifest(project)))
+                self.json_response(normalize_manifest(project, end_wait_for_a_missing_job(project)))
                 return
             if action == "delete":
                 try:
@@ -6335,13 +6176,16 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 if manifest.get("status") in {"queued", "rendering", "recognizing"}:
                     self.json_response({"error": "曲目仍在處理中"}, HTTPStatus.CONFLICT)
                     return
-                queued = save_manifest(
-                    project,
-                    status="queued",
-                    statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
-                    error=None,
-                )
-                start_song_processing(project)
+                try:
+                    queued = queue_song_processing(
+                        project, statusText=with_part("準備重新辨識{part}…", manifest["instrument"]),
+                    )
+                except FileNotFoundError:
+                    self.json_response({"error": "找不到曲目"}, HTTPStatus.NOT_FOUND)
+                    return
+                except RuntimeError as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.CONFLICT)
+                    return
                 self.json_response(normalize_manifest(project, queued), HTTPStatus.ACCEPTED)
                 return
             if action == "import-background":
@@ -6607,9 +6451,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         updates["title"] = title
                     needs_part_processing = existing.get("status") in {"error", "cancelled"} or not existing.get("musicXml")
                     if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
-                        updates.update(status="queued", statusText="重新開始本機處理…", error=None)
-                        existing = save_manifest(project, **updates)
-                        start_song_processing(project)
+                        existing = queue_song_processing(project, **updates, statusText="重新開始本機處理…")
                         self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
                         return
                     if updates:
