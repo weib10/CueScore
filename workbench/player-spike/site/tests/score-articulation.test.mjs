@@ -74,6 +74,8 @@ test("in swing the second eighth comes two thirds through its quarter", () => {
   for (const word of ["No swing", "Even 8ths", "even eighths", "Rock", "Slow Rock", "Latin", "Bossa Nova", "Funk"]) {
     assert.deepEqual(starts(play(bar + words("Swing") + eighths(8), words(word) + eighths(8)).partEvents).slice(8), [4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5], word);
   }
+  assert.deepEqual(starts(play(bar + words("Swing") + note("C", 16), words("Straight ahead") + eighths(8)).partEvents).slice(1, 3), [4, 4.667]);
+  for (const word of ["Swing 16ths", "Swing the 16ths", "16th shuffle"]) assert.deepEqual(starts(play(bar + words(word) + eighths(8)).partEvents).slice(0, 3), [0, .5, 1], word);
   for (const word of ["Rock Shuffle", "Latin Swing"]) assert.deepEqual(starts(play(bar + words(word) + eighths(2) + note("D", 12)).partEvents), [0, .667, 1], word);
   assert.deepEqual(starts(play(bar + words("No swing") + eighths(2) + note("D", 12)).partEvents), [0, .5, 1]);
   assert.equal(play(bar + words("Medium Swing") + note("C", 16)).song.bpm, 112);
@@ -117,7 +119,7 @@ test("notes for one time through are silent the other times", () => {
   for (const text of ["2nd time only", "(2nd time only)", "play 2nd time", "Second time only", "D.S. time only", "tacet 1st time", "1st time: rest", "1st time tacet", "2nd x only", "2x only"]) {
     assert.deepEqual(heard(text), [2], text);
   }
-  assert.deepEqual(heard("1st time only"), [1]);
+  for (const text of ["1st time only", "Play 1st time, tacet 2nd time", "Play 1st time, rest 2nd time"]) assert.deepEqual(heard(text), [1], text);
   assert.deepEqual(heard("2nd &amp; 3rd time only", 3), [2, 3]);
   assert.deepEqual(heard("D.S. time only", 3), [3], "the last one");
   assert.deepEqual(heard("3rd time only"), [1, 2], "a time that does not come");

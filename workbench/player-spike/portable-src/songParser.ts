@@ -861,7 +861,7 @@ function parsePart(
     const attrEvents: BeatAttrEvent[] = [];
     const tempoMarks: TempoMark[] = [];
     const holds: ParsedMeasure["holds"] = [];
-    const doubleLine = { atStart: false, atEnd: false };
+    const sectionLine = { atStart: false, atEnd: false };
     const pauses: number[] = [];
     let pausesAtEnd = false;
 
@@ -1015,9 +1015,9 @@ function parsePart(
             else if (direction === "backward") repeatBackward = true;
             const times = finiteNumber(bc.getAttribute("times"), 2);
             if (times > repeatTimes) repeatTimes = times;
-            doubleLine[atStart ? "atStart" : "atEnd"] = true;
+            sectionLine[atStart ? "atStart" : "atEnd"] = true;
           } else if (bTag === "bar-style") {
-            if (/^(light|heavy)-(light|heavy)$/.test(bc.textContent?.trim() ?? "")) doubleLine[atStart ? "atStart" : "atEnd"] = true;
+            if (/^(light|heavy)-(light|heavy)$/.test(bc.textContent?.trim() ?? "")) sectionLine[atStart ? "atStart" : "atEnd"] = true;
           } else if (bTag === "fermata") {
             if (atStart) pauses.push(0);
             else pausesAtEnd = true;
@@ -1076,7 +1076,6 @@ function parsePart(
           loudnessMarks.push({ kind: "level", at: measureAt + cursor, velocity: level });
         }
         if (attack) {
-          currentLevel = attack.then ?? currentLevel;
           loudnessMarks.push({ ...attack, at: measureAt + cursor });
         }
         const offset = Math.max(0, cursor + finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions);
@@ -1450,7 +1449,7 @@ function parsePart(
       notes: playTremolos(notes),
       tempoMarks,
       holds,
-      doubleLine,
+      sectionLine: { atStart: sectionLine.atStart || Boolean(coda), atEnd: sectionLine.atEnd || Boolean(dalSegno) },
       pauses: pausesAtEnd ? [...pauses, duration] : pauses,
       swings,
       repeatForward,

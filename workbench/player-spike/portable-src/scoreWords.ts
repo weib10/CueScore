@@ -33,6 +33,10 @@ export type ScoreWord =
 
 /** "no rit.", "senza cresc.", "not too fast": what they say does not happen. */
 const denied = /\b(?:no|not|non|senza|without|don.?t)(?: (?:too|so|tanto|troppo))* [a-z]+/g;
+/** "slow gliss.", "medium hard mallets", "fade slowly": how one note is played, not how fast the music goes. */
+const playing = "(?:air|breath|gliss|falls?|bends?|doits?|scoops?|smears?|trills?|vib|tongu|fingers?|releas|attacks?|mallets?|sticks?|brush|fade|rise|rolls?|shakes?)[a-z]*";
+const howFast = "(?:slow(?:ly|er)?|fast(?:er)?|medium)";
+const aboutPlaying = new RegExp(`\\b${howFast}(?: [a-z]+)? ${playing}|\\b${playing} (?:[a-z]+ )?${howFast}\\b`, "g");
 
 /** The usual speed of the tempo words, in beats per minute. */
 const usualSpeeds: Record<string, number> = {
@@ -51,17 +55,22 @@ const slowingDown = /\b(?:rit(?:ard(?:ando)?|en(?:uto)?)?|rall(?:ent(?:ando)?)?|
 // "string." is also the strings of the orchestra.
 const speedingUp = /\b(?:accel(?:erando)?|stringendo)\b|(?<=\bpoco )string\b|^string\b\W*$/;
 
-const swinging = /\b(?:swing|swung|shuffle)\b/;
-const even = /\b(?:straight(?! mute)|even (?:8ths?|eighths?)|rock|latin|bossa|samba|funk|disco)\b/;
+// Swung sixteenths leave the eighths even.
+const swinging = /(?<!\b16ths? )\b(?:swing|swung|shuffle)\b(?! (?:the )?16)/;
+// "Straight ahead" is a way to swing.
+const even = /\b(?:straight(?! mute| ahead)|even (?:8ths?|eighths?)|rock|latin|bossa|samba|funk|disco)\b/;
 
 const ordinals: Record<string, number | "last"> = { first: 1, second: 2, third: 3, last: "last" };
 const oneTime = "(?:\\d(?: ?(?:st|nd|rd|th))?|first|second|third|last|d\\. ?s\\.|ds)";
 const timesThrough = `(${oneTime}(?:(?:, ?| ?& ?| and )${oneTime})*)(?: times?| ?x)`;
-const leftOutThen = new RegExp(`\\b(?:tacet|rest)\\W*${timesThrough}\\b|\\b${timesThrough}\\W*(?:tacet|rest)\\b`);
+// Not over a comma: "play 1st time, tacet 2nd time".
+const leftOutThen = new RegExp(`\\b(?:tacet|rest)[^\\w,;]*${timesThrough}\\b|\\b${timesThrough}[^\\w,;]*(?:tacet|rest)\\b`);
 // With other words in front it is about those: "8va 2nd time only". And "1st only" is about the first player.
 const playedThen = new RegExp(`^\\W*(?:play )?${timesThrough}\\W*only\\b|^\\W*play ${timesThrough}\\b|^\\W*(d\\. ?s\\.|ds) only\\b`);
 /** "Play 3 times" says how often, not when. */
 const howOften = /\b\d times\b|\bplay \d ?x\b(?!\W*only)/;
+/** "rit. 2nd time only". A bar has one speed for all its times, so the music does not slow down in any of them. */
+const inOneTime = new RegExp(`\\b${timesThrough}\\b|\\bon (?:the )?d\\. ?s\\.`);
 const everyTime = /\b(?:both|all|every) (?:times?|x)\b/;
 
 function onlyTimesIn(text: string): OnlyTimes | undefined {
@@ -88,7 +97,7 @@ function amountOf(text: string, { index, 0: found }: RegExpExecArray): Amount {
 export function scoreWords(printed: string): ScoreWord[] {
   // Più, PIÙ and piu are one word.
   const all = printed.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
-  const text = all.replace(denied, ",");
+  const text = all.replace(denied, ",").replace(aboutPlaying, ",");
   const words: ScoreWord[] = [];
   const pocoAPoco = text.includes("poco a poco");
 
@@ -98,14 +107,14 @@ export function scoreWords(printed: string): ScoreWord[] {
 
   // As long as it was, so that everything keeps its place in the text.
   const rest = text.replaceAll("poco a poco", ",".repeat("poco a poco".length));
-  const gradual = slowingDown.exec(rest) ?? speedingUp.exec(rest);
+  const gradual = inOneTime.test(text) ? null : slowingDown.exec(rest) ?? speedingUp.exec(rest);
   const place = (found: RegExpExecArray): AboutSpeed => (gradual && gradual.index < found.index ? { fromNextBar: true } : {});
 
-  const toStart = /\btempo (?:i|1o?|primo)\b/.exec(text);
-  const returns = toStart ?? /\ba ?tempo\b/.exec(text);
+  const toStart = /\btempo (?:io?|1o?|primo)\b/.exec(text);
+  const returns = toStart ?? /\b(?:a ?|in )tempo\b|^\W*tempo\W*$/.exec(text);
   if (returns) words.push({ kind: "return", to: toStart ? "start" : "before", ...place(returns) });
   if (text.includes("istesso")) words.push({ kind: "sameBeat" });
-  const change = faster.exec(text) ?? slower.exec(text);
+  const change = inOneTime.test(text) ? null : faster.exec(text) ?? slower.exec(text);
   // "Allegro ♩ = 120": the number is the speed, wherever it is written down.
   const hasNumber = /=\D*\d|\d ?ca\b/.test(text);
   const tempo = returns || hasNumber ? null : tempoWord.exec(change ? text.replace(change[0], ",".repeat(change[0].length)) : text);

@@ -120,6 +120,15 @@ test("fp is loud for a moment, and then the music is soft", () => {
   assert.deepEqual(courses(data), [[hit, [.25, .412], [4, .59], [8, f]], [f]]);
 });
 
+test("after an fp the music is soft up to the next level, or until it comes in again after a rest", () => {
+  const hit = near(f * 1.2);
+  assert.deepEqual(loud(play(bar + sign("f") + quarters(1) + sign("fp") + quarters(3), quarters(2) + rest(8), quarters(4))), [f, hit, p, p, p, p, f, f, f, f]);
+  assert.deepEqual(loud(play(bar + sign("f") + quarters(1) + sign("fp") + quarters(1) + rest(8), sign("mp") + quarters(4))), [f, hit, mp, mp, mp, mp]);
+  // With a hairpin after it, that is what ends at the rest.
+  assert.deepEqual(loud(play(bar + sign("f") + sign("fp") + quarters(2) + louder + quarters(2) + stop, quarters(2) + rest(8), quarters(4))), [hit, p, p, .46, mp, mp, f, f, f, f]);
+  assert.deepEqual(loud(play(bar + sign("fp") + quarters(2) + rest(8), quarters(4))), [hit, p, .7, .7, .7, .7], "without a level before it");
+});
+
 test("an accent or a dot belongs to its note and scales all of it", () => {
   const swell = (sign) => courses(play(bar + "<direction><direction-type><dynamics><p/></dynamics></direction-type></direction>" + louder + marked("C", 16, `<articulations><${sign}/></articulations>`) + stop, note("C", 16)))[0];
   for (const [name, factor] of [["accent", 1.12], ["strong-accent", 1.2], ["staccato", .92]]) {

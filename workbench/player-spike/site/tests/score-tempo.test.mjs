@@ -44,14 +44,19 @@ test("a tempo word without a number has its usual speed, in beats of the time si
 
 test("the first speed of the part is also the speed before it, and a later word changes it", () => {
   assert.deepEqual(speeds(play(time(4, 4) + whole, words("Vivace") + whole, whole, words("Andante") + whole)), ["0:144", "12:84"]);
+  assert.deepEqual(speeds(play(time(4, 4) + words("Brightly") + whole, whole, whole, words("Slowly") + whole)), ["0:76", "12:63"], "a word far into the piece says nothing about its start");
+  assert.deepEqual(speeds(play(time(4, 4) + whole, whole, whole, number(90) + whole)), ["0:90"], "a number does");
 });
 
 test("a word about the speed that is denied, or part of a comparison, changes nothing", () => {
-  for (const word of ["no rit.", "non rit.", "senza rall.", "without accel.", "Don't rush", "Not too fast", "non troppo presto", "Half as fast", "as slow as possible"]) {
+  for (const word of ["no rit.", "non rit.", "senza rall.", "without accel.", "Don't rush", "Not too fast", "non troppo presto", "Half as fast", "as slow as possible",
+    "slow air", "Fast tongue", "slow gliss.", "faster air", "fade slowly", "medium hard mallets", "slowly rise", "Slow vibrato",
+    "rit. 2nd time only", "2nd time rit.", "rit. (last time)", "rit. on D.S.", "2nd time slower"]) {
     assert.deepEqual(speeds(play(time(4, 4) + number(100) + whole, words(word) + whole, whole)), ["0:100"], word);
   }
   assert.deepEqual(speeds(play(time(4, 4) + number(100) + whole, words("Slow down") + whole, words("a tempo") + whole)),
     speeds(play(time(4, 4) + number(100) + whole, words("rit.") + whole, words("a tempo") + whole)), "it is a rit., not the word Slow");
+  assert.equal(speedAt(play(time(4, 4) + number(100) + whole, words("Slowly, with vibrato") + whole), 4), 63);
 });
 
 test("a printed number wins over the words in its bar", () => {
@@ -88,9 +93,9 @@ test("l'istesso tempo keeps the beat when the beat gets longer or shorter", () =
 test("a tempo goes back to the speed before the last change, and Tempo I to the first speed", () => {
   const back = (first, second, ...more) => speeds(play(time(4, 4) + number(100) + whole, first + whole, second + whole, ...more)).filter((point) => !point.endsWith("~"));
   assert.deepEqual(back(words("rit."), words("a tempo")), ["0:100", "8:100"]);
-  assert.deepEqual(back(words("Meno mosso"), words("A Tempo")), ["0:100", "4:85", "8:100"]);
+  for (const word of ["A Tempo", "In tempo", "Tempo"]) assert.deepEqual(back(words("Meno mosso"), words(word)), ["0:100", "4:85", "8:100"], word);
   assert.deepEqual(back(words("Meno mosso"), words("rit."), words("atempo") + whole), ["0:100", "4:85", "12:85"], "the last gradual change goes first");
-  for (const word of ["Tempo I", "Tempo 1", "Tempo primo", "(Tempo 1)", "TEMPO 1°"]) {
+  for (const word of ["Tempo I", "Tempo 1", "Tempo primo", "(Tempo 1)", "TEMPO 1°", "Tempo Iº", "Tempo 1º"]) {
     assert.deepEqual(back(number(60), words(word)), ["0:100", "4:60", "8:100"], word);
   }
 });
@@ -129,6 +134,10 @@ test("a gradual change ends at a double bar line, or after sixteen quarters when
   assert.deepEqual(back(play(rit, ...bars(9), whole + doubleLine, whole)), ["0:100", "16:100"], "44 quarters is too far away");
   assert.deepEqual(back(play(rit, ...bars(8), whole + doubleLine, whole)), ["0:100", "40:100"]);
   assert.equal(speedAt(play(rit, ...bars(2)), 11.9), 65, "up to the last note");
+  const jump = '<direction><direction-type><words>D.S. al Coda</words></direction-type><sound dalsegno="s"/></direction>';
+  const coda = '<direction><direction-type><coda/></direction-type><sound coda="c"/></direction>';
+  assert.deepEqual(back(play(time(4, 4) + number(100) + whole, words("rit.") + whole + jump, ...bars(2))), ["0:100", "8:100"], "the music goes on somewhere else");
+  assert.deepEqual(back(play(time(4, 4) + number(100) + whole, words("rit.") + whole, coda + whole, whole)), ["0:100", "8:100"], "and comes to the coda from somewhere else");
 });
 
 test("a gradual change that goes on to the end, or little by little, has no limit", () => {
@@ -136,7 +145,15 @@ test("a gradual change that goes on to the end, or little by little, has no limi
     const data = play(time(4, 4) + number(100) + words(word) + whole, ...bars(19));
     assert.equal(speedAt(data, 39.9), 82.5, word);
     assert.equal(speedAt(data, 79.9), 65, word);
+    const held = play(time(4, 4) + number(100) + words(word) + whole, note("C", 12) + marked(4, fermata), ...bars(18));
+    assert.equal(speedAt(held, 79.9), 65, `${word}, over a held note`);
   }
+});
+
+test("a rit. leads to the next held note, and then the speed is back", () => {
+  const data = play(time(4, 4) + number(100) + whole, words("rit.") + whole, note("C", 12) + marked(4, fermata), ...bars(3));
+  assert.deepEqual([7.9, 10.9, 12, 20].map((beat) => speedAt(data, beat)), [82.5, 69.375, 100, 100]);
+  assert.equal(speedAt(data, 11.9), near(65 / 1.9), "and the note is held as slowly as the rit. has got");
 });
 
 test("a second rit. on the way belongs to the first, and one the other way starts from where it got to", () => {

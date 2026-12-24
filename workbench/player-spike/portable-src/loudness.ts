@@ -7,7 +7,7 @@ const levels: Record<string, number> = {
 };
 const steps = Object.values(levels);
 
-/** The signs that hit a note, and the level that follows; without one, nothing after the note changes. */
+/** The signs that hit a note, and how soft it is after that; without one, nothing after the note changes. */
 const attackSigns: Record<string, { then?: number }> = {
   sf: {}, sfz: {}, sffz: {}, fz: {}, rf: {}, rfz: {},
   fp: { then: levels.p }, sfp: { then: levels.p }, ffp: { then: levels.p }, sfpp: { then: levels.pp },
@@ -66,7 +66,8 @@ function stepFrom(velocity: number, direction: Direction): number {
 
 /**
  * The loudness of a part from its marks. `entries` are the notes that come in after a rest: a swell that led to no
- * printed level is over there, or a part full of unmarked hairpins would drift away.
+ * printed level is over there, and so is the soft music after an fp. Otherwise a part full of unmarked hairpins would
+ * drift away, and one mark that is missing after an fp would keep it soft to the end.
  */
 export function partLoudness(marks: LoudnessMark[], entries: number[]): PartLoudness {
   const ordered = [...marks].sort((a, b) => a.at - b.at || inOrder[a.kind] - inOrder[b.kind]);
@@ -94,7 +95,22 @@ export function partLoudness(marks: LoudnessMark[], entries: number[]): PartLoud
     else swells.push({ from: mark.at, to, direction: mark.direction });
   }
 
-  const stretches: LoudnessStretch[] = [];
+  const softs = printed.filter(({ goal }) => !goal);
+  for (const { at: from } of softs) {
+    const entry = entries.find((at) => at > from + same && !swells.some((swell) => swell.from < at - same && swell.to > at + same));
+    if (entry === undefined || printed.some(({ at }) => at > from + same && at < entry + same)) continue;
+    const velocity = printed.findLast((level) => level.goal && level.at < from + same)?.velocity ?? unmarkedLevel;
+    printed.push({ at: entry, velocity, goal: false });
+    printed.sort((a, b) => a.at - b.at);
+  }
+
+  const stretches: LoudnessStretch[] = softs.flatMap(({ at: from, velocity }) => {
+    const to = Math.min(
+      printed.find(({ at }) => at > from + same)?.at ?? Infinity,
+      swells.find((swell) => swell.from > from - same)?.from ?? Infinity,
+    );
+    return to > from + same ? [{ from, to, start: velocity, end: velocity }] : [];
+  });
   /** How loud it has got when it arrives here. */
   const arrivesAt = (at: number) => {
     const stretch = stretches.find(({ from, to }) => from < at - same && at <= to + same);
@@ -120,6 +136,7 @@ export function partLoudness(marks: LoudnessMark[], entries: number[]): PartLoud
     const level = printed.find((each) => each.goal && Math.abs(each.at - at) < same)?.velocity;
     return [key(at), { velocity: Math.min(1, Math.max(levels.f, level ?? arrivesAt(at)) * 1.2), drops: then !== undefined }];
   }));
+  stretches.sort((a, b) => a.from - b.from);
   return { stretches, attackAt: (at) => attacks.get(key(at)) };
 }
 

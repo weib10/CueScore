@@ -16,7 +16,8 @@ export type TempoBar = {
   tempoMarks: TempoMark[];
   /** The notes and rests under a fermata. */
   holds: Array<{ offset: number; duration: number }>;
-  doubleLine: { atStart: boolean; atEnd: boolean };
+  /** Where a section ends: a double bar line, a repeat sign, a D.S., the start of the coda. */
+  sectionLine: { atStart: boolean; atEnd: boolean };
 };
 
 type Speed = { bpm: number; passing?: true };
@@ -52,12 +53,15 @@ function marksThatCount({ tempoMarks }: TempoBar): TempoMark[] {
     ? tempoMarks.filter(({ kind }) => kind === "number" || kind === "gradual") : tempoMarks;
 }
 
-/** The first printed speed of a part, as a number or as a word: it is also the speed of what comes before it. */
+/** The bars in which a word about the speed is about the start of the piece: the first, or the one after a pickup. */
+const openingBars = 2;
+
+/** The speed a part starts at: its first number, or a word right at the start. */
 export function openingTempo(bars: TempoBar[]): { bpm: number; isNumber: boolean; printed?: string } | undefined {
-  for (const bar of bars) {
+  for (const [index, bar] of bars.entries()) {
     for (const mark of marksThatCount(bar)) {
       if (mark.kind === "number") return { bpm: mark.bpm, isNumber: true, printed: mark.printed };
-      if (mark.kind === "tempo") return { bpm: mark.beatsPerMinute * beatOf(bar), isNumber: false, printed: mark.printed };
+      if (mark.kind === "tempo" && index < openingBars) return { bpm: mark.beatsPerMinute * beatOf(bar), isNumber: false, printed: mark.printed };
     }
   }
   return undefined;
@@ -70,9 +74,10 @@ export function tempoPlan(bars: TempoBar[], startBpm: number): BarTempo[] {
     ...mark, index, at: bar.at + Math.max(0, Math.min(bar.duration, mark.offset)),
   }))).sort((a, b) => a.at - b.at || Number(a.kind === "gradual") - Number(b.kind === "gradual"));
   const opening = marks.find(({ kind }) => kind === "number" || kind === "tempo");
-  const doubleLines = bars.flatMap(({ at, duration, doubleLine }) => [
-    ...(doubleLine.atStart ? [at] : []), ...(doubleLine.atEnd ? [at + duration] : []),
+  const sectionLines = bars.flatMap(({ at, duration, sectionLine }) => [
+    ...(sectionLine.atStart ? [at] : []), ...(sectionLine.atEnd ? [at + duration] : []),
   ]);
+  const holds = bars.flatMap((bar) => bar.holds.map(({ offset, duration }) => ({ from: bar.at + offset, to: bar.at + offset + duration })));
 
   const points: PartPoint[] = [];
   let speed = startBpm;
@@ -85,7 +90,9 @@ export function tempoPlan(bars: TempoBar[], startBpm: number): BarTempo[] {
       if (gradual?.direction === direction && at < gradual.to - same) continue;
       const next = Math.min(
         marks.find((other) => other.kind !== "gradual" && other.at > at + same)?.at ?? end,
-        doubleLines.find((line) => line > at + same) ?? end,
+        sectionLines.find((line) => line > at + same) ?? end,
+        // The held note is where a rit. leads to, but not one that goes on "to the end".
+        ...(mark.farAhead ? [] : holds.filter(({ to }) => to > at + same).map(({ to }) => to)),
       );
       const to = Math.min(
         mark.farAhead || next - at <= longestGradual ? next : at + openGradual,
@@ -116,7 +123,7 @@ export function tempoPlan(bars: TempoBar[], startBpm: number): BarTempo[] {
       speed = beforeGradual ?? beforeChange ?? speed;
     } else {
       if (mark.kind === "number") speed = mark.bpm;
-      else if (mark.kind === "tempo") speed = mark === opening && mark.index <= 1 ? startBpm : mark.beatsPerMinute * beatOf(bars[mark.index]);
+      else if (mark.kind === "tempo") speed = mark === opening && mark.index < openingBars ? startBpm : mark.beatsPerMinute * beatOf(bars[mark.index]);
       else if (mark.kind === "return") speed = startBpm;
       else speed *= inQuartersOrDotted(beatOf(bars[mark.index]) / beatOf(bars[mark.index - 1]));
       beforeGradual = undefined;
@@ -125,7 +132,6 @@ export function tempoPlan(bars: TempoBar[], startBpm: number): BarTempo[] {
     points.push({ at: mark.at, index: mark.index, bpm: speed });
   }
 
-  const holds = bars.flatMap((bar) => bar.holds.map(({ offset, duration }) => ({ from: bar.at + offset, to: bar.at + offset + duration })));
   const played = withHolds(points, holds, startBpm);
   let start: Speed = { bpm: startBpm };
   let next = 0;
