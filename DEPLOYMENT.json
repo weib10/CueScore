@@ -1,10 +1,10 @@
 {
-  "version": "20261223T181044Z-windows-native1",
+  "version": "20261224T135705Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "30c7475f33f378fea6829990b652c2eb684faea6b5558247406c118558bd557d"
+      "sha256": "fd1474a4561ba5bc9e20a641a62f5c79671707d5ab4156e970334392a3d09c9a"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "c1c46f0ac9f4d23e6fdc01f09e3737ac90c41590c3a018eacfb5db7e545c1978"
+      "sha256": "04e82255dd72ababb5eef48cfa752c0f738015ad3e2597c7c727ff7abaf7f8e6"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -62,23 +62,23 @@
     },
     "vector_read/meaning.py": {
       "source": "workbench/player-spike/backend/vector_read/meaning.py",
-      "sha256": "7193752057f9cb4eecbb4ae262b149bd4b53113ff04b6775c6af755e973e5f94"
+      "sha256": "8c8136eee1390704fd0c1f661ac46f4af7e67457bacae6c15e24d18b57f14dd6"
     },
     "vector_read/model.py": {
       "source": "workbench/player-spike/backend/vector_read/model.py",
-      "sha256": "9bffd6acb46582906aceeef50fda954710980f5b90aec8d86d8a2852ee1de2f8"
+      "sha256": "104e449857958a73872f35e219cc6c1bce8af6889a26431a4d11fe53ca209120"
     },
     "vector_read/mxl.py": {
       "source": "workbench/player-spike/backend/vector_read/mxl.py",
-      "sha256": "d96b2919e639811e8ebf9c3665949b0cea6f9f18622107ce971abd78f362d6f0"
+      "sha256": "cfb77eb12a7b4eaea90b70ddba4e6e5bfff78209e7a7c30ba3391933befcef2b"
     },
     "vector_read/prims.py": {
       "source": "workbench/player-spike/backend/vector_read/prims.py",
-      "sha256": "1a6a4207027844a7041ef370eb1184cc1d3dfae0739ec34e45b43bbe35f5c3a2"
+      "sha256": "46176ecc1d07364e1e6b85d2c09cb4a63a6f210f8699e358c08ff3ae4bf98105"
     },
     "vector_read/read.py": {
       "source": "workbench/player-spike/backend/vector_read/read.py",
-      "sha256": "592c6c4d2e78a48c0e569f0909bdf1efafd5dbf48203130101af93485f8b0e6f"
+      "sha256": "e6b00e731f7eb13fbda3e573cde62e9d6822cd59fc5bada461426a3e8b9da287"
     },
     "vector_read/shapes.py": {
       "source": "workbench/player-spike/backend/vector_read/shapes.py",
@@ -94,13 +94,13 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "67ded5b30909831cef2f69d662aaa83bfc9461ef27d62968dbbbd310fe84b1c2",
-    "public-site/app.js": "a2122ea2efe3d80f3fc06c808537bf2223a22316a97a8a2da0bca5519dcb9b03",
+    "public-site/app.css": "8e4316acce6f9b51edb1a0ce2625481ef09f45e3c71e0d11ee0348fb84b4b2c9",
+    "public-site/app.js": "3c655179aae3b95562a7faa5853e0eb36207a9c7c6f80ab2bbabbe6f09218069",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
     "public-site/THIRD_PARTY_NOTICES.md": "06ecf7e2712647492d7d63c371a571b31f6cc7f90fc7be75328effeb521e6041",
-    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "b9fdbbcace3e9cca5db237e801111af85151d07f8b64a4519245678232eb0ad6",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "d47b0e2cb1035b13dae11e9265a29d6b5286d6f8133cf3bd2d4adbf8d35d420b",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
     "public-site/audio/MS-Basic-LICENSE.md": "11626d34a484916e836077f52730e8b97adc89a7e286675bdbffcc06a886a81c",
     "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",
