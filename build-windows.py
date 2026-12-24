@@ -47,6 +47,19 @@ def build_info(version, commit):
     return {'version': version, **({'commit': commit} if commit else {})}
 
 
+def packages_are_current(site):
+    """Whether node_modules holds what pnpm-lock.yaml asks for.
+
+    Git brings a new lock file but not the packages, so a merge can leave older ones behind, and
+    the bundle would then differ from the one that was tested. pnpm keeps the lock file it installed from.
+    """
+    try:
+        installed = (site / 'node_modules/.pnpm/lock.yaml').read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return False
+    return installed == (site / 'pnpm-lock.yaml').read_text(encoding='utf-8')
+
+
 def main():
     source = Path(__file__).resolve().parent
     player = source / 'workbench/player-spike'
@@ -63,6 +76,8 @@ def main():
     audio = args.assets.resolve() / 'audio'
     if not audio.is_dir() or not list(audio.rglob('*.wav')):
         parser.error('Public audio assets are missing')
+    if not packages_are_current(player / 'site'):
+        parser.error('The installed packages are not the ones in pnpm-lock.yaml; run "pnpm install --frozen-lockfile" in workbench/player-spike/site')
     output.mkdir(parents=True)
     site = output / 'public-site'
     site.mkdir()

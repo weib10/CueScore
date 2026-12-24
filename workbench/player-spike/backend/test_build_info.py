@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which build is running: the source commit build-windows.py records and the server reports."""
+"""What a build is made of: the source commit build-windows.py records and the server reports, and the packages it bundles."""
 from __future__ import annotations
 
 import importlib.util
@@ -51,6 +51,35 @@ def make_repository(root: Path) -> str:
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "Synthetic commit")
     return git(root, "rev-parse", "--short", "HEAD")
+
+
+class InstalledPackagesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="clarinet-packages-")
+        self.addCleanup(directory.cleanup)
+        self.site = Path(directory.name)
+        (self.site / "pnpm-lock.yaml").write_bytes(b"lockfileVersion: '9.0'\nplayer: 2\n")
+
+    def install(self, lock: bytes) -> None:
+        """What pnpm leaves behind: the lock file it installed from."""
+        (self.site / "node_modules/.pnpm").mkdir(parents=True)
+        (self.site / "node_modules/.pnpm/lock.yaml").write_bytes(lock)
+
+    def test_the_packages_the_lock_file_asks_for_are_current(self) -> None:
+        self.install(b"lockfileVersion: '9.0'\nplayer: 2\n")
+        self.assertTrue(build.packages_are_current(self.site))
+
+    def test_packages_from_before_the_lock_file_changed_are_not(self) -> None:
+        self.install(b"lockfileVersion: '9.0'\nplayer: 1\n")
+        self.assertFalse(build.packages_are_current(self.site))
+
+    def test_no_packages_are_not_current(self) -> None:
+        self.assertFalse(build.packages_are_current(self.site))
+
+    def test_a_checkout_with_windows_line_ends_is_the_same_lock_file(self) -> None:
+        self.install(b"lockfileVersion: '9.0'\nplayer: 2\n")
+        (self.site / "pnpm-lock.yaml").write_bytes(b"lockfileVersion: '9.0'\r\nplayer: 2\r\n")
+        self.assertTrue(build.packages_are_current(self.site))
 
 
 class SourceCommitTests(unittest.TestCase):
