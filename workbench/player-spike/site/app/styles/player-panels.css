@@ -81,8 +81,9 @@
 .now-copy span, .now-copy small { color: var(--muted); font-size: 12px; }
 .now-copy strong { min-width: 0; overflow: hidden; font-size: 22px; text-overflow: ellipsis; white-space: nowrap; }
 /* Held to the card's right edge: beside the measure number it would slide as the number gets longer.
-   Its texts have at most six characters; the width is that of six, so an answer does not resize it. */
-.report-button { width: calc(6em + 26px); justify-self: end; align-self: start; }
+   Its texts have at most six characters; the width is that of six, so an answer does not resize it.
+   It reaches into the card's padding, so that the rest of the card is where it is without the button. */
+.report-button { width: calc(6em + 26px); margin: -8px 0 -4px; justify-self: end; align-self: start; }
 .report-button.is-sending { opacity: .58; }
 .report-button.is-kept { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
 .report-button.is-lost { border-color: var(--warm); background: var(--dark-warning-surface, #fbeee2); color: var(--dark-warning-text, #9a4e1f); }
