@@ -4,6 +4,9 @@ export type Direction = 1 | -1;
 /** poco, nothing, molto. */
 export type Amount = "little" | "normal" | "much";
 
+/** Which times through a repeated bar a text is about, and whether the notes under it are played then or left out. */
+export type OnlyTimes = { times: Array<number | "last">; played: boolean };
+
 /** What a printed word asks the player to do. */
 export type ScoreWord =
   /** cresc., dim. `farAhead`: "poco a poco" says that it goes on to the next mark, however far that is. */
@@ -17,7 +20,11 @@ export type ScoreWord =
   /** A tempo, and Tempo I. */
   | { kind: "return"; to: "before" | "start" }
   /** rit., accel. */
-  | { kind: "gradual"; direction: Direction; amount: Amount; farAhead: boolean };
+  | { kind: "gradual"; direction: Direction; amount: Amount; farAhead: boolean }
+  /** Swing, shuffle, and straight, which ends them. */
+  | { kind: "swing"; on: boolean }
+  /** 2nd time only, tacet 1st time. */
+  | { kind: "onlyTimes" } & OnlyTimes;
 
 /** The usual speed of the tempo words, in beats per minute. */
 const usualSpeeds: Record<string, number> = {
@@ -33,6 +40,23 @@ const slower = /\bslower\b|\bmeno (?:mosso|allegro|vivo|presto)\b|\bpiu (?:lento
 const slowingDown = /\b(?:rit(?:ard(?:ando)?|en(?:uto)?)?|rall(?:ent(?:ando)?)?|allarg(?:ando)?|slargando|calando|morendo|smorz(?:ando)?)\b/;
 // "string." is also the strings of the orchestra.
 const speedingUp = /\b(?:accel(?:erando)?|stringendo)\b|(?<=\bpoco )string\b|^string\b\W*$/;
+
+const ordinals: Record<string, number | "last"> = { first: 1, second: 2, third: 3, last: "last" };
+const oneTime = "(?:\\d(?: ?(?:st|nd|rd|th))?|first|second|third|last|d\\. ?s\\.|ds)";
+const timesThrough = `(${oneTime}(?:(?:, ?| ?& ?| and )${oneTime})*) (?:times?|x)`;
+const leftOutThen = new RegExp(`\\b(?:tacet|rest)\\W*${timesThrough}\\b|\\b${timesThrough}\\W*(?:tacet|rest)\\b`);
+// With other words in front it is about those: "8va 2nd time only". And "1st only" is about the first player.
+const playedThen = new RegExp(`^\\W*(?:play )?${timesThrough}\\W*only\\b|^\\W*play ${timesThrough}\\b|^\\W*(d\\. ?s\\.|ds) only\\b`);
+
+function onlyTimesIn(text: string): OnlyTimes | undefined {
+  const leftOut = leftOutThen.exec(text);
+  const found = leftOut ?? playedThen.exec(text);
+  const listed = found?.[1] ?? found?.[2] ?? found?.[3];
+  if (!listed) return undefined;
+  // The time after a D.S. is the last one.
+  const times = listed.match(new RegExp(oneTime, "g"))?.map((time) => ordinals[time] ?? (/^\d/.test(time) ? Number.parseInt(time, 10) : "last"));
+  return { times: times ?? [], played: !leftOut };
+}
 
 /** How much, from the word right before or after this one. */
 function amountOf(text: string, { index, 0: found }: RegExpExecArray): Amount {
@@ -74,5 +98,10 @@ export function scoreWords(printed: string): ScoreWord[] {
       farAhead: pocoAPoco || /\bal fine\b|\bto (?:the )?end\b/.test(text),
     });
   }
+
+  if (/\b(?:swing|swung|shuffle)\b/.test(text)) words.push({ kind: "swing", on: true });
+  else if (/\bstraight\b(?! mute)/.test(text)) words.push({ kind: "swing", on: false });
+  const onlyTimes = onlyTimesIn(text);
+  if (onlyTimes) words.push({ kind: "onlyTimes", ...onlyTimes });
   return words;
 }

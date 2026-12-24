@@ -116,6 +116,18 @@ function sampleBankFor(event: NoteEvent): SampleBankId | null {
   return null;
 }
 
+/** Air blown through the clarinet: noise around this pitch, as loud to the ear as a tone of the same velocity. */
+const air = { frequency: 1700, q: .6, gain: .35, sampleRate: 22050, seconds: 2 };
+
+/** The same noise every time and on every device, so that two versions of the player can be compared. */
+function fillWithNoise(samples: Float32Array): void {
+  let state = 1;
+  for (let index = 0; index < samples.length; index += 1) {
+    state = (state * 48271) % 2147483647;
+    samples[index] = state / 1073741823.5 - 1;
+  }
+}
+
 type EngineOptions = {
   bpm: number;
   speed: number;
@@ -161,6 +173,7 @@ export class PracticeAudioEngine {
   private activeNodes = new Set<AudioScheduledSourceNode>();
   private periodicWave: PeriodicWave | null = null;
   private sampleBuffers = new Map<SampleBankId, AudioBuffer>();
+  private airNoise: AudioBuffer | null = null;
   private samplePromises = new Map<SampleBankId, Promise<void>>();
   private failedBanks = new Set<SampleBankId>();
   private abortControllers = new Map<SampleBankId, AbortController>();
@@ -253,6 +266,7 @@ export class PracticeAudioEngine {
     this.metronomeGain = null;
     this.periodicWave = null;
     this.sampleBuffers.clear();
+    this.airNoise = null;
     this.samplePromises.clear();
     this.failedBanks.clear();
   }
@@ -607,6 +621,10 @@ export class PracticeAudioEngine {
       : event.track === "background" ? this.backgroundGain : this.metronomeGain;
     if (!output) return;
 
+    if (event.air) {
+      this.scheduleAir(event, when, duration, output);
+      return;
+    }
     if (sampleBank && this.scheduleSampledInstrument(sampleBank, event, when, duration, output)) return;
 
     const frequency = 440 * 2 ** ((event.midi - 69) / 12);
@@ -746,20 +764,7 @@ export class PracticeAudioEngine {
     warmth.frequency.value = Math.min(definition.cutoff, definition.cutoff * .65 + event.midi * 28);
     warmth.Q.value = .3;
 
-    const attack = event.legato ? .006 : definition.attack;
-    const release = Math.min(event.legato ? .06 : definition.release, duration * .4);
-    const peakOf = (velocity: number) => Math.max(.05, velocity * definition.gain * (event.ensembleGain ?? 1));
-    const full = when + Math.min(attack, duration * .22);
-    const fades = Math.max(when + attack, when + duration - release);
-    envelope.gain.setValueAtTime(.0001, when);
-    if (event.swell) {
-      this.followSwell(envelope.gain, event, full, fades, peakOf);
-    } else {
-      const peak = peakOf(event.velocity);
-      envelope.gain.exponentialRampToValueAtTime(peak, full);
-      envelope.gain.setValueAtTime(peak * .94, fades);
-    }
-    envelope.gain.exponentialRampToValueAtTime(.0001, when + duration);
+    this.shapeNote(envelope.gain, event, when, duration, definition);
 
     source.connect(warmth);
     warmth.connect(envelope);
@@ -768,6 +773,47 @@ export class PracticeAudioEngine {
     source.stop(when + duration + .025);
     this.trackNode(source);
     return true;
+  }
+
+  /** How a sampled note comes in, how loud it is, and how it ends. */
+  private shapeNote(gain: AudioParam, event: NoteEvent, when: number, duration: number, bank: Pick<SampleBank, "attack" | "release" | "gain">): void {
+    const attack = event.legato ? .006 : bank.attack;
+    const release = Math.min(event.legato ? .06 : bank.release, duration * .4);
+    const peakOf = (velocity: number) => Math.max(.05, velocity * bank.gain * (event.ensembleGain ?? 1));
+    const full = when + Math.min(attack, duration * .22);
+    const fades = Math.max(when + attack, when + duration - release);
+    gain.setValueAtTime(.0001, when);
+    if (event.swell) {
+      this.followSwell(gain, event, full, fades, peakOf);
+    } else {
+      const peak = peakOf(event.velocity);
+      gain.exponentialRampToValueAtTime(peak, full);
+      gain.setValueAtTime(peak * .94, fades);
+    }
+    gain.exponentialRampToValueAtTime(.0001, when + duration);
+  }
+
+  private scheduleAir(event: NoteEvent, when: number, duration: number, output: AudioNode): void {
+    if (!this.context) return;
+    if (!this.airNoise) {
+      this.airNoise = this.context.createBuffer(1, air.sampleRate * air.seconds, air.sampleRate);
+      fillWithNoise(this.airNoise.getChannelData(0));
+    }
+    const source = this.context.createBufferSource();
+    const envelope = this.context.createGain();
+    const band = this.context.createBiquadFilter();
+    source.buffer = this.airNoise;
+    source.loop = true;
+    band.type = "bandpass";
+    band.frequency.value = air.frequency;
+    band.Q.value = air.q;
+    this.shapeNote(envelope.gain, event, when, duration, { ...sampleBanks.clarinet, gain: air.gain });
+    source.connect(band);
+    band.connect(envelope);
+    this.connectWithStereoPlacement(envelope, output, event);
+    source.start(when);
+    source.stop(when + duration + .025);
+    this.trackNode(source);
   }
 
   private connectWithStereoPlacement(input: AudioNode, output: AudioNode, event: NoteEvent): void {

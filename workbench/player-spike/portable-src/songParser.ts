@@ -10,6 +10,7 @@ import type {
   TempoPoint,
   TrackName,
 } from "../site/app/testSong";
+import { beatAtScoreSeconds, scoreSecondsAtBeat } from "../site/app/scoreSync";
 import { swellBetween } from "../site/app/swell";
 import {
   followLoudness, loudnessSign, noteLoudness, partLoudness, unmarkedLevel,
@@ -17,7 +18,8 @@ import {
 } from "./loudness";
 import { applyAutomaticMelodyBalance } from "./melodyBalance";
 import { performanceOrder } from "./playbackOrder";
-import { scoreWords } from "./scoreWords";
+import { scoreWords, type OnlyTimes } from "./scoreWords";
+import { swingOf } from "./swing";
 import { openingTempo, pauseLength, tempoPlan, withPause, type TempoBar, type TempoMark } from "./tempoPlan";
 import {
   homrMeasureContents,
@@ -222,6 +224,13 @@ type ParsedNote = {
   /** How much louder or softer than that its own marks make it: an accent, a dot. */
   accent: number;
   attack?: Attack;
+  /** How much of its written length a note with a dot sounds. */
+  short?: number;
+  /** Where it is written, when it swings. */
+  written?: { start: number; duration: number };
+  onlyTimes?: OnlyTimes;
+  /** Its head says that it is blown without a tone. */
+  air?: true;
   voice: string;
   staff: string;
   tieStart: boolean;
@@ -257,6 +266,7 @@ type ParsedMeasure = TempoBar & {
   notes: ParsedNote[];
   /** Where the music stops for a moment: a caesura, or a fermata over the bar line. */
   pauses: number[];
+  swings: boolean;
   repeatForward: boolean;
   repeatBackward: boolean;
   repeatTimes: number;
@@ -697,6 +707,7 @@ function playTremolos(notes: ParsedNote[]): ParsedNote[] {
       start: marked.start + index * step,
       duration: step,
       accent: index ? 1 : note.accent, // the accent is for the first stroke only
+      short: undefined,
       tieStart: false,
       tieStop: false,
       slurred: slurred || note.slurred,
@@ -740,6 +751,8 @@ function parsePart(
   /** The hairpins that have not stopped yet, by staff and number. */
   const openHairpins = new Map<string, { stop?: number }>();
   let measureAt = 0;
+  let swings = false;
+  let onlyTimes: { bar: number; offset: number; times: OnlyTimes } | undefined;
   let pageIndex = 0;
   let systemIndex = 0;
   let activeEndingNumbers: number[] = [];
@@ -1070,6 +1083,8 @@ function parsePart(
           const printed = texts.join(" ").replace(/\s+/g, " ").trim();
           for (const word of scoreWords(printed)) {
             if (word.kind === "swell") loudnessMarks.push({ ...word, at: measureAt + offset });
+            else if (word.kind === "swing") swings = word.on;
+            else if (word.kind === "onlyTimes") onlyTimes = { bar: sequenceIndex, offset, times: word };
             else tempoMarks.push({ ...word, offset, printed });
           }
         }
@@ -1111,6 +1126,9 @@ function parsePart(
       let hasAccent = false;
       let hasStrongAccent = false;
       let hasStaccato = false;
+      let hasStaccatissimo = false;
+      let hasTenuto = false;
+      let blowsAir = false;
       let hasFermata = false;
       let hasCaesura = false;
       let hasAccidental = false;
@@ -1145,6 +1163,8 @@ function parsePart(
           hasAccidental = true;
         } else if (nTag === "type") {
           noteType = nc.textContent?.trim() ?? "";
+        } else if (nTag === "notehead") {
+          blowsAir = /^(?:diamond|x|cross)$/.test(nc.textContent?.trim() ?? "");
         } else if (nTag === "unpitched") {
           if (!unpitchedEl) unpitchedEl = nc;
         } else if (nTag === "tie") {
@@ -1173,6 +1193,8 @@ function parsePart(
                 if (artTag === "accent") hasAccent = true;
                 else if (artTag === "strong-accent") hasStrongAccent = true;
                 else if (artTag === "staccato") hasStaccato = true;
+                else if (artTag === "staccatissimo") hasStaccatissimo = true;
+                else if (artTag === "tenuto") hasTenuto = true;
                 else if (artTag === "caesura") hasCaesura = true;
               }
             } else if (ntTag === "fermata") {
@@ -1286,6 +1308,9 @@ function parsePart(
             midi,
             level: currentLevel,
             accent,
+            ...(grace ? {} : hasStaccatissimo ? { short: .3 } : hasStaccato ? { short: slurred || hasTenuto ? .7 : .5 } : {}),
+            ...(blowsAir ? { air: true as const } : {}),
+            ...(onlyTimes && (onlyTimes.bar < sequenceIndex || noteStart > onlyTimes.offset - .001) ? { onlyTimes: onlyTimes.times } : {}),
             voice,
             staff,
             tieStart,
@@ -1421,6 +1446,7 @@ function parsePart(
       holds,
       doubleLine,
       pauses: pausesAtEnd ? [...pauses, duration] : pauses,
+      swings,
       repeatForward,
       repeatBackward,
       repeatTimes,
@@ -1444,6 +1470,8 @@ function parsePart(
       systemHeader: { sequenceIndex, keyFifths, hasTimeSignature },
     });
     measureAt += duration;
+    // The first whole bar of rest after it ends what "2nd time only" is about.
+    if (onlyTimes && onlyTimes.bar < sequenceIndex && !notes.length) onlyTimes = undefined;
   }
 
   for (let i = 0; i < measures.length; i += 1) {
@@ -1737,15 +1765,18 @@ function appendNotes(
     // A slur joins different pitches rather than merging them like a tie.  A
     // tiny overlap removes the artificial gap left by the synth envelope,
     // including when the slur crosses a barline.
-    const legatoOverlap = note.legatoOut && !note.tieStart ? .03 : 0;
+    // The first notes of a tie sound for their full length: a dot is for its end.
+    const share = note.tieStart ? undefined : note.short;
+    const legatoOverlap = note.legatoOut && !note.tieStart && !share ? .03 : 0;
     const endBeat = Math.min(
       options.baseBeat + options.measureDuration + legatoOverlap,
       rawEnd + legatoOverlap,
     );
     if (endBeat <= startBeat + .001) continue;
     // A grace note may start before its bar, and the bar printed before this one need not be the one played before it.
-    const from = options.printedAt + Math.max(0, note.start);
-    const to = Math.max(from, options.printedAt + note.start + note.duration);
+    const written = note.written ?? note;
+    const from = options.printedAt + Math.max(0, written.start);
+    const to = Math.max(from, options.printedAt + written.start + written.duration);
     const tieKey = `${options.part.id}:${note.voice}:${note.staff}:${note.midi}`;
     const active = activeTies.get(tieKey);
     const canContinue = Boolean(
@@ -1757,7 +1788,10 @@ function appendNotes(
     if (canContinue && active) {
       const ornament = options.ornaments.get(active.event);
       if (ornament && !note.tieStart && !note.ornament && note.duration <= .5) ornament.until = startBeat;
-      active.event.durationBeats = Math.max(active.event.durationBeats, endBeat - active.event.startBeat);
+      active.event.durationBeats = Math.max(
+        share ? 0 : active.event.durationBeats,
+        startBeat + (endBeat - startBeat) * (share ?? 1) - active.event.startBeat,
+      );
       active.event.legato = active.event.legato || note.slurred;
       if (active.level !== undefined) {
         const { startBeat: first, swell } = active.event;
@@ -1779,10 +1813,12 @@ function appendNotes(
     const { velocity, moments, held } = noteLoudness(stretches, note, from, to);
     const event: NoteEvent = {
       startBeat,
-      durationBeats: note.tieStart ? rawDuration : Math.max(.04, rawDuration * .96),
+      durationBeats: note.tieStart ? rawDuration : Math.max(.04, rawDuration * (share ?? .96)),
       midi: note.midi,
       velocity: sounding(velocity, note.accent),
       ...(moments.length ? { swell: swellOf(moments, note.accent) } : {}),
+      // On a string instrument such a head is a harmonic.
+      ...(note.air && options.track === "part" && options.part.instrumentFamily === "woodwind" ? { air: note.air } : {}),
       track: options.track,
       legato: note.slurred,
       ...(note.grace?.leadsTo !== undefined ? { leadsTo: options.baseBeat + note.grace.leadsTo * scale } : {}),
@@ -1838,9 +1874,15 @@ function playOrnaments(events: NoteEvent[], ornaments: Map<NoteEvent, PlayedOrna
     /** Each note's distance from the written one, and where it starts; the last one lasts as long as the note. */
     let played: Array<[distance: number, start: number]>;
     if (ornament.sign === "trill-mark") {
-      const trilled = (ornament.until ?? event.startBeat + length) - event.startBeat;
-      const count = Math.max(3, 2 * Math.round((trilled / quick - 1) / 2) + 1); // odd: it ends on the written note
-      played = Array.from({ length: count }, (_, index) => [index % 2 ? up : 0, index * trilled / count]);
+      const until = ornament.until ?? event.startBeat + length;
+      const trilled = until - event.startBeat;
+      // The fingers do not slow down with the band: in a rit. the notes are as quick as before, only fewer to the beat.
+      const slows = tempoMap.some(({ beat, passing }) => passing && beat > event.startBeat + .001 && beat < until - .001);
+      const from = slows ? scoreSecondsAtBeat(event.startBeat, tempoMap, bpm) : 0;
+      const seconds = slows ? scoreSecondsAtBeat(until, tempoMap, bpm) - from : 0;
+      const count = Math.max(3, 2 * Math.round(((slows ? seconds * ornamentRate : trilled / quick) - 1) / 2) + 1); // odd: it ends on the written note
+      played = Array.from({ length: count }, (_, index) => [index % 2 ? up : 0, slows
+        ? beatAtScoreSeconds(from + index * seconds / count, tempoMap, bpm) - event.startBeat : index * trilled / count]);
     } else {
       const turn = ornament.sign.includes("inverted-turn") ? [down, 0, up, 0] : [up, 0, down, 0];
       const figure = ornament.sign.endsWith("turn") ? turn : [0, ornament.sign === "mordent" ? down : up, 0];
@@ -1870,23 +1912,64 @@ function fullDuration({ timeSignature, duration }: ParsedMeasure): number {
 }
 
 /**
- * Where the score metronome clicks in a bar, in quarters from its start: the beats of its time signature.
- * A pickup, to the piece or to a section, is the end of a bar, so its beats are counted from there. A short bar
- * that closes the piece or a repeat, or that the next short bar completes, is the start of one.
+ * What a bar lacks at its start, in quarters. A pickup, to the piece or to a section, is the end of a bar, so its beats
+ * are counted from there. A short bar that closes the piece or a repeat, or that the next short bar completes, is the
+ * start of one.
  */
-function measureClicks(measure: ParsedMeasure, next: ParsedMeasure | undefined): Array<{ offset: number; accent: boolean }> {
-  const signature = measure.timeSignature;
-  const beat = signature ? beatInQuarters(signature) : 1;
+function missingAtStart(measure: ParsedMeasure, next: ParsedMeasure | undefined): number {
   const full = fullDuration(measure);
   const completedByNext = next !== undefined && next.duration < fullDuration(next) - .001
     && measure.duration + next.duration <= full + .001;
   const startsBar = !next || measure.repeatBackward || completedByNext;
-  const missing = startsBar ? 0 : Math.max(0, full - measure.duration);
+  return startsBar ? 0 : Math.max(0, full - measure.duration);
+}
+
+/** Where the score metronome clicks in a bar, in quarters from its start: the beats of its time signature. */
+function measureClicks(measure: ParsedMeasure, next: ParsedMeasure | undefined): Array<{ offset: number; accent: boolean }> {
+  const signature = measure.timeSignature;
+  const beat = signature ? beatInQuarters(signature) : 1;
+  const missing = missingAtStart(measure, next);
   const clicks: Array<{ offset: number; accent: boolean }> = [];
   for (let index = Math.ceil((missing - .001) / beat); index * beat - missing < measure.duration - .001; index += 1) {
     clicks.push({ offset: Math.max(0, index * beat - missing), accent: index === 0 });
   }
   return clicks;
+}
+
+/** The notes of a swung bar where they are played. */
+function swungNotes(notes: ParsedNote[], missing: number): ParsedNote[] {
+  const played = swingOf(notes.filter(({ grace }) => !grace), missing);
+  return notes.map((note) => {
+    const start = played(note.start);
+    return {
+      ...note, start, duration: note.grace ? note.duration : played(note.start + note.duration) - start,
+      written: { start: note.start, duration: note.duration },
+    };
+  });
+}
+
+/** A swung bar as it is played: what is printed over a note, and the playhead, stay with it. */
+function swungMeasure(measure: ParsedMeasure, missing: number): ParsedMeasure {
+  const played = swingOf(measure.notes.filter(({ grace }) => !grace), missing);
+  return {
+    ...measure,
+    notes: swungNotes(measure.notes, missing),
+    holds: measure.holds.map(({ offset, duration }) => ({ offset: played(offset), duration: played(offset + duration) - played(offset) })),
+    pauses: measure.pauses.map(played),
+    beatCurve: measure.beatCurve?.map(([beat, x]) => [played(beat * measure.duration) / measure.duration, x]),
+  };
+}
+
+/** Where a meter is counted in dotted quarters or in eighths, eighths have nothing to swing in. */
+function countsInQuarters({ timeSignature }: ParsedMeasure): boolean {
+  return !timeSignature || beatInQuarters(timeSignature) % 1 === 0;
+}
+
+/** Whether a note sounds the `pass`th time of `passes` through its bar. A time that never comes is one written out elsewhere. */
+function soundsThen({ onlyTimes }: ParsedNote, pass: number, passes: number): boolean {
+  if (!onlyTimes || passes < 2) return true;
+  const times = onlyTimes.times.map((time) => (time === "last" ? passes : time)).filter((time) => time <= passes);
+  return !times.length || times.includes(pass) === onlyTimes.played;
 }
 
 /** Nothing sounds from here to the beat: a note that would is cut short, and so is its trill. */
@@ -1913,6 +1996,10 @@ export function songDataFromMusicXml(
   // Whatever the OMR named it, the part is played by its instrument: the GM program picks its samples.
   const ownPartInfo: ScorePartInfo = { ...ownPart.info, midiProgram: instrument.midiProgram, instrumentFamily: instrument.family };
 
+  const pickups = ownPart.measures.map((measure, index) => missingAtStart(measure, ownPart.measures[index + 1]));
+  ownPart.measures = ownPart.measures.map((measure, index) => (
+    measure.swings && countsInQuarters(measure) ? swungMeasure(measure, pickups[index]) : measure
+  ));
   const order = performanceOrder(ownPart.measures);
   const timeline: MeasureOccurrence[] = [];
   const partEvents: NoteEvent[] = [];
@@ -1932,6 +2019,8 @@ export function songDataFromMusicXml(
   const baseTempo = scoreTempo ?? opening?.bpm ?? legacyPlaybackBpm;
   const speeds = tempoPlan(ownPart.measures, baseTempo);
   const passCounts = new Map<number, number>();
+  const passes = new Map<number, number>();
+  for (const measureIndex of order) passes.set(measureIndex, (passes.get(measureIndex) ?? 0) + 1);
 
   let backgroundParts: ParsedPart[] = [];
   if (options.backgroundXmlText) {
@@ -1974,10 +2063,11 @@ export function songDataFromMusicXml(
         tempoMap.push({ beat: tempoBeat, ...tempo });
       }
     }
+    const soundingNow = (notes: ParsedNote[]) => notes.filter((note) => soundsThen(note, pass, passes.get(measureIndex) ?? 1));
     for (const offset of measure.pauses) {
       if (!pauses.some((other) => Math.abs(other.beat - beat - offset) < .001)) pauses.push({ beat: beat + offset, bar: measure });
     }
-    appendNotes(partEvents, partTies, measure.notes, {
+    appendNotes(partEvents, partTies, soundingNow(measure.notes), {
       baseBeat: beat,
       measureDuration: measure.duration,
       sourceMeasureIndex: measureIndex,
@@ -1993,7 +2083,9 @@ export function songDataFromMusicXml(
       const backgroundMeasure = backgroundMeasureFor(part, measure, backgroundLabelIndexCache);
       if (!backgroundMeasure) continue;
       const scale = backgroundMeasure.duration > 0 ? measure.duration / backgroundMeasure.duration : 1;
-      appendNotes(backgroundEvents, backgroundTies, backgroundMeasure.notes, {
+      const backgroundNotes = measure.swings && countsInQuarters(measure)
+        ? swungNotes(backgroundMeasure.notes, pickups[measureIndex]) : backgroundMeasure.notes;
+      appendNotes(backgroundEvents, backgroundTies, soundingNow(backgroundNotes), {
         baseBeat: beat,
         measureDuration: measure.duration,
         sourceMeasureIndex: backgroundMeasure.sequenceIndex,

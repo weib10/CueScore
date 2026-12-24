@@ -42,9 +42,10 @@ const scoreOf = (parts) => (
 
 /**
  * A one-part song from its bars; a bar is its contents, or [attributes of <measure>, contents]. `manifest` is what the
- * library says about the song, `background` the other parts of its full score: [{ name, bars }].
+ * library says about the song, `background` the other parts of its full score: [{ name, bars }], and `measureMap` where
+ * its bars are on the page.
  */
-export function perform(bars, { manifest = {}, background } = {}) {
+export function perform(bars, { manifest = {}, background, measureMap } = {}) {
   const previous = globalThis.DOMParser;
   globalThis.DOMParser = createStrictMinimalDomParser({
     totalGetElementsByTagName: 0, wildcardGetElementsByTagName: 0, parserErrorChecks: 0, wildcardVisitedNodes: 0,
@@ -53,7 +54,7 @@ export function perform(bars, { manifest = {}, background } = {}) {
     return songDataFromMusicXml(
       scoreOf([{ name: "Clarinet", bars }]),
       { id: "synthetic", title: "Synthetic", status: "confirmed", musicXml: "clarinet3.musicxml", pageUrls: [], ...manifest },
-      background ? { backgroundXmlText: scoreOf(background) } : {},
+      { measureMap, ...(background ? { backgroundXmlText: scoreOf(background) } : {}) },
     );
   } finally {
     globalThis.DOMParser = previous;

@@ -133,6 +133,7 @@ function createAudioHarness({
       this.oscillators = [];
       this.bufferSources = [];
       this.filters = [];
+      this.buffers = [];
       this.decodeCalls = 0;
       contexts.push(this);
     }
@@ -163,6 +164,13 @@ function createAudioHarness({
       });
       this.filters.push(node);
       return node;
+    }
+
+    createBuffer(channels, length, sampleRate) {
+      const samples = new Float32Array(length);
+      const buffer = { length, sampleRate, getChannelData: () => samples };
+      this.buffers.push(buffer);
+      return buffer;
     }
 
     createStereoPanner() {
@@ -1115,4 +1123,41 @@ test("a note that does not swell is asked for exactly what it always was", async
     assert.deepEqual(asked.map(([what, value, time]) => `${what} ${value.toFixed(4)} ${time.toFixed(4)}`), expected[name], name);
     audio.disposeSharedAudioEngine();
   }
+});
+
+test("an air note is noise with the envelope of a clarinet note, the same noise every time", async () => {
+  const tone = { startBeat: 0, durationBeats: 1, midi: 60, velocity: .5, track: "part", midiProgram: 72, instrumentFamily: "woodwind" };
+  const swell = [{ beat: 1, velocity: .8 }];
+  const play = async (events) => {
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const engine = audio.getSharedAudioEngine();
+    await engine.prepare(events);
+    const [context] = harness.contexts;
+    const mixer = context.gainNodes.length;
+    await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 4, events });
+    audio.disposeSharedAudioEngine();
+    return { noises: context.buffers, sources: context.bufferSources, envelopes: context.gainNodes.slice(mixer).map(({ gain }) => gain.asked) };
+  };
+  const { noises: none } = await play([tone]);
+  assert.equal(none.length, 0, "a song without such notes makes no noise");
+  for (const note of [tone, { ...tone, swell }]) {
+    const { noises, sources, envelopes: [clarinet, air] } = await play([note, { ...note, air: true }]);
+    assert.equal(sources[0].buffer.getChannelData, undefined, "the clarinet note plays its sample");
+    assert.equal(sources[1].buffer, noises[0]);
+    const share = air[1][1] / clarinet[1][1];
+    assert.deepEqual(
+      air.map(([what, value, time]) => [what, value.toFixed(6), time]),
+      clarinet.map(([what, value, time]) => [what, (value > .001 ? value * share : value).toFixed(6), time]),
+    );
+  }
+  const samplesOf = async () => {
+    const { noises } = await play([{ ...tone, air: true }, { ...tone, startBeat: 1, air: true }]);
+    assert.equal(noises.length, 1);
+    return Array.from(noises[0].getChannelData());
+  };
+  const samples = await samplesOf();
+  assert.deepEqual(samples, await samplesOf());
+  const mean = samples.reduce((sum, value) => sum + value, 0) / samples.length;
+  assert.ok(Math.abs(mean) < .01 && Math.max(...samples.slice(0, 1000)) > .9 && Math.min(...samples.slice(0, 1000)) < -.9);
 });

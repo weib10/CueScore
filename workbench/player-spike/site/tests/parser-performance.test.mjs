@@ -415,8 +415,10 @@ test("songDataFromMusicXml output is 100% deepEqual to baseline a67435c on gate2
     return;
   }
 
-  const gate2Xml = readFileSync(gate2XmlPath, "utf8");
-  const edgeXml = createEdgeCaseXml();
+  // The baseline played a note with a dot at its full length, so the two are compared on scores without dots.
+  const withoutDots = (xml) => xml.replaceAll("<staccato/>", "");
+  const gate2Xml = withoutDots(readFileSync(gate2XmlPath, "utf8"));
+  const edgeXml = withoutDots(createEdgeCaseXml());
   const cases = [
     {
       name: "gate2-test.musicxml",
@@ -434,9 +436,9 @@ test("songDataFromMusicXml output is 100% deepEqual to baseline a67435c on gate2
     },
     {
       name: "synthetic-5mb-20x200.musicxml",
-      xml: generated5Mb.clarinetXml,
+      xml: withoutDots(generated5Mb.clarinetXml),
       manifest: syntheticManifest,
-      options: { backgroundXmlText: generated5Mb.totalXml },
+      options: { backgroundXmlText: withoutDots(generated5Mb.totalXml) },
       expectHighBaselineWildcard: true,
     },
   ];

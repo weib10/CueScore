@@ -191,6 +191,15 @@ test("a held note before a caesura is held first, and grace notes come after the
   assert.ok(pause.beat < small.startBeat && speedAt({ song }, small.startBeat) === 60 && main.startBeat === 4);
 });
 
+test("a trill goes on as quickly while the band slows down", () => {
+  const trill = '<ornaments><trill-mark/></ornaments>';
+  const { song, partEvents } = play(time(4, 4) + number(60) + whole, words("molto rit.") + marked(16, trill), words("a tempo") + whole);
+  const small = partEvents.slice(1, -1).map(({ startBeat }) => seconds({ song }, 0, startBeat));
+  const steps = small.slice(1).map((at, index) => at - small[index]);
+  assert.ok(small.length > 60);
+  for (const step of steps) assert.ok(Math.abs(step - 1 / 13) < .004, String(step));
+});
+
 test("a repeated bar has the speed it is printed under each time", () => {
   const data = play(
     time(4, 4) + number(100) + whole, words("rit.") + whole + '<barline location="right"><repeat direction="backward"/></barline>', number(90) + whole,
