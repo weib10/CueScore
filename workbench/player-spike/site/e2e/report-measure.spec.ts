@@ -53,6 +53,7 @@ test("pressed while stopped, it names the measure the playhead was put on", asyn
   const report = await kept(page, await press(page, /^記下了：第 12 小節$/, "reporting measure 12"));
   expect(report).toMatchObject({ songId: song().id, title: song().title, measures: [12], playing: false, led: "score", bpm: 60 });
   expect(report.appVersion).toMatch(/^\d{8}T/);
+  await expect(line(page), "said for a moment").not.toContainText("記下了", { timeout: 10_000 });
 });
 
 test("pressed while it plays and after stopping, it names the measures that have just sounded", async ({ page }, testInfo) => {

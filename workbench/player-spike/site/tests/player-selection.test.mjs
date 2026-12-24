@@ -220,6 +220,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
       clock.now += seconds * 1000;
       clock.nextFrame();
     },
+    wait: (seconds) => { clock.now += seconds * 1000; },
     metronomeEngines,
     metronomeType,
     releaseMetronome: () => releaseMetronome(),
@@ -1392,6 +1393,18 @@ test("這小節怪怪的 while it plays names what has just sounded; after stopp
   assert.deepEqual(player.reports[2].measures, [7]);
 });
 
+test("這小節怪怪的 after a long pause and a little more playing still names what sounded before the pause", async () => {
+  const player = await renderForReports();
+  await player.togglePlay();
+  for (const [beat, seconds] of [[0, 0], [3.9, 3], [4, 0], [7.9, 3]]) player.playOn(beat, seconds);
+  await player.togglePlay();
+  player.wait(60);
+  await player.togglePlay();
+  for (const [beat, seconds] of [[8, 0], [9, 1]]) player.playOn(beat, seconds);
+  await player.press();
+  assert.deepEqual(player.reports[0].measures, [1, 2, 3]);
+});
+
 test("這小節怪怪的 at the end of the score, with the playhead back at the start, names the last measures", async () => {
   const player = await renderForReports();
   player.moveTo(24);
@@ -1413,6 +1426,17 @@ test("這小節怪怪的 that is not kept says so until the next press", async (
   assert.equal(player.line(), usual, "pressed again: no longer true");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.line(), "記下了：第 1 小節");
+});
+
+test("這小節怪怪的 pressed twice: the card speaks of the last press, also when the first is answered later", async () => {
+  let answerFirst;
+  const player = await renderForReports({ answers: [new Promise((resolve) => { answerFirst = resolve; }), false] });
+  await player.press();
+  await player.press();
+  assert.equal(player.line(), "沒記到，請再按一次");
+  answerFirst(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.line(), "沒記到，請再按一次");
 });
 
 test("這小節怪怪的 while a video plays says so; the measures are the ones the score sounded last", async () => {
