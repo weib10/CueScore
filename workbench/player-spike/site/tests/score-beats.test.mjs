@@ -263,3 +263,8 @@ test("turns and mordents are quick notes at the start, and the rest of the note 
   assert.ok(last[1] < .5 && last[2] > 3.8);
   assert.ok(steps("<delayed-turn/>")[1][1] > 3);
 });
+
+test("a sharp or flat moves its note one semitone, a double sharp or double flat two", () => {
+  const altered = (alter) => midis(play(time(4, 4) + note("G", 16).replace("</step>", `</step><alter>${alter}</alter>`)))[0] - midiOf.G;
+  assert.deepEqual([1, -1, 2, -2].map(altered), [1, -1, 2, -2]);
+});
