@@ -1,9 +1,11 @@
+import type { MeasureReport } from "./apiClient";
 import { formatSeconds } from "./formatTime";
+import { measuresText } from "./heardMeasures";
 import { usePlayheadBeat, type PlayheadBeat } from "./playheadBeat";
 import type { MeasureOccurrence } from "./testSong";
 
-/** The last press on 「這小節怪怪的」: which measures it named, and whether the server has kept it. */
-export type ReportPress = { measures: string; state: "sending" | "kept" | "lost" };
+/** The last press on 「這小節怪怪的」: what it reported, and whether the server has kept it. */
+export type ReportPress = { report: MeasureReport; state: "sending" | "kept" | "lost" };
 
 type LocalTransportCardProps = {
   idPrefix: string;
@@ -38,11 +40,11 @@ export function PositionSlider({ idPrefix, playhead, totalBeats, onSeek }: Pick<
   return <input id={`${idPrefix}-score-timeline`} name="scoreBeat" className="timeline-slider" type="range" min="0" max={totalBeats} step=".02" value={beat} onChange={(event) => onSeek(Number(event.target.value))} aria-label="樂譜播放位置" />;
 }
 
-/** The card's one line of news, with its class. A press on 「這小節怪怪的」 is answered here, so that nothing moves for it. */
+/** The card's one line of news, with its class. The report button itself says whether a press was kept; this line, of which measures. */
 function statusLine({ reportPress, audioLoading, pendingPlay, audioReady }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady">) {
-  if (reportPress?.state === "kept") return ["is-ready", `記下了：${reportPress.measures}`];
-  if (reportPress?.state === "lost") return ["is-lost", "沒記到，請再按一次"];
   if (audioLoading) return ["is-loading", pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"];
+  if (reportPress?.state === "kept") return ["is-ready", `記下了：${measuresText(reportPress.report.measures)}`];
+  if (reportPress?.state === "lost") return ["is-lost", `沒記到${measuresText(reportPress.report.measures)}，請再按一次`];
   return audioReady ? ["is-ready", "樂譜聲音已啟動"] : ["", "聲音已準備好，按 ▶ 開始"];
 }
 
@@ -69,7 +71,16 @@ export function LocalTransportCard({
   return (
     <section className="now-card local-transport-card">
       <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
-      {onReport && <button type="button" className="quiet-button report-button" onClick={onReport} aria-busy={reportPress?.state === "sending"}>這小節怪怪的</button>}
+      {onReport && <button
+        type="button"
+        className={`quiet-button report-button${reportPress ? ` is-${reportPress.state}` : ""}`}
+        onClick={(event) => {
+          // After a click or a tap the space bar is for playing again, not for a second report.
+          if (event.detail > 0) event.currentTarget.blur();
+          onReport();
+        }}
+        aria-busy={reportPress?.state === "sending"}
+      >{reportPress?.state === "kept" ? "✓ 記下了" : reportPress?.state === "lost" ? "沒記到，再按" : "這小節怪怪的"}</button>}
       <div className="time-readout">
         <ElapsedTime playhead={playhead} secondsAt={secondsAt} />
         <span>/ {formatSeconds(secondsAt(totalBeats))}</span>

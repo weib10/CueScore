@@ -9,7 +9,7 @@ import type { DevBuild } from "./DevBuildStamp";
 import { DevComparePanel } from "./DevComparePanel";
 import { DrawerTabs } from "./DrawerTabs";
 import { drawerPanelId, drawerTabId, type DrawerTab } from "./drawer";
-import { createHeardMeasures, measuresText } from "./heardMeasures";
+import { createHeardMeasures } from "./heardMeasures";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { INSTRUMENTS, type InstrumentId } from "./instruments";
@@ -1060,14 +1060,10 @@ export function PracticePlayer({
     });
   };
 
-  const reportMeasures = async () => {
-    if (!onReport) return;
+  const whatSounded = (): MeasureReport => {
     const measures = heard.justHeard(currentOccurrence);
-    const numbers = measures.map((measure) => measure.printedNumber);
-    const press: ReportPress = { measures: measuresText(numbers), state: "sending" };
-    setReportPress(press);
-    const kept = await onReport({
-      measures: numbers,
+    return {
+      measures: measures.map((measure) => measure.printedNumber),
       measureIds: measures.map((measure) => measure.printedMeasureId),
       pass: measures[measures.length - 1].pass,
       playing: localPlaying || youtubePlaying,
@@ -1075,9 +1071,15 @@ export function PracticePlayer({
       bpm: playbackBpm,
       partVolume,
       backgroundVolume,
-    });
-    // The line speaks of the last press only.
-    setReportPress((shown) => (shown === press ? { ...press, state: kept ? "kept" : "lost" } : shown));
+    };
+  };
+
+  const reportMeasures = async () => {
+    if (!onReport || reportPress?.state === "sending") return;
+    // What was not kept is sent again as it was: other measures have sounded since.
+    const report = reportPress?.state === "lost" ? reportPress.report : whatSounded();
+    setReportPress({ report, state: "sending" });
+    setReportPress({ report, state: await onReport(report) ? "kept" : "lost" });
   };
 
   const changeDisplayMode = (mode: DisplayMode) => {

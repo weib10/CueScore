@@ -1346,13 +1346,17 @@ async function renderForReports({ answers = [], ...props } = {}) {
     onReport: async (report) => { reports.push(JSON.parse(JSON.stringify(report))); return answers.shift() ?? true; },
     ...props,
   });
-  const button = () => findElement(rendered.rerender(), (node) => node.type === "button" && node.props.children === "這小節怪怪的");
+  const button = () => findElement(rendered.rerender(), (node) => String(node.props?.className).includes("report-button"));
   const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const focus = { given: 0 };
   return {
     ...rendered,
     reports,
     button,
-    press: async () => { button().props.onClick(); await settle(); },
+    says: () => button().props.children,
+    focus,
+    /** With the mouse or a finger; a press of the space bar or Enter has detail 0. */
+    press: async (detail = 1) => { button().props.onClick({ detail, currentTarget: { blur: () => { focus.given += 1; } } }); await settle(); },
     line: () => findElement(rendered.rerender(), (node) => String(node.props?.className).startsWith("audio-status")).props.children[1],
     togglePlay: async () => {
       findElement(rendered.rerender(), (node) => String(node.props?.className).startsWith("play-button")).props.onClick();
@@ -1370,9 +1374,9 @@ test("這小節怪怪的 while stopped: one press keeps the measure the playhead
   assert.deepEqual(player.reports, [{
     measures: [5], measureIds: ["measure-4"], pass: 1, playing: false, led: "score", bpm: 80, partVolume: 1, backgroundVolume: .7,
   }]);
-  assert.equal(player.line(), "記下了：第 5 小節");
+  assert.deepEqual([player.says(), player.line()], ["✓ 記下了", "記下了：第 5 小節"]);
   player.flushTimeouts();
-  assert.equal(player.line(), usual);
+  assert.deepEqual([player.says(), player.line()], ["這小節怪怪的", usual]);
 });
 
 test("這小節怪怪的 while it plays names what has just sounded; after stopping too, until the playhead is moved", async () => {
@@ -1415,28 +1419,42 @@ test("這小節怪怪的 at the end of the score, with the playhead back at the 
   assert.deepEqual(player.reports[0].measures, [7, 8]);
 });
 
-test("這小節怪怪的 that is not kept says so until the next press", async () => {
-  const player = await renderForReports({ answers: [false, true] });
-  const usual = player.line();
+test("這小節怪怪的 that is not kept says so until the next press, which sends the same measures again", async () => {
+  const player = await renderForReports({ answers: [false, false, true] });
+  player.moveTo(17);
   await player.press();
-  assert.equal(player.line(), "沒記到，請再按一次");
-  player.flushTimeouts();
-  assert.equal(player.line(), "沒記到，請再按一次");
-  player.button().props.onClick();
-  assert.equal(player.line(), usual, "pressed again: no longer true");
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(player.line(), "記下了：第 1 小節");
+  for (const time of ["first", "second"]) {
+    assert.deepEqual([player.says(), player.line()], ["沒記到，再按", "沒記到第 5 小節，請再按一次"], time);
+    player.flushTimeouts();
+    player.moveTo(28);
+    assert.deepEqual([player.says(), player.line()], ["沒記到，再按", "沒記到第 5 小節，請再按一次"], `${time}, later and at another measure`);
+    await player.press();
+  }
+  assert.deepEqual([player.says(), player.line()], ["✓ 記下了", "記下了：第 5 小節"]);
+  assert.deepEqual(player.reports[1], player.reports[0]);
+  assert.deepEqual(player.reports[2], player.reports[0]);
+
+  await player.press();
+  assert.deepEqual(player.reports[3].measures, [8], "kept, so the next press is about where the playhead is now");
 });
 
-test("這小節怪怪的 pressed twice: the card speaks of the last press, also when the first is answered later", async () => {
-  let answerFirst;
-  const player = await renderForReports({ answers: [new Promise((resolve) => { answerFirst = resolve; }), false] });
+test("這小節怪怪的 pressed again before the answer is still one report", async () => {
+  let answer;
+  const player = await renderForReports({ answers: [new Promise((resolve) => { answer = resolve; })] });
   await player.press();
   await player.press();
-  assert.equal(player.line(), "沒記到，請再按一次");
-  answerFirst(true);
+  assert.deepEqual([player.reports.length, player.button().props["aria-busy"], player.says()], [1, true, "這小節怪怪的"]);
+  answer(true);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(player.line(), "沒記到，請再按一次");
+  assert.deepEqual([player.button().props["aria-busy"], player.says()], [false, "✓ 記下了"]);
+});
+
+test("這小節怪怪的 gives the space bar back to the player after a click, and stays focused after a key", async () => {
+  const player = await renderForReports();
+  await player.press(0);
+  assert.equal(player.focus.given, 0);
+  await player.press(1);
+  assert.equal(player.focus.given, 1);
 });
 
 test("這小節怪怪的 while a video plays says so; the measures are the ones the score sounded last", async () => {
