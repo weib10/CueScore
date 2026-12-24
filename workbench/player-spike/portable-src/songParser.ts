@@ -733,6 +733,17 @@ function entriesAfterRests(measures: ParsedMeasure[]): number[] {
   return entries;
 }
 
+/** A mark is written on one note of a chord and is for all of them. */
+function markChord(chord: ParsedNote[], marks: Set<string>): void {
+  const accent = (marks.has("accent") ? 1.12 : 1) * (marks.has("strong-accent") ? 1.2 : 1) * (marks.has("staccato") ? .92 : 1);
+  const held = marks.has("tenuto") || chord.some(({ slurred }) => slurred);
+  const short = marks.has("staccatissimo") ? .3 : marks.has("staccato") ? (held ? .7 : .5) : undefined;
+  for (const note of chord) {
+    note.accent = accent;
+    note.short = note.grace ? undefined : short;
+  }
+}
+
 function parsePart(
   part: Element,
   info: ScorePartInfo,
@@ -831,6 +842,9 @@ function parsePart(
       openGraces.delete(voiceKey);
     };
     let lastNoteStart = 0;
+    /** The chord being read, and the marks on any of its notes. */
+    let chordNotes: ParsedNote[] = [];
+    let chordMarks = new Set<string>();
     let hasStartTimeChange = false;
     let startKeyChangeAccidentals = 0;
     let hasStartClefChange = false;
@@ -1123,14 +1137,9 @@ function parsePart(
       let unpitchedEl: Element | undefined;
       let tieStart = false;
       let tieStop = false;
-      let hasAccent = false;
-      let hasStrongAccent = false;
-      let hasStaccato = false;
-      let hasStaccatissimo = false;
-      let hasTenuto = false;
+      const marks = new Set<string>();
       let blowsAir = false;
       let hasFermata = false;
-      let hasCaesura = false;
       let hasAccidental = false;
       let noteType = "";
       let tremoloType = "";
@@ -1188,15 +1197,7 @@ function parsePart(
               else if (tieType === "stop") tieStop = true;
             } else if (ntTag === "articulations") {
               const artChildren = ntc.children;
-              for (let arti = 0; arti < artChildren.length; arti += 1) {
-                const artTag = artChildren[arti].localName;
-                if (artTag === "accent") hasAccent = true;
-                else if (artTag === "strong-accent") hasStrongAccent = true;
-                else if (artTag === "staccato") hasStaccato = true;
-                else if (artTag === "staccatissimo") hasStaccatissimo = true;
-                else if (artTag === "tenuto") hasTenuto = true;
-                else if (artTag === "caesura") hasCaesura = true;
-              }
+              for (let arti = 0; arti < artChildren.length; arti += 1) marks.add(artChildren[arti].localName);
             } else if (ntTag === "fermata") {
               hasFermata = true;
             } else if (ntTag === "ornaments") {
@@ -1221,11 +1222,17 @@ function parsePart(
       const rawDuration = finiteNumber(durationEl?.textContent?.trim(), 0) / divisions;
       const duration = rawDuration > 0 ? rawDuration : grace ? .16 : 0;
       const noteStart = chord ? lastNoteStart : cursor;
+      if (chord) {
+        for (const mark of marks) chordMarks.add(mark);
+      } else {
+        chordMarks = marks;
+        chordNotes = [];
+      }
       // One engraved slot per distinct onset: a chord's members collapse onto
       // the slot their base note opened, and a rest is a `note` too, so it
       // claims a slot of its own.
       if (hasFermata && !grace) holds.push({ offset: noteStart, duration });
-      if (hasCaesura) pauses.push(noteStart + (grace ? 0 : duration));
+      if (marks.has("caesura")) pauses.push(noteStart + (grace ? 0 : duration));
       const slotKey = Math.round(noteStart * 1e6);
       slotQuarterByOnset.set(slotKey, Math.max(slotQuarterByOnset.get(slotKey) ?? 0, duration));
       if (!printObjectNo) {
@@ -1290,10 +1297,6 @@ function parsePart(
           };
         }
         if (midi !== null && duration > 0) {
-          let accent = 1;
-          if (hasAccent) accent *= 1.12;
-          if (hasStrongAccent) accent *= 1.2;
-          if (hasStaccato) accent *= .92;
           let gracePlace: ParsedNote["grace"];
           if (grace) {
             const group = openGraces.get(slurPrefix) ?? [];
@@ -1302,13 +1305,12 @@ function parsePart(
             group.push(gracePlace);
             openGraces.set(slurPrefix, group);
           }
-          notes.push({
+          const note: ParsedNote = {
             start: noteStart,
             duration,
             midi,
             level: currentLevel,
-            accent,
-            ...(grace ? {} : hasStaccatissimo ? { short: .3 } : hasStaccato ? { short: slurred || hasTenuto ? .7 : .5 } : {}),
+            accent: 1,
             ...(blowsAir ? { air: true as const } : {}),
             ...(onlyTimes && (onlyTimes.bar < sequenceIndex || noteStart > onlyTimes.offset - .001) ? { onlyTimes: onlyTimes.times } : {}),
             voice,
@@ -1325,7 +1327,10 @@ function parsePart(
               },
             } : {}),
             ...(ornament ? { ornament } : {}),
-          });
+          };
+          notes.push(note);
+          chordNotes.push(note);
+          markChord(chordNotes, chordMarks);
         }
       }
       if (!chord) {

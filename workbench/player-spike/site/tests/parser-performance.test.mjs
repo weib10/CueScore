@@ -175,10 +175,11 @@ export function generateSyntheticWindBandScore({ partCount = 20, measureCount = 
           }
           chunks.push(`      </note>\n`);
 
-          // Add a chord note on beat 1 for harmony parts so chords are thoroughly exercised
+          // Add a chord note on beat 1 for harmony parts so chords are thoroughly exercised. The baseline wants the
+          // accent on every note of a chord.
           if (s === 0 && !spec.unpitched && (pIdx === 14 || pIdx === 16) && m % 3 === 0) {
             const chordStep = steps[(m * 3 + s + pIdx + 2) % steps.length];
-            chunks.push(`      <note><chord/><pitch><step>${chordStep}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type></note>\n`);
+            chunks.push(`      <note><chord/><pitch><step>${chordStep}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type>${hasAccent ? "<notations><articulations><accent/></articulations></notations>" : ""}</note>\n`);
           }
         }
       }

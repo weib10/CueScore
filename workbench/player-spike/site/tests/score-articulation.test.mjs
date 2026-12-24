@@ -26,6 +26,25 @@ test("a dot shortens its note to half, less under a slur or with a line", () => 
   assert.deepEqual(lengths(slurred), [.989, .7, 1.4]);
 });
 
+test("a mark on one note of a chord is for all its notes", () => {
+  const accent = "<articulations><accent/></articulations>";
+  const chord = (first, second) => (
+    play(bar + marked("C", 4, first) + marked("E", 4, second, "", "<chord/>") + note("G", 12)).partEvents.slice(0, 2)
+  );
+  const [plain] = chord("", "");
+  for (const [low, high] of [chord(dot, ""), chord("", dot)]) {
+    assert.deepEqual([low.durationBeats, high.durationBeats], [.5, .5]);
+    assert.equal(low.velocity, high.velocity);
+  }
+  for (const [low, high] of [chord(accent, ""), chord("", accent)]) {
+    assert.ok(low.velocity > plain.velocity);
+    assert.equal(low.velocity, high.velocity);
+  }
+  // The end of the slur is written on the first note only, too.
+  const slurred = play(bar + marked("G", 4, slur("start")) + marked("C", 4, slur("stop") + dot) + marked("E", 4, "", "", "<chord/>") + rest(8));
+  assert.deepEqual(lengths(slurred).slice(1), [.7, .7]);
+});
+
 test("a dot on the last note of a tie shortens that part of it only", () => {
   const tied = (first, last) => lengths(play(bar + marked("C", 16, first, '<tie type="start"/>'), marked("C", 4, last, '<tie type="stop"/>') + rest(12)));
   assert.deepEqual(tied("", dot), [4.5]);
