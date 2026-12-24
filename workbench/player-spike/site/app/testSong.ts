@@ -45,6 +45,8 @@ export type MeasureOccurrence = {
 export type TempoPoint = {
   beat: number;
   bpm: number;
+  /** On the way to another speed, or holding a note: not the speed of the piece. */
+  passing?: true;
 };
 
 export type MeasureRect = {

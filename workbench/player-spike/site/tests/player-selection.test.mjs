@@ -563,6 +563,10 @@ test("independent metronome seeds from the selected measure and keeps changes on
   open(rendered.rerender({ data: legacy }));
   assert.equal(panel().props.settings.meter, "6/8");
   assert.equal(panel().props.settings.bpm, 84, "missing score tempo falls back in the selected meter's beat unit");
+
+  const fromWord = { ...legacy, song: { ...legacy.song, songId: "word", bpm: 216, printedTempo: "Vivace", tempoMap: [{ beat: 0, bpm: 216 }] } };
+  open(rendered.rerender({ data: fromWord }));
+  assert.equal(panel().props.settings.bpm, 144, "a tempo word gives the metronome its speed");
 });
 
 test("independent metronome cancels queued score play and ignores audio unlock after close", async () => {

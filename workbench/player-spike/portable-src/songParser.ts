@@ -18,6 +18,7 @@ import {
 import { applyAutomaticMelodyBalance } from "./melodyBalance";
 import { performanceOrder } from "./playbackOrder";
 import { scoreWords } from "./scoreWords";
+import { openingTempo, pauseLength, tempoPlan, withPause, type TempoBar, type TempoMark } from "./tempoPlan";
 import {
   homrMeasureContents,
   homrMusicRects,
@@ -247,18 +248,15 @@ type Ornament = { sign: string; up: number; down: number };
 /** An ornament on a note that sounds. `until`: where a trill ends when it is tied to a short last note. */
 type PlayedOrnament = Ornament & { until?: number };
 
-type ParsedMeasure = {
+type ParsedMeasure = TempoBar & {
   sequenceIndex: number;
   printedNumber: number;
   printedLabel: string;
   printedMeasureId: string;
-  /** Where it starts, in quarters from the start of the part, in the order it is printed. */
-  at: number;
-  duration: number;
   timeSignature?: MeasureOccurrence["timeSignature"];
   notes: ParsedNote[];
-  startTempo?: number;
-  tempoEvents: Array<{ offset: number; bpm: number; printed?: string }>;
+  /** Where the music stops for a moment: a caesura, or a fermata over the bar line. */
+  pauses: number[];
   repeatForward: boolean;
   repeatBackward: boolean;
   repeatTimes: number;
@@ -295,8 +293,6 @@ type ParsedScore = {
   pageWidth: number;
   pageHeight: number;
   topMargin: number;
-  firstTempo?: number;
-  firstPrintedTempo?: string;
 };
 
 type SongDataOptions = {
@@ -744,7 +740,6 @@ function parsePart(
   /** The hairpins that have not stopped yet, by staff and number. */
   const openHairpins = new Map<string, { stop?: number }>();
   let measureAt = 0;
-  let currentTempo: number | undefined;
   let pageIndex = 0;
   let systemIndex = 0;
   let activeEndingNumbers: number[] = [];
@@ -770,7 +765,6 @@ function parsePart(
     const measure = partChildren[pIndex];
     if (measure.localName !== "measure") continue;
     const sequenceIndex = measures.length;
-    const startTempo = currentTempo;
     let print: Element | undefined;
     let hasNewPage = false;
     let hasNewSystem = false;
@@ -838,7 +832,11 @@ function parsePart(
     const graceCountByKey = new Map<number, number>();
     const midHeaderPadByKey = new Map<number, number>();
     const attrEvents: BeatAttrEvent[] = [];
-    const tempoEvents: ParsedMeasure["tempoEvents"] = [];
+    const tempoMarks: TempoMark[] = [];
+    const holds: ParsedMeasure["holds"] = [];
+    const doubleLine = { atStart: false, atEnd: false };
+    const pauses: number[] = [];
+    let pausesAtEnd = false;
 
     // Beat where the pending grace run began, so a later <forward>/<backup>
     // cannot move the run away from the onset it decorates.
@@ -972,6 +970,7 @@ function parsePart(
       }
 
       if (tag === "barline") {
+        const atStart = item.getAttribute("location") === "left";
         const barChildren = item.children;
         for (let bi = 0; bi < barChildren.length; bi += 1) {
           const bc = barChildren[bi];
@@ -989,6 +988,12 @@ function parsePart(
             else if (direction === "backward") repeatBackward = true;
             const times = finiteNumber(bc.getAttribute("times"), 2);
             if (times > repeatTimes) repeatTimes = times;
+            doubleLine[atStart ? "atStart" : "atEnd"] = true;
+          } else if (bTag === "bar-style") {
+            if (/^(light|heavy)-(light|heavy)$/.test(bc.textContent?.trim() ?? "")) doubleLine[atStart ? "atStart" : "atEnd"] = true;
+          } else if (bTag === "fermata") {
+            if (atStart) pauses.push(0);
+            else pausesAtEnd = true;
           }
         }
         continue;
@@ -1062,7 +1067,11 @@ function parsePart(
           }
         }
         if (texts.length) {
-          for (const word of scoreWords(texts.join(" "))) loudnessMarks.push({ ...word, at: measureAt + offset });
+          const printed = texts.join(" ").replace(/\s+/g, " ").trim();
+          for (const word of scoreWords(printed)) {
+            if (word.kind === "swell") loudnessMarks.push({ ...word, at: measureAt + offset });
+            else tempoMarks.push({ ...word, offset, printed });
+          }
         }
         let tempo: number | null = null;
         const soundTempo = finiteNumber(firstSound?.getAttribute("tempo"), 0);
@@ -1072,8 +1081,7 @@ function parsePart(
         const mark = firstMetronome ? metronomeTempo(firstMetronome) : null;
         if (tempo === null && mark) tempo = mark.bpm;
         if (tempo !== null) {
-          tempoEvents.push({ offset, bpm: tempo, printed: mark && Math.abs(mark.bpm - tempo) < 1 ? mark.printed : undefined });
-          currentTempo = tempo;
+          tempoMarks.push({ kind: "number", offset, bpm: tempo, printed: mark && Math.abs(mark.bpm - tempo) < 1 ? mark.printed : undefined });
         }
         continue;
       }
@@ -1103,6 +1111,8 @@ function parsePart(
       let hasAccent = false;
       let hasStrongAccent = false;
       let hasStaccato = false;
+      let hasFermata = false;
+      let hasCaesura = false;
       let hasAccidental = false;
       let noteType = "";
       let tremoloType = "";
@@ -1163,7 +1173,10 @@ function parsePart(
                 if (artTag === "accent") hasAccent = true;
                 else if (artTag === "strong-accent") hasStrongAccent = true;
                 else if (artTag === "staccato") hasStaccato = true;
+                else if (artTag === "caesura") hasCaesura = true;
               }
+            } else if (ntTag === "fermata") {
+              hasFermata = true;
             } else if (ntTag === "ornaments") {
               const sign = firstChild(ntc, "tremolo");
               if (sign) {
@@ -1189,6 +1202,8 @@ function parsePart(
       // One engraved slot per distinct onset: a chord's members collapse onto
       // the slot their base note opened, and a rest is a `note` too, so it
       // claims a slot of its own.
+      if (hasFermata && !grace) holds.push({ offset: noteStart, duration });
+      if (hasCaesura) pauses.push(noteStart + (grace ? 0 : duration));
       const slotKey = Math.round(noteStart * 1e6);
       slotQuarterByOnset.set(slotKey, Math.max(slotQuarterByOnset.get(slotKey) ?? 0, duration));
       if (!printObjectNo) {
@@ -1402,8 +1417,10 @@ function parsePart(
       duration,
       timeSignature,
       notes: playTremolos(notes),
-      startTempo,
-      tempoEvents,
+      tempoMarks,
+      holds,
+      doubleLine,
+      pauses: pausesAtEnd ? [...pauses, duration] : pauses,
       repeatForward,
       repeatBackward,
       repeatTimes,
@@ -1476,28 +1493,11 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
     };
     parts.push(parsePart(child, infos.get(id) ?? fallback, forcedTranspose));
   }
-  let firstTempo: number | undefined;
-  let firstPrintedTempo: string | undefined;
-  outer: for (let p = 0; p < parts.length; p += 1) {
-    const partMeasures = parts[p].measures;
-    for (let m = 0; m < partMeasures.length; m += 1) {
-      const tempos = partMeasures[m].tempoEvents;
-      for (let t = 0; t < tempos.length; t += 1) {
-        if (tempos[t].bpm > 0) {
-          firstTempo = tempos[t].bpm;
-          firstPrintedTempo = tempos[t].printed;
-          break outer;
-        }
-      }
-    }
-  }
   return {
     parts,
     pageWidth: Math.max(1, finiteNumber(childText(pageLayout, "page-width"), 1000)),
     pageHeight: Math.max(1, finiteNumber(childText(pageLayout, "page-height"), 1400)),
     topMargin: Math.max(0, finiteNumber(childText(margins, "top-margin"), 60)),
-    firstTempo,
-    firstPrintedTempo,
   };
 }
 
@@ -1889,6 +1889,16 @@ function measureClicks(measure: ParsedMeasure, next: ParsedMeasure | undefined):
   return clicks;
 }
 
+/** Nothing sounds from here to the beat: a note that would is cut short, and so is its trill. */
+function silenceBefore(beat: number, from: number, events: NoteEvent[], ornaments: Map<NoteEvent, PlayedOrnament>): void {
+  for (const event of events) {
+    if (event.startBeat >= from || event.startBeat + event.durationBeats <= from) continue;
+    event.durationBeats = from - event.startBeat;
+    const ornament = ornaments.get(event);
+    if (ornament?.until !== undefined && ornament.until > from && ornament.until <= beat) ornament.until = from;
+  }
+}
+
 export function songDataFromMusicXml(
   xmlText: string,
   manifest: SongManifest,
@@ -1908,13 +1918,19 @@ export function songDataFromMusicXml(
   const partEvents: NoteEvent[] = [];
   const backgroundEvents: NoteEvent[] = [];
   const metronomeEvents: NoteEvent[] = [];
-  const tempoMap: TempoPoint[] = [];
+  let tempoMap: TempoPoint[] = [];
+  /** The beats the music stops before, and the bar whose end or middle that is. */
+  const pauses: Array<{ beat: number; bar: ParsedMeasure }> = [];
   const partTies = new Map<string, TieState>();
   const lastNotes = new Map<string, NoteEvent[]>();
   const ornaments = new Map<NoteEvent, PlayedOrnament>();
   let beat = 0;
-  const scoreTempo = partScore.firstTempo ?? (normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm);
-  const baseTempo = scoreTempo ?? legacyPlaybackBpm;
+  const opening = openingTempo(ownPart.measures)
+    ?? partScore.parts.slice(1).map((part) => openingTempo(part.measures)).find((tempo) => tempo?.isNumber);
+  // A speed someone set for this song goes before the usual speed of a word.
+  const scoreTempo = opening?.isNumber ? opening.bpm : normalizedManifest.bpmIsFallback ? undefined : normalizedManifest.bpm;
+  const baseTempo = scoreTempo ?? opening?.bpm ?? legacyPlaybackBpm;
+  const speeds = tempoPlan(ownPart.measures, baseTempo);
   const passCounts = new Map<number, number>();
 
   let backgroundParts: ParsedPart[] = [];
@@ -1943,19 +1959,23 @@ export function songDataFromMusicXml(
       pass,
       timeSignature: measure.timeSignature,
     });
-    const occurrenceTempo = measure.startTempo || baseTempo;
+    const { start, points } = speeds[measureIndex];
     const lastTempo = tempoMap[tempoMap.length - 1];
-    if (!lastTempo || Math.abs(lastTempo.bpm - occurrenceTempo) > .001) {
-      tempoMap.push({ beat, bpm: occurrenceTempo });
+    if (!lastTempo || Math.abs(lastTempo.bpm - start.bpm) > .001 || lastTempo.passing !== start.passing) {
+      tempoMap.push({ beat, ...start });
     }
-    for (const tempo of measure.tempoEvents) {
-      const tempoBeat = beat + Math.max(0, Math.min(measure.duration, tempo.offset));
+    for (const { offset, ...tempo } of points) {
+      const tempoBeat = beat + offset;
       const previous = tempoMap[tempoMap.length - 1];
-      if (previous && Math.abs(previous.beat - tempoBeat) < .001) {
-        previous.bpm = tempo.bpm;
-      } else if (!previous || Math.abs(previous.bpm - tempo.bpm) > .001) {
-        tempoMap.push({ beat: tempoBeat, bpm: tempo.bpm });
+      // A held note does not hide the speed of the piece that starts under it.
+      if (Math.abs(previous.beat - tempoBeat) < .001 && (previous.passing || !tempo.passing)) {
+        tempoMap[tempoMap.length - 1] = { beat: previous.beat, ...tempo };
+      } else if (Math.abs(previous.bpm - tempo.bpm) > .001 || previous.passing !== tempo.passing) {
+        tempoMap.push({ beat: tempoBeat, ...tempo });
       }
+    }
+    for (const offset of measure.pauses) {
+      if (!pauses.some((other) => Math.abs(other.beat - beat - offset) < .001)) pauses.push({ beat: beat + offset, bar: measure });
     }
     appendNotes(partEvents, partTies, measure.notes, {
       baseBeat: beat,
@@ -2000,6 +2020,14 @@ export function songDataFromMusicXml(
     beat += measure.duration;
   });
 
+  const sounding = [...partEvents, ...backgroundEvents];
+  for (const { beat: at, bar } of pauses) {
+    if (at < pauseLength || at > beat - .001) continue; // before the first note, and after the last one
+    // The grace notes that lead into the next note come after the silence.
+    const next = Math.min(at, ...sounding.filter(({ leadsTo }) => leadsTo !== undefined && Math.abs(leadsTo - at) < .001).map(({ startBeat }) => startBeat));
+    tempoMap = withPause(tempoMap, next, bar);
+    silenceBefore(next, next - pauseLength, sounding, ornaments);
+  }
   applyAutomaticMelodyBalance(backgroundEvents, timeline);
 
   const pageUrls = normalizedManifest.pageUrls
@@ -2026,7 +2054,7 @@ export function songDataFromMusicXml(
       instrument: instrument.id,
       bpm: baseTempo,
       scoreTempoAvailable: scoreTempo !== undefined,
-      ...(partScore.firstPrintedTempo ? { printedTempo: partScore.firstPrintedTempo } : {}),
+      ...(opening?.printed && (opening.isNumber || scoreTempo === undefined) ? { printedTempo: opening.printed } : {}),
       totalBeats: beat,
       tempoMap,
       pdfUrl: resolveSongAssetUrl(normalizedManifest.id, normalizedManifest.partPdf),

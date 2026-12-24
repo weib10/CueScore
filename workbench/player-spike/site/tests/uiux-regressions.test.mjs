@@ -514,6 +514,7 @@ const wording = (node) => [node?.props ? node.props.children : node].flat(9).map
 test("7a. a score without a tempo says 預設, a printed one 原速, in the note it is printed in", async () => {
   const show = async (song) => wording(resetButton((await mountPracticePlayer({ data: { ...twoBarScore, song: { ...twoBarScore.song, ...song } } })).rerender()));
   assert.equal(await show({ bpm: 76, scoreTempoAvailable: false }), "預設 76 BPM");
+  assert.equal(await show({ bpm: 144, scoreTempoAvailable: false, printedTempo: "Vivace" }), "預設 144 BPM（Vivace）");
   assert.equal(await show({ bpm: 76, scoreTempoAvailable: true }), "原速 76 BPM");
   assert.equal(await show({ bpm: 216, scoreTempoAvailable: true, printedTempo: "二分音符 = 108" }), "原速 216 BPM（二分音符 = 108）");
 });

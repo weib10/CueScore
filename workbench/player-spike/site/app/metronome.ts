@@ -39,7 +39,7 @@ export function scoreMetronomePattern(
   let quarterBpm = scoreBpm;
   let lastTempoBeat = -Infinity;
   for (const point of tempoMap ?? []) {
-    if (point.beat <= beat && point.beat >= lastTempoBeat && Number.isFinite(point.bpm) && point.bpm > 0) {
+    if (!point.passing && point.beat <= beat && point.beat >= lastTempoBeat && Number.isFinite(point.bpm) && point.bpm > 0) {
       quarterBpm = point.bpm;
       lastTempoBeat = point.beat;
     }

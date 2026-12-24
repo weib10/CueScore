@@ -77,9 +77,12 @@ export type PracticeSongData = {
     /** The part being practised: it names the part's mix slider and picks nothing else here. */
     instrument: InstrumentId;
     bpm: number;
-    /** False when the score gives no tempo: bpm is then the player's default, not the song's. */
+    /** False when the score gives no number for its tempo: bpm is then the player's default, not the song's. */
     scoreTempoAvailable?: boolean;
-    /** The first tempo mark as printed ("二分音符 = 108"), when it is not in quarter notes like bpm. */
+    /**
+     * The first tempo mark as printed: "二分音符 = 108", when it is not in quarter notes like bpm, or the word that the
+     * default speed was taken from ("Vivace").
+     */
     printedTempo?: string;
     totalBeats: number;
     tempoMap?: TempoPoint[];
@@ -830,7 +833,7 @@ export function PracticePlayer({
       return;
     }
     const beat = localPlayingRef.current ? engineRef.current?.currentBeat() ?? playhead.get() : playhead.get();
-    const hasTempo = song.scoreTempoAvailable !== false || speedRef.current !== 1;
+    const hasTempo = song.scoreTempoAvailable !== false || song.printedTempo !== undefined || speedRef.current !== 1;
     const settings = metronomeSession?.songId === song.songId
       ? metronomeSession.settings
       : {
