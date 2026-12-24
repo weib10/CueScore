@@ -77,6 +77,7 @@ test("a swell word goes to the next level, or to the next swell the other way", 
   }
   assert.deepEqual(loud(play(bar + sign("p") + words("cresc.") + quarters(4), softer + quarters(4) + stop)), [p, .43, .46, .49, mp, .49, .46, .43]);
   assert.deepEqual(loud(play(bar + sign("p") + words("crisp") + quarters(4), sign("f") + note("C", 16))), [p, p, p, p, f], "another word");
+  assert.deepEqual(loud(play(bar + sign("p") + words("senza cresc.") + quarters(4), sign("f") + note("C", 16))), [p, p, p, p, f]);
 });
 
 test("a swell word with nothing to go to takes eight quarters, and poco a poco goes as far as it has to", () => {

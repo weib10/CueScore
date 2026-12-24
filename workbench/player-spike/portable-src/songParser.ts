@@ -1099,7 +1099,8 @@ function parsePart(
             if (word.kind === "swell") loudnessMarks.push({ ...word, at: measureAt + offset });
             else if (word.kind === "swing") swings = word.on;
             else if (word.kind === "onlyTimes") onlyTimes = { bar: sequenceIndex, offset, times: word };
-            else tempoMarks.push({ ...word, offset, printed });
+            else if (word.kind === "everyTime") onlyTimes = undefined;
+            else tempoMarks.push({ ...word, offset: "fromNextBar" in word ? Infinity : offset, printed });
           }
         }
         let tempo: number | null = null;
@@ -1475,8 +1476,8 @@ function parsePart(
       systemHeader: { sequenceIndex, keyFifths, hasTimeSignature },
     });
     measureAt += duration;
-    // The first whole bar of rest after it ends what "2nd time only" is about.
-    if (onlyTimes && onlyTimes.bar < sequenceIndex && !notes.length) onlyTimes = undefined;
+    // The repeat sign, or the first whole bar of rest after it, ends what "2nd time only" is about.
+    if (onlyTimes && (repeatBackward || (onlyTimes.bar < sequenceIndex && !notes.length))) onlyTimes = undefined;
   }
 
   for (let i = 0; i < measures.length; i += 1) {

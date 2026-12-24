@@ -71,6 +71,11 @@ test("in swing the second eighth comes two thirds through its quarter", () => {
   assert.deepEqual(starts(play(bar + words("Swing") + note("C", 16), eighths(8), words("Straight 8ths") + eighths(8)).partEvents), [
     0, 4, 4.667, 5, 5.667, 6, 6.667, 7, 7.667, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5,
   ]);
+  for (const word of ["No swing", "Even 8ths", "even eighths", "Rock", "Slow Rock", "Latin", "Bossa Nova", "Funk"]) {
+    assert.deepEqual(starts(play(bar + words("Swing") + eighths(8), words(word) + eighths(8)).partEvents).slice(8), [4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5], word);
+  }
+  for (const word of ["Rock Shuffle", "Latin Swing"]) assert.deepEqual(starts(play(bar + words(word) + eighths(2) + note("D", 12)).partEvents), [0, .667, 1], word);
+  assert.deepEqual(starts(play(bar + words("No swing") + eighths(2) + note("D", 12)).partEvents), [0, .5, 1]);
   assert.equal(play(bar + words("Medium Swing") + note("C", 16)).song.bpm, 112);
   assert.equal(play(bar + words("Moderate Swing") + note("C", 16)).song.bpm, 112);
 });
@@ -109,21 +114,27 @@ test("notes for one time through are silent the other times", () => {
     const data = play(bar + note("C", 16), words(text) + note("D", 16) + `<barline location="right"><repeat direction="backward" times="${times}"/></barline>`);
     return data.partEvents.filter(({ startBeat }) => startBeat % 8 === 4).map(({ startBeat }) => (startBeat + 4) / 8);
   };
-  for (const text of ["2nd time only", "(2nd time only)", "play 2nd time", "Second time only", "D.S. time only", "tacet 1st time", "1st time: rest", "1st time tacet", "2nd x only"]) {
+  for (const text of ["2nd time only", "(2nd time only)", "play 2nd time", "Second time only", "D.S. time only", "tacet 1st time", "1st time: rest", "1st time tacet", "2nd x only", "2x only"]) {
     assert.deepEqual(heard(text), [2], text);
   }
   assert.deepEqual(heard("1st time only"), [1]);
   assert.deepEqual(heard("2nd &amp; 3rd time only", 3), [2, 3]);
   assert.deepEqual(heard("D.S. time only", 3), [3], "the last one");
   assert.deepEqual(heard("3rd time only"), [1, 2], "a time that does not come");
+  for (const text of ["Play 3 times", "play 3x", "3 times"]) assert.deepEqual(heard(text, 3), [1, 2, 3], `${text}: how often, not when`);
   for (const text of ["(D.S. time)", "2nd time", "8va 2nd time only", "1st only", "Take your time"]) assert.deepEqual(heard(text), [1, 2], text);
 });
 
-test("what is for one time ends at a whole bar of rest or at the next such text, and means nothing in a bar played once", () => {
+test("what is for one time ends at a whole bar of rest, at the next such text or at the repeat sign, and means nothing in a bar played once", () => {
   const sounding = (...contents) => starts(play(...contents).partEvents).filter((beat) => beat < 16);
   assert.deepEqual(sounding(bar + note("C", 8) + words("2nd time only") + note("D", 8), note("E", 16), rest(16), note("F", 16) + again), [0, 12]);
   assert.deepEqual(sounding(bar + words("2nd time only") + note("C", 16), words("1st time only") + note("E", 16), rest(16), note("F", 16) + again), [4, 12]);
   assert.deepEqual(sounding(bar + words("2nd time only") + note("C", 16), note("E", 16)), [0, 4]);
+  for (const text of ["Both times", "play both x", "(every time)"]) {
+    assert.deepEqual(sounding(bar + words("2nd time only") + note("C", 16), words(text) + note("E", 16), note("F", 16), note("G", 16) + again), [4, 8, 12], text);
+  }
+  const twoRepeats = play(bar + words("2nd time only") + note("C", 16) + again, `<barline location="left"><repeat direction="forward"/></barline>${note("E", 16)}${again}`);
+  assert.deepEqual(starts(twoRepeats.partEvents), [4, 8, 12]);
 });
 
 test("a diamond or cross head in a woodwind part is air", () => {

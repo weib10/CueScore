@@ -28,6 +28,7 @@ test("a tempo word without a number has its usual speed, in beats of the time si
     ["Largo", 50], ["Lento", 52], ["Larghetto", 60], ["Slow", 63], ["Slowly", 63], ["Adagio", 66], ["Andante", 84], ["Andantino", 92],
     ["Moderato", 112], ["Moderately", 112], ["Allegretto", 112], ["Allegro moderato", 116], ["Tempo di Marcia", 120],
     ["ALLEGRO", 126], ["Vivace", 144], ["Fast", 144], ["Presto", 176], ["Slow, but moving", 63], ["(Allegro ma non troppo)", 126],
+    ["Moderately slow", 76], ["Medium slow", 76], ["Moderately fast", 126], ["Medium fast", 126],
   ]) {
     const { bpm: speed, scoreTempoAvailable, printedTempo, tempoMap } = starts(word);
     assert.deepEqual([speed, scoreTempoAvailable, printedTempo], [bpm, false, word]);
@@ -43,6 +44,14 @@ test("a tempo word without a number has its usual speed, in beats of the time si
 
 test("the first speed of the part is also the speed before it, and a later word changes it", () => {
   assert.deepEqual(speeds(play(time(4, 4) + whole, words("Vivace") + whole, whole, words("Andante") + whole)), ["0:144", "12:84"]);
+});
+
+test("a word about the speed that is denied, or part of a comparison, changes nothing", () => {
+  for (const word of ["no rit.", "non rit.", "senza rall.", "without accel.", "Don't rush", "Not too fast", "non troppo presto", "Half as fast", "as slow as possible"]) {
+    assert.deepEqual(speeds(play(time(4, 4) + number(100) + whole, words(word) + whole, whole)), ["0:100"], word);
+  }
+  assert.deepEqual(speeds(play(time(4, 4) + number(100) + whole, words("Slow down") + whole, words("a tempo") + whole)),
+    speeds(play(time(4, 4) + number(100) + whole, words("rit.") + whole, words("a tempo") + whole)), "it is a rit., not the word Slow");
 });
 
 test("a printed number wins over the words in its bar", () => {
@@ -100,6 +109,16 @@ test("rit. slows down step by step until the next mark about the speed", () => {
     assert.equal(arrives(word), bpm, word);
   }
   for (const word of ["string. pizz.", "Strings", "Ritmo", "accent"]) assert.equal(arrives(word), 100, word);
+});
+
+test("in a text with a rit. and what comes after it, the second part counts from the next bar", () => {
+  const apart = (second, first = "rit.") => speeds(play(time(4, 4) + number(100) + whole, words(first) + whole, words(second) + whole, whole));
+  const together = (text) => speeds(play(time(4, 4) + number(100) + whole, words(text) + whole, whole, whole));
+  assert.deepEqual(together("rit. a tempo"), apart("a tempo"));
+  assert.deepEqual(together("rit. - - - Tempo I"), apart("Tempo I"));
+  assert.deepEqual(together("molto rall. Adagio"), apart("Adagio", "molto rall."));
+  assert.deepEqual(together("rit. poco a poco, meno mosso"), apart("meno mosso", "rit. poco a poco"));
+  assert.deepEqual(together("a tempo, poco rit."), together("poco rit."), "the other way round it starts here");
 });
 
 test("a gradual change ends at a double bar line, or after sixteen quarters when nothing ends it", () => {

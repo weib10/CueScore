@@ -5,7 +5,7 @@ import type { Amount, ScoreWord } from "./scoreWords";
 type TimeSignature = { beats: number; beatType: number };
 type TempoWord = Extract<ScoreWord, { kind: "tempo" | "change" | "sameBeat" | "return" | "gradual" }>;
 
-/** A printed speed, or a word about the speed. `offset` is in quarters from the start of its bar. */
+/** A printed speed, or a word about the speed. `offset` is in quarters from the start of its bar, at most to its end. */
 export type TempoMark = { offset: number; printed?: string } & ({ kind: "number"; bpm: number } | TempoWord);
 
 /** What the plan needs to know of a bar. Bars come in the order they are printed; `at` is where one starts, in quarters. */
