@@ -44,8 +44,9 @@ NOTES = {  # notes that stand in a line of text: SMuFL's two ranges for that, an
 }
 DOTS = "\uecb7\ue1e7."
 DYNAMICS = {"pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "fp", "sf", "sfz", "sffz", "sfp", "fz", "rf", "rfz"}
-NUMBER = re.compile(r"[\s(]*(?:(?:circa|ca|c|approx|about|env)\b\.?|約)?\s*(\d{2,3}(?:\.\d+)?)(?:\s*[-\u2013\u2014~\u301c]\s*(\d{2,3}))?", re.I)
-SLOWING = re.compile(r"rit|rall|acc?el|string|allarg|calando|morendo", re.I)
+ABOUT = r"(?:(?:circa|ca|c|approx|about|env)\b\.?|約)?"
+NUMBER = re.compile(rf"[\s(]*{ABOUT}\s*(\d{{2,3}}(?:\.\d+)?)(?:\s*[-\u2013\u2014~\u301c]\s*(\d{{2,3}}))?\s*{ABOUT}\s*\)?", re.I)
+SLOWING = re.compile(r"\b(?:rit(?:ard|en|\b)|rall(?:ent|\b)|acc?el|string(?:endo|\.)|(?:al|s)larg|calando|morendo)", re.I)
 SURE, LIKELY = 0.60, 0.45
 MUSIC_NAMES = r"Leland|Bravura|Petaluma|Gonville|Gootville|Emmentaler|MScore|Feta|Chaconne|Opus|Leonardo|Maestro|Petrucci|Sonata|Engraver|Finale"
 
@@ -193,9 +194,11 @@ def read_page(page, namer: Namer) -> Page:
                     before.x1, before.y0, before.y1 = sp["bbox"][2], min(before.y0, sp["bbox"][1]), max(before.y1, sp["bbox"][3])
                 else:
                     before = Words(said.strip(), *sp["bbox"], sp["size"], sp["font"].split("+")[-1])
-                    before.coded = not any(tuple(c["origin"]) in nameless for c in sp["chars"])
                     out.words.append(before)
+                before.coded = before.coded and not any(tuple(c["origin"]) in nameless for c in sp["chars"])
                 before.open = said[-1] == " "
+                for c in mine:
+                    c.words = before
     for d in page.get_drawings():
         kinds = Counter(i[0] for i in d["items"])
         width = d["width"] or 0.0
@@ -256,9 +259,15 @@ class Letter:
     gid: int = 0
     sign: Sign | None = None  # set when it comes from a music font
     reach: float = 0.0  # its right side, the spaces after it included
+    words: Words | None = None  # the text it is part of
 
     def __post_init__(self) -> None:
         self.reach = self.x1
+
+
+def spell(letters: list[Letter]) -> str:
+    """Letters as text: a gap between two of them is a space."""
+    return "".join((" " if k and c.x0 - letters[k - 1].x1 > 0.12 * c.size else "") + c.char for k, c in enumerate(letters))
 
 
 def find_tempos(out: Page, letters: list[Letter], namer: Namer) -> list[Tempo]:
@@ -271,7 +280,7 @@ def find_tempos(out: Page, letters: list[Letter], namer: Namer) -> list[Tempo]:
 
     row = sorted(letters + [Letter("." if s.name == "dot" else "", s.box[0], s.box[2], s.y, s.size, sign=s) for s in out.signs if s.name.startswith(("note.", "dot"))],
                  key=lambda c: c.x0)
-    found, done = [], []
+    found, marks = [], []
 
     def framed(c: Letter) -> bool:
         return any(b[0] - 1 < (c.x0 + c.x1) / 2 < b[2] + 1 and b[1] - 1 < c.y - 0.3 * c.size < b[3] + 1 and b[2] - b[0] < 60 for b in out.boxes)
@@ -286,16 +295,18 @@ def find_tempos(out: Page, letters: list[Letter], namer: Namer) -> list[Tempo]:
     for c in letters:
         if c.char not in ("=", "\u2248") and not (c.xref and not c.char.isalnum() and is_equals_sign(namer.outline(c.xref, c.gid))):
             continue
-        dots, note = 0, beside(c, -1, 1.2)
+        dots, note = [], beside(c, -1, 1.2)
         while note and note.char and note.char in DOTS:
-            dots, note = dots + 1, beside(note, -1, 0.6)
+            dots.append(note)
+            note = beside(note, -1, 0.6)
         unit = (note.sign.name[5:] if note.sign and note.sign.name.startswith("note.") else "" if note.sign else text_note(note)) if note else ""
         if not unit:
             continue
-        said, last = "", c
+        said, last, behind = "", c, []
         while len(said) < 24 and (after := beside(last, 1, 1.0)):
             said += (" " if after.x0 - last.x1 > 0.12 * c.size else "") + after.char
             last = after
+            behind.append((len(said), after))
         number = NUMBER.match(said)
         title = [note]  # "Allegro" in front of it: the line of text begins at the beat it is meant for
         while (before := beside(title[0], -1, 0.5)) and 0.75 < before.size / c.size < 1.34 and not framed(before):
@@ -303,13 +314,22 @@ def find_tempos(out: Page, letters: list[Letter], namer: Namer) -> list[Tempo]:
         other = max((k for k, t in enumerate(title) if t.char == "="), default=None)
         if other is not None:  # the tempo before this one stands just as close
             title = [t for t in title[other + 1:-1] if not (t.char.isdigit() or t.char in ".()")] + [note]
-        start = note if SLOWING.search("".join(t.char for t in title)) else title[0]  # "poco rit." belongs to the notes before
+        slowing = SLOWING.search(spell(title))  # "poco rit." belongs to the notes before
+        start = note if slowing else title[0]
         count = (float(number[1]) + float(number[2] or number[1])) / 2 if number else None
-        found.append(Tempo(start.x0, c.y, unit, dots, count))
-        done.append(note.sign)
+        words = [] if slowing or count is None else list({id(t.words): t.words for t in title[:-1] if t.words}.values())
+        found.append(Tempo(start.x0, c.y, unit, len(dots), count, words))
+        marks += [*(t for t in title[-2:-1] if t.char == "("), note, *dots, c, *(b for end, b in behind if number and end <= number.end())]
     for s in out.signs:
-        if s.name.startswith("note.") and any(s is d for d in done):
+        if s.name.startswith("note.") and any(s is c.sign for c in marks):
             s.used = "tempo"
+    for w in {id(c.words): c.words for c in marks if c.words}.values():  # the mark is no longer part of the text
+        rest = [c for c in letters if c.words is w and not any(c is m for m in marks)]
+        w.text = spell(rest).strip()
+        if w.text:
+            w.x0, w.x1 = rest[0].x0, rest[-1].x1
+        else:
+            w.used = "tempo"
     return found
 
 

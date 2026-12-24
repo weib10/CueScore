@@ -7,7 +7,7 @@ from fractions import Fraction as F
 from math import lcm
 from pathlib import Path
 
-from .model import CLEF, STEPS, Bar, Event, Score, Tempo
+from .model import CLEF, STEPS, Bar, Event, Score, Tempo, Words
 
 TYPES = {F(8): "breve", F(4): "whole", F(2): "half", F(1): "quarter", F(1, 2): "eighth", F(1, 4): "16th", F(1, 8): "32nd",
          F(1, 16): "64th"}
@@ -114,8 +114,10 @@ class Writer:
         if len(out):
             note.append(out)
 
-    def direction(self, measure, child, placement="below", sound=None) -> None:
+    def direction(self, measure, child, placement="below", sound=None, words="") -> None:
         direction = sub(measure, "direction", placement=placement)
+        if words:
+            sub(sub(direction, "direction-type"), "words", words)
         sub(direction, "direction-type").append(child)
         if sound:
             sub(direction, "sound", **sound)
@@ -138,7 +140,8 @@ class Writer:
         for _ in range(tempo.dots):
             sub(mark, "beat-unit-dot")
         sub(mark, "per-minute", f"{tempo.count:g}")
-        self.direction(measure, mark, "above", {"tempo": f"{tempo.bpm:g}"})
+        words = " ".join(w.text for w in tempo.words if w.used == "words")  # a bar number may stand in the same line
+        self.direction(measure, mark, "above", {"tempo": f"{tempo.bpm:g}"}, words)
 
     def clef(self, attributes, name: str, bottom: int) -> None:
         clef = sub(attributes, "clef")
@@ -187,6 +190,7 @@ class Writer:
         # both belong to the nearest note: a dynamic stands under its middle, a tempo begins at its left edge
         waiting = [(self.nearest(bar, x, lambda e: e.x), k, mark) for k, (x, mark) in enumerate(sorted(bar.dynamics))]
         waiting += [(self.nearest(bar, t.x, lambda e: e.left), k - 99, t) for k, t in enumerate(sorted((t for t in bar.tempos if t.count), key=lambda t: t.x))]
+        waiting += [(self.nearest(bar, x, lambda e: e.left), k - 50, w) for k, (x, w) in enumerate(sorted(bar.words, key=lambda w: w[0]))]
         waiting += [(self.wedge_place(bar, x, kind), k + 99, (kind, n)) for k, (x, kind, n) in enumerate(sorted(bar.wedges))]
         waiting.sort(key=lambda w: w[:2])
         for letters in bar.rehearsals:
@@ -199,6 +203,10 @@ class Writer:
                 mark = waiting.pop(0)[2]
                 if isinstance(mark, Tempo):
                     self.tempo(measure, mark)
+                elif isinstance(mark, Words):
+                    words = ET.Element("words")
+                    words.text = mark.text
+                    self.direction(measure, words, "above" if mark.y0 + mark.y1 < 2 * bar.staff.mid else "below")
                 elif isinstance(mark, tuple):
                     self.direction(measure, ET.Element("wedge", {"type": mark[0], "number": str(mark[1] % 6 + 1)}))
                 else:

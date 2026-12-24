@@ -109,6 +109,7 @@ class Tempo:
     unit: str  # quarter, half ...
     dots: int
     count: float | None  # None: it is printed, but the number cannot be read
+    words: list[Words] = field(default_factory=list)  # Allegro, a tempo: the text in front of the note
 
     @property
     def bpm(self) -> float | None:
@@ -253,6 +254,7 @@ class Bar:
     dynamics: list[tuple[float, str]] = field(default_factory=list)
     tempos: list[Tempo] = field(default_factory=list)
     rehearsals: list[str] = field(default_factory=list)
+    words: list[tuple[float, Words]] = field(default_factory=list)  # where it begins, and the text: rit., cresc., Solo
     wedges: list[tuple[float, str, int]] = field(default_factory=list)  # x, crescendo / diminuendo / stop, and which one
     issues: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # worth telling, but nothing is wrong

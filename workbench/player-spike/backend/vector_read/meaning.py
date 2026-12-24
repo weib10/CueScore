@@ -6,14 +6,20 @@ page itself lets us verify.
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections import Counter
 from dataclasses import replace
 from fractions import Fraction as F
 from itertools import combinations, product
 
-from .model import ALTER, FLATS, REACH, SHARPS, STEPS, Bar, Event, Head, Score, Sign, ledger_lines, nearest
+from .model import ALTER, FLATS, REACH, SHARPS, STEPS, Bar, Event, Head, Score, Sign, Words, ledger_lines, nearest
+from .prims import SLOWING
 
 
 GAP = "a voice with a gap"
+NEAR = 5.5  # staff spaces: a text this close to a staff is part of the music; further away stand titles and page numbers, too
+TEMPO_WORDS = re.compile(SLOWING.pattern + r"|\btempo\b|\bmosso\b", re.I)  # these two count wherever they stand
+LOUDNESS_WORDS = re.compile(r"\b(?:de)?cresc(?:endo|\b)|\bdim(?:in|\b)", re.I)
 
 
 def finish(score: Score, lines) -> None:
@@ -30,6 +36,7 @@ def finish(score: Score, lines) -> None:
     hairpins(lines)
     check(score, lines)
     rehearsal_letters(score, lines)
+    instructions(score, lines)
 
 
 # ---------------------------------------------------------------- when each note sounds
@@ -643,6 +650,55 @@ def rehearsal_letters(score: Score, lines) -> None:
             bar.rehearsals.append(w.text.upper() if len(w.text) == 1 else w.text)
 
 
+# ---------------------------------------------------------------- words
+
+def instructions(score: Score, lines) -> None:
+    """rit., cresc., a tempo, Solo: every text goes to the bar it begins in, or to the tempo number it stands in front of."""
+    with_a_number = {id(w) for b in score.bars for t in b.tempos for w in t.words}
+    for page in score.pages:
+        here = [(r, b) for r, b in lines if r.staff.page is page and b]
+        rows = Counter((w.font, w.size, round(w.y1)) for w in page.words if not w.used)
+        for w in page.words if here else ():
+            text = wording(w)
+            if w.used or not text:
+                continue
+            if id(w) not in with_a_number:
+                x, y = w.x0, (w.y0 + w.y1) / 2
+                near = min(r.staff.off(y) for r, _ in here) <= NEAR
+                reader, bars = min(here, key=lambda line: distance(w, *line))
+                dynamic = next(((r, b, s) for r, b in here for s in r.of("dyn.") if abs(s.cy - y) < r.ss and -0.5 * r.ss < w.x0 - s.box[2] < 1.5 * r.ss), None)
+                if dynamic:  # "p dolce" is one mark
+                    near, (reader, bars, sign) = True, dynamic
+                    x = sign.box[0]
+                if not near and not (reader.staff.off(y) < REACH and (TEMPO_WORDS.search(text) or LOUDNESS_WORDS.search(text))):
+                    continue
+                if y > reader.staff.mid and rows[w.font, w.size, round(w.y1)] >= 5:  # nothing else stands in a row under the notes
+                    w.used = "lyrics"
+                    continue
+                begins_in(bars, x, reader.ss).words.append((x, w))
+            w.text, w.used = text, "words"
+
+
+def distance(w: Words, reader, bars: list[Bar]) -> float:
+    """How far a text is from a line of music, in staff spaces. Texts step aside for low notes and long stems, so those count as part
+    of the line. Between two lines, tempo words mostly belong to the one below and loudness words to the one above."""
+    ss, staff, y = reader.ss, reader.staff, (w.y0 + w.y1) / 2
+    ys = [staff.top, staff.bottom]
+    for e in (e for b in bars for e in b.events if e.left < w.x1 + ss and e.right > w.x0 - ss):
+        ys += [h.sign.y for h in e.heads] + ([e.stem.y0, e.stem.y1] if e.stem else [])
+    usual = (TEMPO_WORDS if y < staff.mid else LOUDNESS_WORDS).search(w.text)
+    return (max(min(ys) - y, y - max(ys), 0) + max(staff.x0 - w.x1, w.x0 - staff.x1, 0)) / ss - (2 if usual else 0)
+
+
+def wording(w: Words) -> str:
+    """What a person reads there. Nothing for a number, a single letter, or letters that are only the numbers of glyphs."""
+    text = " ".join(re.sub("[\ufb00-\ufb06]", lambda m: unicodedata.normalize("NFKC", m[0]), w.text).split())  # fi and fl may be one sign
+    unreadable = not w.coded or any(c == "\ufffd" or unicodedata.category(c) in ("Cc", "Cn", "Co", "Cs") for c in text)
+    letters = [c for c in text if c.isalnum()]
+    word = len(letters) > 1 and any(c.isalpha() for c in letters) or any(unicodedata.category(c) == "Lo" for c in letters)  # one Chinese character is a word
+    return text if word and not unreadable else ""
+
+
 # ---------------------------------------------------------------- checks
 
 def check(score: Score, lines) -> None:
@@ -744,6 +800,11 @@ def ledger_check(reader, bar: Bar) -> None:
             found, need = ledger_lines(staff, h.sign, flat)
             if len(found) < need:
                 bar.issues.append(f"x={h.sign.cx:.0f}: ledger line missing")
+
+
+def begins_in(bars: list[Bar], x: float, ss: float) -> Bar:
+    """The bar a line of text is meant for. It may begin a little to the left of the bar line, or over a new key or time signature."""
+    return ([b for b in bars if min(b.x0, b.head or b.x0) - 1.5 * ss <= x] or bars[:1])[-1]
 
 
 def where(bars: list[Bar], x: float) -> Bar:

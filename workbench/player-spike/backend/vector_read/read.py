@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fractions import Fraction as F
 
-from .meaning import finish
+from .meaning import begins_in, finish
 from .model import (CLEF, FLATS, REACH, SHARPS, STEPS, Bar, Curve, Event, Head, Line, Page, Score, Shape, Sign, Staff, Tempo, Words,
                     find_staffs, ledger_lines, nearest)
 from .prims import read_pdf
@@ -634,7 +634,7 @@ class LineReader:
             if bar:
                 bar.dynamics.append((middle, "".join(s.name[4:] for s in group)))
         for t in self.tempos if bars else ():
-            ([b for b in bars if min(b.x0, b.head or b.x0) - 1.5 * ss <= t.x] or bars[:1])[-1].tempos.append(t)
+            begins_in(bars, t.x, ss).tempos.append(t)
 
 
 # ---------------------------------------------------------------- the whole part

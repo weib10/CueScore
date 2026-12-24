@@ -428,6 +428,102 @@ class MarksTest(Reading):
         self.assertEqual(spell(score), self.TUNE)
 
 
+class WordsTest(Reading):
+    def words(self, sheet: Sheet) -> list[tuple]:
+        """Every text in the file: its bar, the quarters before it, its side, what it says, and the tempo number behind it."""
+        Writer(self.read(sheet)).write(self.dir / "out.musicxml", "x")
+        found, divisions = [], 1
+        for measure in ET.parse(self.dir / "out.musicxml").getroot().findall("part/measure"):
+            now = 0
+            for e in measure:
+                divisions = int(e.findtext("divisions", divisions))
+                if e.tag == "note" and e.find("chord") is None and e.find("grace") is None:
+                    now += int(e.findtext("duration"))
+                elif e.find("direction-type/words") is not None:
+                    number = e.findtext("direction-type/metronome/per-minute")
+                    found.append((int(measure.get("number")), now / divisions, e.get("placement"), e.findtext("direction-type/words"), *([number] if number else [])))
+        return found
+
+    def two_lines(self) -> Sheet:
+        """Eight staff spaces between them, and nothing in between."""
+        s = Sheet()
+        for top in (100, 160):
+            s.staff(top)
+            s.note(100, 4, "whole")
+            s.bar(300)
+            s.note(320, 4, "whole")
+            s.final()
+        return s
+
+    def test_words_stand_in_front_of_the_note_they_are_printed_at(self) -> None:
+        s = self.tune()
+        s.text(250, 90, "dolce"), s.text(301, 145, "cresc.")
+        self.assertEqual(self.words(s), [(2, 1, "above", "dolce"), (3, 0, "below", "cresc.")])
+
+    def test_far_from_the_staff_only_tempo_and_loudness_count(self) -> None:
+        s = self.tune()
+        s.text(210, 60, "Overture"), s.text(330, 60, "poco rit."), s.text(450, 160, "dim.")
+        self.assertEqual(self.words(s), [(3, 1, "above", "poco rit."), (4, 0, "below", "dim.")])
+
+    def test_words_in_front_of_a_tempo_number_are_one_mark_with_it(self) -> None:
+        def tempo(before: str, behind: str, at: float) -> list[tuple]:
+            s = self.tune()
+            x = s.text(at, 85, before) if before else at
+            s.at("note.quarter", x + 1, 85, 0.7)
+            s.text(x + 8, 85, behind)
+            return self.words(s)
+
+        self.assertEqual(tempo("Con spirito ", " = 108", 172), [(1, 3, "above", "Con spirito", "108")])
+        self.assertEqual(tempo("Allegro (", " = 100 ca.)", 196), [(2, 0, "above", "Allegro", "100")])  # begins just before the bar line
+        self.assertEqual(tempo("", "=135", 210), [])
+        self.assertEqual(tempo("poco rit. ", " = 60", 172), [(1, 3, "above", "poco rit.")])  # it slows down to that number
+
+    def test_what_nobody_can_read_as_a_word_is_left_out(self) -> None:
+        s = self.tune()
+        s.text(210, 90, "a"), s.text(250, 90, "12"), s.text(300, 90, "\x10 B\x03C"), s.text(450, 90, "- * -")
+        self.assertEqual(self.words(s), [])
+
+    def test_words_over_a_long_rest_stand_at_its_beginning(self) -> None:
+        s = Sheet()
+        s.staff(100)
+        s.time(68, 4, 4)
+        s.note(100, 4, "whole")
+        s.bar(130)
+        s.page.draw_rect((150, 107.5, 290, 112.5), color=None, fill=(0, 0, 0))
+        s.sign("digit.4", 217, 10.5)
+        s.text(250, 85, "Calmando")
+        s.bar(310)
+        s.note(350, 4, "whole")
+        s.final()
+        self.assertEqual(self.words(s), [(2, 0, "above", "Calmando")])
+
+    def test_sung_words_are_not_for_the_player(self) -> None:
+        s = self.tune()
+        for x, syllable in zip((100, 125, 175, 210, 250, 300), ("Glo", "ri", "in", "ex", "cel", "sis")):
+            s.text(x, 145, syllable)
+        s.text(330, 145, "dolce", font="tiit")
+        self.assertEqual(self.words(s), [(3, 1, "below", "dolce")])
+
+    def test_between_two_lines_tempo_belongs_below_and_loudness_above(self) -> None:
+        s = self.two_lines()
+        s.text(100, 141, "rall."), s.text(320, 145, "cresc.")
+        self.assertEqual(self.words(s), [(2, 0, "below", "cresc."), (3, 0, "above", "rall.")])
+
+    def test_words_keep_clear_of_low_notes(self) -> None:
+        s = self.two_lines()
+        s.top = 100
+        s.note(200, -5)
+        s.text(200, 147, "dolce")  # closer to the staff below, right under the low note above
+        self.assertEqual(self.words(s)[0][2:], ("below", "dolce"))
+
+    def test_words_behind_a_dynamic_are_one_mark_with_it(self) -> None:
+        s = self.two_lines()
+        s.top = 100
+        s.sign("dyn.p", 318, -9)
+        s.text(327, 146, "dolce")
+        self.assertEqual(self.words(s), [(2, 0, "below", "dolce")])
+
+
 class KindTest(Reading):
     def test_a_short_part_that_could_not_be_read_is_not_passed_off_as_read(self) -> None:
         s = Sheet()
