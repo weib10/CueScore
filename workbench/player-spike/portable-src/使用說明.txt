@@ -20,6 +20,7 @@ CueScore（Windows PC 與 iPad 共用）
 8. 總譜伴奏需手動匯入相同版本的 MusicXML（.musicxml、.xml、.mxl；在曲目的「⋯」選單點「加入總譜」），並選出自己的聲部（Clarinet 3 或大提琴），播放時伴奏不會重複它。
 9. YouTube 僅儲存連結與配對，需要網路；PDF 不會上傳到 YouTube。
 10. 聽到哪一小節怪怪的，按一下「樂譜播放」裡的「這小節怪怪的」（iPad 與手機在「控制」的「混音」分頁）：曲名和剛剛聽到的幾小節會記在這台 PC，讓維護的人查。先暫停再按也可以；要指定某一小節，先點譜上那一小節再按。
+11. 播放時會照譜上印的記號吹：斷音點吹短，漸強漸弱的夾子和字（cresc.、dim.）慢慢變大變小，rit.、a tempo 這類字會慢下來再回來，延長記號會停久一點。譜上只寫 Allegro、Slowly 這類字、沒有數字時，速度是照慣例估的，速度面板標「預設」，後面附上那個字。
 
 停止與恢復服務
 CueScore 畫面上沒有停止服務的按鈕。要停止，請在 PC 的工作排程器選 CueScore Player 並按「結束」，或在 PowerShell 執行 Stop-ScheduledTask 'CueScore Player'；所有裝置都會中斷連線。
