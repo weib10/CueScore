@@ -14,7 +14,10 @@ export type NoteEvent = {
   startBeat: number;
   durationBeats: number;
   midi: number;
+  /** How loud it is when it starts. */
   velocity: number;
+  /** How loud it is later on, in straight lines from `velocity` at its start. Only on notes whose loudness changes. */
+  swell?: Array<{ beat: number; velocity: number }>;
   track: TrackName;
   /** A grace note: the beat of the note it leads to, just after it. */
   leadsTo?: number;

@@ -10,8 +10,14 @@ import type {
   TempoPoint,
   TrackName,
 } from "../site/app/testSong";
+import { swellBetween } from "../site/app/swell";
+import {
+  followLoudness, loudnessSign, noteLoudness, partLoudness, unmarkedLevel,
+  type Attack, type LoudnessMark, type PartLoudness,
+} from "./loudness";
 import { applyAutomaticMelodyBalance } from "./melodyBalance";
 import { performanceOrder } from "./playbackOrder";
+import { scoreWords } from "./scoreWords";
 import {
   homrMeasureContents,
   homrMusicRects,
@@ -210,7 +216,11 @@ type ParsedNote = {
   start: number;
   duration: number;
   midi: number;
-  velocity: number;
+  /** The printed level this note stands under. What swells or falls in between is in the part's loudness. */
+  level: number;
+  /** How much louder or softer than that its own marks make it: an accent, a dot. */
+  accent: number;
+  attack?: Attack;
   voice: string;
   staff: string;
   tieStart: boolean;
@@ -225,9 +235,9 @@ type ParsedNote = {
   grace?: { index: number; count: number; ending?: boolean; leadsTo?: number };
   /**
    * A tremolo sign: this note alternates with the next one (start, stop) or repeats (single), every `step`
-   * quarters. `velocity` is without the note's accent, which is for the first stroke only.
+   * quarters.
    */
-  tremolo?: { type: string; step: number; velocity: number };
+  tremolo?: { type: string; step: number };
   ornament?: Ornament;
 };
 
@@ -242,6 +252,8 @@ type ParsedMeasure = {
   printedNumber: number;
   printedLabel: string;
   printedMeasureId: string;
+  /** Where it starts, in quarters from the start of the part, in the order it is printed. */
+  at: number;
   duration: number;
   timeSignature?: MeasureOccurrence["timeSignature"];
   notes: ParsedNote[];
@@ -275,6 +287,7 @@ type ParsedMeasure = {
 type ParsedPart = {
   info: ScorePartInfo;
   measures: ParsedMeasure[];
+  loudness: PartLoudness;
 };
 
 type ParsedScore = {
@@ -295,15 +308,13 @@ type TieState = {
   event: NoteEvent;
   endBeat: number;
   sourceMeasureIndex: number;
+  /** The note's own accent, and how loud it is by now without it; nothing when it keeps the loudness of its sf. */
+  accent: number;
+  level?: number;
 };
 
 const stepSemitones: Record<string, number> = {
   C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11,
-};
-
-const dynamics: Record<string, number> = {
-  pppp: .18, ppp: .24, pp: .32, p: .4, mp: .52,
-  mf: .66, f: .78, ff: .9, fff: .98, ffff: 1,
 };
 
 function firstChild(element: Element | undefined, name: string): Element | undefined {
@@ -689,7 +700,7 @@ function playTremolos(notes: ParsedNote[]): ParsedNote[] {
       ...note,
       start: marked.start + index * step,
       duration: step,
-      velocity: index ? sign.velocity : note.velocity,
+      accent: index ? 1 : note.accent, // the accent is for the first stroke only
       tieStart: false,
       tieStop: false,
       slurred: slurred || note.slurred,
@@ -699,6 +710,20 @@ function playTremolos(notes: ParsedNote[]): ParsedNote[] {
     written.set(chords[0][0], strokes);
   }
   return written.size ? notes.flatMap((note) => written.get(note) ?? [note]) : notes;
+}
+
+/** Where the part comes in again after a rest of a quarter or more. */
+function entriesAfterRests(measures: ParsedMeasure[]): number[] {
+  const entries: number[] = [];
+  let soundsUntil = 0;
+  for (const measure of measures) {
+    for (const note of measure.notes.filter(({ grace }) => !grace).sort((a, b) => a.start - b.start)) {
+      const at = measure.at + note.start;
+      if (at - soundsUntil > .99) entries.push(at);
+      soundsUntil = Math.max(soundsUntil, at + note.duration);
+    }
+  }
+  return entries;
 }
 
 function parsePart(
@@ -714,7 +739,11 @@ function parsePart(
   let keyFifths = 0;
   let activeKeyFifths = 0;
   const clefByStaff = new Map<string, string>();
-  let currentVelocity = .7;
+  let currentLevel = unmarkedLevel;
+  const loudnessMarks: LoudnessMark[] = [];
+  /** The hairpins that have not stopped yet, by staff and number. */
+  const openHairpins = new Map<string, { stop?: number }>();
+  let measureAt = 0;
   let currentTempo: number | undefined;
   let pageIndex = 0;
   let systemIndex = 0;
@@ -974,7 +1003,10 @@ function parsePart(
         let firstSound: Element | undefined;
         let firstMetronome: Element | undefined;
         let offsetEl: Element | undefined;
-        let dynamicVelocity: number | undefined;
+        let level: number | undefined;
+        let attack: { kind: "attack"; then?: number } | undefined;
+        const texts: string[] = [];
+        const hairpins: Element[] = [];
         const dirChildren = item.children;
         for (let di = 0; di < dirChildren.length; di += 1) {
           const dc = dirChildren[di];
@@ -990,21 +1022,47 @@ function parsePart(
               const dtc = dtChildren[dti];
               const dtTag = dtc.localName;
               if (dtTag === "dynamics") {
-                if (dynamicVelocity === undefined) {
-                  const mark = dtc.children[0]?.localName;
-                  if (mark && dynamics[mark] !== undefined) dynamicVelocity = dynamics[mark];
-                }
+                const sign = dtc.children[0];
+                const mark = loudnessSign(sign?.localName === "other-dynamics" ? sign.textContent?.trim().toLowerCase() ?? "" : sign?.localName ?? "");
+                if (mark?.kind === "level") level ??= mark.velocity;
+                else attack ??= mark;
+              } else if (dtTag === "words") {
+                texts.push(dtc.textContent ?? "");
+              } else if (dtTag === "wedge") {
+                hairpins.push(dtc);
               } else if (!firstMetronome && dtTag === "metronome") {
                 firstMetronome = dtc;
               }
             }
           }
         }
-        const soundDynamics = finiteNumber(firstSound?.getAttribute("dynamics"), 0);
-        if (soundDynamics > 0) {
-          currentVelocity = Math.max(.08, Math.min(1, soundDynamics / 127));
-        } else if (dynamicVelocity !== undefined) {
-          currentVelocity = dynamicVelocity;
+        // Beside an sf or fp the number is the loudness of that one note.
+        const soundDynamics = attack ? 0 : finiteNumber(firstSound?.getAttribute("dynamics"), 0);
+        if (soundDynamics > 0) level = Math.max(.08, Math.min(1, soundDynamics / 127));
+        if (level !== undefined) {
+          currentLevel = level;
+          loudnessMarks.push({ kind: "level", at: measureAt + cursor, velocity: level });
+        }
+        if (attack) {
+          currentLevel = attack.then ?? currentLevel;
+          loudnessMarks.push({ ...attack, at: measureAt + cursor });
+        }
+        const offset = Math.max(0, cursor + finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions);
+        for (const hairpin of hairpins) {
+          const name = `${childText(item, "staff")}:${hairpin.getAttribute("number") ?? ""}`;
+          const type = hairpin.getAttribute("type");
+          if (type === "stop") {
+            const open = openHairpins.get(name);
+            if (open) open.stop = measureAt + offset;
+            openHairpins.delete(name);
+          } else if (type === "crescendo" || type === "diminuendo") {
+            const mark: LoudnessMark = { kind: "swell", at: measureAt + offset, direction: type === "crescendo" ? 1 : -1 };
+            loudnessMarks.push(mark);
+            openHairpins.set(name, mark);
+          }
+        }
+        if (texts.length) {
+          for (const word of scoreWords(texts.join(" "))) loudnessMarks.push({ ...word, at: measureAt + offset });
         }
         let tempo: number | null = null;
         const soundTempo = finiteNumber(firstSound?.getAttribute("tempo"), 0);
@@ -1014,8 +1072,6 @@ function parsePart(
         const mark = firstMetronome ? metronomeTempo(firstMetronome) : null;
         if (tempo === null && mark) tempo = mark.bpm;
         if (tempo !== null) {
-          const directionOffset = finiteNumber(offsetEl?.textContent?.trim(), 0) / divisions;
-          const offset = Math.max(0, cursor + directionOffset);
           tempoEvents.push({ offset, bpm: tempo, printed: mark && Math.abs(mark.bpm - tempo) < 1 ? mark.printed : undefined });
           currentTempo = tempo;
         }
@@ -1197,10 +1253,10 @@ function parsePart(
           };
         }
         if (midi !== null && duration > 0) {
-          let velocity = currentVelocity;
-          if (hasAccent) velocity *= 1.12;
-          if (hasStrongAccent) velocity *= 1.2;
-          if (hasStaccato) velocity *= .92;
+          let accent = 1;
+          if (hasAccent) accent *= 1.12;
+          if (hasStrongAccent) accent *= 1.2;
+          if (hasStaccato) accent *= .92;
           let gracePlace: ParsedNote["grace"];
           if (grace) {
             const group = openGraces.get(slurPrefix) ?? [];
@@ -1213,7 +1269,8 @@ function parsePart(
             start: noteStart,
             duration,
             midi,
-            velocity: Math.max(.08, Math.min(1, velocity)),
+            level: currentLevel,
+            accent,
             voice,
             staff,
             tieStart,
@@ -1225,7 +1282,6 @@ function parsePart(
               tremolo: {
                 type: tremoloType,
                 step: .5 ** (tremoloStrokes + (noteFlags[noteType] ?? 0)),
-                velocity: currentVelocity,
               },
             } : {}),
             ...(ornament ? { ornament } : {}),
@@ -1342,6 +1398,7 @@ function parsePart(
       printedNumber,
       printedLabel,
       printedMeasureId: `measure-${sequenceIndex}`,
+      at: measureAt,
       duration,
       timeSignature,
       notes: playTremolos(notes),
@@ -1369,6 +1426,7 @@ function parsePart(
       systemDistance: finiteNumber(childText(systemLayout, "system-distance"), NaN),
       systemHeader: { sequenceIndex, keyFifths, hasTimeSignature },
     });
+    measureAt += duration;
   }
 
   for (let i = 0; i < measures.length; i += 1) {
@@ -1390,7 +1448,11 @@ function parsePart(
     });
   }
 
-  return { info, measures };
+  const loudness = partLoudness(loudnessMarks, entriesAfterRests(measures));
+  for (const measure of measures) {
+    for (const note of measure.notes) if (!note.grace) note.attack = loudness.attackAt(measure.at + note.start);
+  }
+  return { info, measures, loudness };
 }
 
 function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
@@ -1635,6 +1697,9 @@ function appendNotes(
     baseBeat: number;
     measureDuration: number;
     sourceMeasureIndex: number;
+    /** Where this bar is in the part's loudness. */
+    printedAt: number;
+    loudness: PartLoudness;
     part: ScorePartInfo;
     track: TrackName;
     scale?: number;
@@ -1645,6 +1710,15 @@ function appendNotes(
   },
 ): void {
   const scale = options.scale ?? 1;
+  const barEnd = options.printedAt + options.measureDuration / scale;
+  const stretches = options.loudness.stretches.filter(({ from, to }) => from < barEnd && to > options.printedAt);
+  const sounding = (level: number, accent: number): number => (
+    Math.max(.08, Math.min(1, level * accent)) * (options.track === "background" ? .72 : 1)
+  );
+  const swellOf = (moments: Array<{ at: number; velocity: number }>, accent: number) => moments.map(({ at, velocity }) => ({
+    beat: options.baseBeat + (at - options.printedAt) * scale,
+    velocity: sounding(velocity, accent),
+  }));
   for (const [key, state] of activeTies) {
     if (state.endBeat < options.baseBeat - .01) activeTies.delete(key);
   }
@@ -1669,6 +1743,9 @@ function appendNotes(
       rawEnd + legatoOverlap,
     );
     if (endBeat <= startBeat + .001) continue;
+    // A grace note may start before its bar, and the bar printed before this one need not be the one played before it.
+    const from = options.printedAt + Math.max(0, note.start);
+    const to = Math.max(from, options.printedAt + note.start + note.duration);
     const tieKey = `${options.part.id}:${note.voice}:${note.staff}:${note.midi}`;
     const active = activeTies.get(tieKey);
     const canContinue = Boolean(
@@ -1682,6 +1759,16 @@ function appendNotes(
       if (ornament && !note.tieStart && !note.ornament && note.duration <= .5) ornament.until = startBeat;
       active.event.durationBeats = Math.max(active.event.durationBeats, endBeat - active.event.startBeat);
       active.event.legato = active.event.legato || note.slurred;
+      if (active.level !== undefined) {
+        const { startBeat: first, swell } = active.event;
+        const lastBeat = swell?.[swell.length - 1].beat ?? first;
+        const last = { at: options.printedAt + (lastBeat - options.baseBeat) / scale, velocity: active.level };
+        const moments = followLoudness(stretches, last, from, to);
+        if (moments.length) {
+          active.event.swell = [...active.event.swell ?? [], ...swellOf(moments, active.accent)];
+          active.level = moments[moments.length - 1].velocity;
+        }
+      }
       active.endBeat = endBeat;
       active.sourceMeasureIndex = options.sourceMeasureIndex;
       if (!note.tieStart) activeTies.delete(tieKey);
@@ -1689,11 +1776,13 @@ function appendNotes(
     }
 
     const rawDuration = endBeat - startBeat;
+    const { velocity, moments, held } = noteLoudness(stretches, note, from, to);
     const event: NoteEvent = {
       startBeat,
       durationBeats: note.tieStart ? rawDuration : Math.max(.04, rawDuration * .96),
       midi: note.midi,
-      velocity: options.track === "background" ? note.velocity * .72 : note.velocity,
+      velocity: sounding(velocity, note.accent),
+      ...(moments.length ? { swell: swellOf(moments, note.accent) } : {}),
       track: options.track,
       legato: note.slurred,
       ...(note.grace?.leadsTo !== undefined ? { leadsTo: options.baseBeat + note.grace.leadsTo * scale } : {}),
@@ -1721,6 +1810,8 @@ function appendNotes(
       event,
       endBeat,
       sourceMeasureIndex: options.sourceMeasureIndex,
+      accent: note.accent,
+      level: held ? undefined : moments[moments.length - 1]?.velocity ?? velocity,
     });
   }
 }
@@ -1761,7 +1852,14 @@ function playOrnaments(events: NoteEvent[], ornaments: Map<NoteEvent, PlayedOrna
     }
     return played.map(([distance, start], index) => {
       const end = index < played.length - 1 ? Math.min(length, played[index + 1][1] + .03) : length;
-      return { ...event, midi: event.midi + distance, startBeat: event.startBeat + start, durationBeats: end - start, legato: true };
+      return {
+        ...event,
+        midi: event.midi + distance,
+        startBeat: event.startBeat + start,
+        durationBeats: end - start,
+        legato: true,
+        ...(event.swell ? swellBetween(event, event.startBeat + start, event.startBeat + end) : {}),
+      };
     });
   });
 }
@@ -1863,6 +1961,8 @@ export function songDataFromMusicXml(
       baseBeat: beat,
       measureDuration: measure.duration,
       sourceMeasureIndex: measureIndex,
+      printedAt: measure.at,
+      loudness: ownPart.loudness,
       part: ownPartInfo,
       track: "part",
       lastNotes,
@@ -1877,6 +1977,8 @@ export function songDataFromMusicXml(
         baseBeat: beat,
         measureDuration: measure.duration,
         sourceMeasureIndex: backgroundMeasure.sequenceIndex,
+        printedAt: backgroundMeasure.at,
+        loudness: part.loudness,
         part: part.info,
         track: "background",
         lastNotes: lastBackgroundNotes,

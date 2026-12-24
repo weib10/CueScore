@@ -1,4 +1,5 @@
 import { beatAtScoreSeconds, normalizedTempoMap, scoreSecondsAtBeat } from "./scoreSync";
+import { velocityAt } from "./swell";
 import type { NoteEvent, TempoPoint } from "./testSong";
 
 type SampleBankId =
@@ -645,10 +646,17 @@ export class PracticeAudioEngine {
     const attack = event.legato ? .008 : clarinetSolo ? .032 : backgroundAttack;
     const normalRelease = clarinetSolo ? .12 : event.instrumentFamily === "strings" ? .28 : .2;
     const release = Math.min(event.legato ? .045 : normalRelease, duration * .35);
-    const peak = event.velocity * (event.ensembleGain ?? 1);
+    const peakOf = (velocity: number) => velocity * (event.ensembleGain ?? 1);
+    const full = when + Math.min(attack, duration * .25);
+    const fades = Math.max(when + attack, when + duration - release);
     envelope.gain.setValueAtTime(.0001, when);
-    envelope.gain.exponentialRampToValueAtTime(Math.max(.001, peak), when + Math.min(attack, duration * .25));
-    envelope.gain.setValueAtTime(Math.max(.001, peak * .82), Math.max(when + attack, when + duration - release));
+    if (event.swell) {
+      this.followSwell(envelope.gain, event, full, fades, (velocity) => Math.max(.001, peakOf(velocity)));
+    } else {
+      const peak = peakOf(event.velocity);
+      envelope.gain.exponentialRampToValueAtTime(Math.max(.001, peak), full);
+      envelope.gain.setValueAtTime(Math.max(.001, peak * .82), fades);
+    }
     envelope.gain.exponentialRampToValueAtTime(.0001, when + duration);
 
     oscillator.connect(filter);
@@ -657,6 +665,30 @@ export class PracticeAudioEngine {
     oscillator.start(when);
     oscillator.stop(when + duration + .02);
     this.trackNode(oscillator);
+  }
+
+  /** The loudness of a note that swells, from when it has its full tone until it fades. */
+  private followSwell(
+    gain: AudioParam,
+    event: NoteEvent,
+    from: number,
+    to: number,
+    peakOf: (velocity: number) => number,
+  ): void {
+    // Of the lap being scheduled: playing may start or go round in the middle of the note, and at any speed.
+    const velocityWhen = (time: number) => velocityAt(event, beatAtScoreSeconds(
+      this.lapScoreSeconds + (time - this.lapTime) * this.speed, this.tempoMap, this.bpm,
+    ));
+    gain.exponentialRampToValueAtTime(peakOf(velocityWhen(from)), from);
+    // A line that is straight in beats has a corner in time wherever the tempo changes.
+    const end = event.startBeat + event.durationBeats;
+    const corners = [...event.swell ?? [], ...this.tempoMap.filter(({ beat }) => beat > event.startBeat && beat < end)]
+      .map(({ beat }) => beat).sort((a, b) => a - b);
+    for (const beat of corners) {
+      const time = this.lapTime + (scoreSecondsAtBeat(beat, this.tempoMap, this.bpm) - this.lapScoreSeconds) / this.speed;
+      if (time > from && time < to) gain.linearRampToValueAtTime(peakOf(velocityAt(event, beat)), time);
+    }
+    gain.linearRampToValueAtTime(peakOf(velocityWhen(to)), to);
   }
 
   private scheduleSampledInstrument(
@@ -716,10 +748,17 @@ export class PracticeAudioEngine {
 
     const attack = event.legato ? .006 : definition.attack;
     const release = Math.min(event.legato ? .06 : definition.release, duration * .4);
-    const peak = Math.max(.05, event.velocity * definition.gain * (event.ensembleGain ?? 1));
+    const peakOf = (velocity: number) => Math.max(.05, velocity * definition.gain * (event.ensembleGain ?? 1));
+    const full = when + Math.min(attack, duration * .22);
+    const fades = Math.max(when + attack, when + duration - release);
     envelope.gain.setValueAtTime(.0001, when);
-    envelope.gain.exponentialRampToValueAtTime(peak, when + Math.min(attack, duration * .22));
-    envelope.gain.setValueAtTime(peak * .94, Math.max(when + attack, when + duration - release));
+    if (event.swell) {
+      this.followSwell(envelope.gain, event, full, fades, peakOf);
+    } else {
+      const peak = peakOf(event.velocity);
+      envelope.gain.exponentialRampToValueAtTime(peak, full);
+      envelope.gain.setValueAtTime(peak * .94, fades);
+    }
     envelope.gain.exponentialRampToValueAtTime(.0001, when + duration);
 
     source.connect(warmth);

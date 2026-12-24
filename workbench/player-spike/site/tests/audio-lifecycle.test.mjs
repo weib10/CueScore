@@ -8,6 +8,7 @@ import { linkPlayerParts } from "./playerParts.mjs";
 
 const audioEngineSourceUrl = new URL("../app/audioEngine.ts", import.meta.url);
 const scoreSyncSourceUrl = new URL("../app/scoreSync.ts", import.meta.url);
+const swellSourceUrl = new URL("../app/swell.ts", import.meta.url);
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
 const metronomeSourceUrl = new URL("../app/metronome.ts", import.meta.url);
@@ -77,13 +78,26 @@ function createMountableHookRuntime() {
   };
 }
 
+/** A setting of an audio node, with everything that was asked of it: [what, value, time]. */
 function makeAudioParam(initial = 0) {
-  return {
-    value: initial,
-    setValueAtTime(v) { this.value = v; },
-    exponentialRampToValueAtTime(v) { this.value = v; },
-    setTargetAtTime(v) { this.value = v; },
-  };
+  const param = { value: initial, asked: [] };
+  for (const what of ["setValueAtTime", "linearRampToValueAtTime", "exponentialRampToValueAtTime", "setTargetAtTime"]) {
+    param[what] = function ask(value, time) {
+      this.value = value;
+      this.asked.push([what, value, time]);
+    };
+  }
+  return param;
+}
+
+/** What such a setting is at a time, as a browser works it out. */
+function valueAt({ asked }, time) {
+  const next = asked.findIndex(([, , at]) => at > time);
+  const [, before, from] = asked[(next < 0 ? asked.length : next) - 1];
+  if (next < 0 || asked[next][0] === "setValueAtTime") return before;
+  const [what, after, to] = asked[next];
+  const part = (time - from) / (to - from);
+  return what === "linearRampToValueAtTime" ? before + (after - before) * part : before * (after / before) ** part;
 }
 
 /** An audio node that remembers what it was connected to. */
@@ -303,8 +317,10 @@ function createAudioHarness({
 
 async function loadAudioModule(harness) {
   const scoreSyncModule = await compileTsModule(scoreSyncSourceUrl, "scoreSync.ts", harness.context);
+  const swellModule = await compileTsModule(swellSourceUrl, "swell.ts", harness.context);
   const audioModule = await compileTsModule(audioEngineSourceUrl, "audioEngine.ts", harness.context, (specifier) => {
     if (specifier === "./scoreSync") return scoreSyncModule;
+    if (specifier === "./swell") return swellModule;
     throw new Error(`Unexpected import in audioEngine.ts: ${specifier}`);
   });
   return audioModule.namespace;
@@ -1016,4 +1032,87 @@ test("starting a hair before the end of a loop goes on with its first beat", asy
   harness.runClock(112);
   assert.deepEqual(scheduledBeats(harness).slice(0, 8).map(({ beat }) => beat), [0, 1, 2, 3, 0, 1, 2, 3]);
   audio.disposeSharedAudioEngine();
+});
+
+/** Eight beats that get louder, stay so for two and get softer again, on the synthesizer and on the sampled clarinet. */
+const swelling = {
+  startBeat: 0, durationBeats: 8, midi: 60, velocity: .2,
+  swell: [{ beat: 4, velocity: .8 }, { beat: 6, velocity: .8 }, { beat: 8, velocity: .4 }],
+};
+const swellingNotes = [
+  ["synthesizer", { ...swelling, track: "background", instrumentFamily: "percussion" }],
+  ["clarinet", { ...swelling, track: "part", midiProgram: 72, instrumentFamily: "woodwind" }],
+];
+const loudnessAtBeat = (beat) => (beat < 4 ? .2 + .15 * beat : beat < 6 ? .8 : .8 - .2 * (beat - 6));
+
+/** Plays the note and gives back the loudness it was asked to have, one function per time it is started. */
+async function playedLoudness(note, options, seconds = 0) {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  await engine.prepare([note]);
+  const mixer = harness.contexts[0].gainNodes.length;
+  await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 8, events: [note], ...options });
+  harness.runClock(seconds);
+  const notes = harness.contexts[0].gainNodes.slice(mixer).map(({ gain }) => gain)
+    .filter(({ asked }) => asked.length > 3)
+    .map((gain) => ({ from: gain.asked[0][2], to: gain.asked.at(-1)[2], at: (time) => valueAt(gain, time) }));
+  audio.disposeSharedAudioEngine();
+  return notes;
+}
+
+test("a note that swells follows its loudness in time", async () => {
+  for (const [name, note] of swellingNotes) {
+    const [{ from, at }] = await playedLoudness(note, {});
+    const one = at(from + 5) / .8;
+    for (const beat of [.5, 1, 2.5, 3.9, 4.5, 6.5, 7.5]) {
+      assert.ok(Math.abs(at(from + beat) / one - loudnessAtBeat(beat)) < 1e-6, `${name}, beat ${beat}: ${at(from + beat) / one}`);
+    }
+  }
+});
+
+test("a swelling note is as loud as it should be from the middle, at half speed, across a tempo change and in a loop", async () => {
+  for (const [name, note] of swellingNotes) {
+    const [whole] = await playedLoudness(note, {});
+    const one = whole.at(whole.from + 5) / .8;
+    const matches = (heard, moments, how) => {
+      for (const [seconds, beat] of moments) {
+        const loudness = heard.at(heard.from + seconds) / one;
+        assert.ok(Math.abs(loudness - loudnessAtBeat(beat)) < 1e-6, `${name}, ${how}, beat ${beat}: ${loudness}`);
+      }
+    };
+    matches((await playedLoudness(note, { startBeat: 2 }))[0], [[.5, 2.5], [1, 3], [3, 5], [5, 7]], "from the middle");
+    matches((await playedLoudness(note, { speed: .5 }))[0], [[1, .5], [4, 2], [10, 5], [14, 7]], "half speed");
+    // Beats 0 and 1 at 60, the rest at 120.
+    matches((await playedLoudness(note, { tempoMap: [{ beat: 0, bpm: 60 }, { beat: 2, bpm: 120 }] }))[0], [[1, 1], [2.5, 3], [4.5, 7]], "tempo change");
+    const laps = await playedLoudness(note, { startBeat: 3, stopBeat: 5, loop: { startBeat: 1, endBeat: 5 } }, 12);
+    assert.ok(laps.length >= 3, name);
+    matches(laps[0], [[.5, 3.5], [1.5, 4.5]], "the first lap");
+    for (const lap of laps.slice(1, 3)) matches(lap, [[.5, 1.5], [2, 3], [3.5, 4.5]], "a lap of the loop");
+  }
+});
+
+test("a note that does not swell is asked for exactly what it always was", async () => {
+  const expected = {
+    synthesizer: [
+      "setValueAtTime 0.0001 0.0450", "exponentialRampToValueAtTime 0.2000 0.0630",
+      "setValueAtTime 0.1640 7.8450", "exponentialRampToValueAtTime 0.0001 8.0450",
+    ],
+    clarinet: [
+      "setValueAtTime 0.0001 0.0450", "exponentialRampToValueAtTime 0.6500 0.0590",
+      "setValueAtTime 0.6110 7.9050", "exponentialRampToValueAtTime 0.0001 8.0450",
+    ],
+  };
+  for (const [name, swellingNote] of swellingNotes) {
+    const note = { ...swellingNote, swell: undefined };
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const engine = audio.getSharedAudioEngine();
+    await engine.prepare([note]);
+    const mixer = harness.contexts[0].gainNodes.length;
+    await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: 8, events: [note] });
+    const asked = harness.contexts[0].gainNodes.slice(mixer).flatMap(({ gain }) => gain.asked);
+    assert.deepEqual(asked.map(([what, value, time]) => `${what} ${value.toFixed(4)} ${time.toFixed(4)}`), expected[name], name);
+    audio.disposeSharedAudioEngine();
+  }
 });
