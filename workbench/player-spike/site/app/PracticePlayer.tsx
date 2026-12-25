@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { occurrenceForMeasureClick } from "../../portable-src/playbackOrder";
 import type { MeasureReport } from "./apiClient";
 import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
@@ -739,8 +740,7 @@ export function PracticePlayer({
   }, [youtubeDuration]);
 
   const onMeasureClick = useCallback((measureId: string) => {
-    const next = timeline.find((item) => item.printedMeasureId === measureId && item.startBeat >= playhead.get() - .01)
-      ?? timeline.find((item) => item.printedMeasureId === measureId);
+    const next = occurrenceForMeasureClick(timeline, playhead.get(), measureId);
     if (next) seekToBeat(next.startBeat);
   }, [playhead, seekToBeat, timeline]);
 

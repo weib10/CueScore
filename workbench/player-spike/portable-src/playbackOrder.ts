@@ -87,3 +87,53 @@ export function performanceOrder(measures: PlaybackMeasure[]): number[] {
   }
   return result;
 }
+
+export type TimelineOccurrence = {
+  printedMeasureId: string;
+  startBeat: number;
+  endBeat: number;
+  pass: number;
+};
+
+export function occurrenceForMeasureClick<T extends TimelineOccurrence>(
+  timeline: readonly T[],
+  currentBeat: number,
+  measureId: string,
+): T | undefined {
+  if (!timeline.length) return undefined;
+  const beat = Number.isFinite(currentBeat) ? currentBeat : 0;
+  let currentIndex = timeline.findIndex((item) => beat >= item.startBeat && beat < item.endBeat);
+  if (currentIndex < 0) currentIndex = beat < timeline[0].startBeat ? 0 : timeline.length - 1;
+
+  // Split the timeline into passes: a backward repeat or D.S. starts a new pass
+  // when it revisits a bar already in this pass or jumps back to an earlier bar.
+  const firstIndex = new Map<string, number>();
+  let segment = 0;
+  let maxRevisited = -1;
+  const seenInSegment = new Set<string>();
+  const segments: number[] = new Array(timeline.length);
+  for (let i = 0; i < timeline.length; i += 1) {
+    const id = timeline[i].printedMeasureId;
+    const first = firstIndex.get(id);
+    const isRevisit = first !== undefined;
+    if (seenInSegment.has(id) || (isRevisit && first <= maxRevisited)) {
+      segment += 1;
+      seenInSegment.clear();
+      maxRevisited = -1;
+    }
+    if (!isRevisit) firstIndex.set(id, i);
+    else if (first > maxRevisited) maxRevisited = first;
+    seenInSegment.add(id);
+    segments[i] = segment;
+  }
+
+  const currentSegment = segments[currentIndex];
+  const inCurrentPass = timeline.find((item, index) => segments[index] === currentSegment && item.printedMeasureId === measureId);
+  if (inCurrentPass) return inCurrentPass;
+  const nextAfter = timeline.find((item, index) => index > currentIndex && item.printedMeasureId === measureId);
+  if (nextAfter) return nextAfter;
+  for (let i = currentIndex - 1; i >= 0; i -= 1) {
+    if (timeline[i].printedMeasureId === measureId) return timeline[i];
+  }
+  return undefined;
+}
