@@ -1,10 +1,10 @@
 {
-  "version": "20261224T135705Z-windows-native1",
+  "version": "20261225T071037Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "fd1474a4561ba5bc9e20a641a62f5c79671707d5ab4156e970334392a3d09c9a"
+      "sha256": "3e8782d91e49625c0cdd373eb611d7bac1db2077c7b1de4f11179c82dd2575cc"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "04e82255dd72ababb5eef48cfa752c0f738015ad3e2597c7c727ff7abaf7f8e6"
+      "sha256": "d53e9dc246323f0af936a6c0ea46270aab5412f75d8443c37bd7391891e40759"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
