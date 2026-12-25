@@ -58,6 +58,19 @@ const appUrl = (file) => new URL(`../app/${file}`, import.meta.url);
  * the harness already put its own into `modules`.
  */
 export async function linkPlayerParts(context, modules, inline) {
+  const playbackOrderUrl = new URL("../../portable-src/playbackOrder.ts", import.meta.url);
+  const playbackOrderJs = ts.transpileModule(await readFile(playbackOrderUrl, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: "playbackOrder.ts",
+  }).outputText;
+  const playbackOrderMod = new vm.SourceTextModule(playbackOrderJs, { context, identifier: playbackOrderUrl.href });
+  await playbackOrderMod.link(() => { throw new Error("playbackOrder.ts must not import anything at run time"); });
+  await playbackOrderMod.evaluate();
+  modules.set("../../portable-src/playbackOrder", playbackOrderMod);
+
   for (const file of ["appBrand.tsx", "instruments.ts", "youtubeTypes.ts", "playheadBeat.ts", ...playerPartFiles, ...playerHookFiles]) {
     const url = appUrl(file);
     const javascript = ts.transpileModule(await readFile(url, "utf8"), {
