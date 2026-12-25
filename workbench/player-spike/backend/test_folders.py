@@ -208,11 +208,25 @@ class FolderNameAndCreateTests(FoldersTestCase):
                 self.assertIn("<", payload["error"])
                 self.assertRegex(payload["error"], r"[一-鿿]")
         self.assertFalse(self.folders_path.exists())
-        for ok in ("《合奏》", "Pop & Jazz"):
+        for ok in ("《合奏》", "Pop & Jazz", "O'Reilly \"Scores\""):
             with self.subTest(ok=ok):
                 status, payload = self.post("/api/folders/create", {"name": ok})
                 self.assertEqual(status, 200, payload)
-        self.assertEqual(self.names(self.stored()), ["《合奏》", "Pop & Jazz"])
+        self.assertEqual(self.names(self.stored()), ["《合奏》", "Pop & Jazz", "O'Reilly \"Scores\""])
+
+    def test_names_reject_nfkc_angle_bracket_lookalikes_on_create(self) -> None:
+        lookalikes = ("\uFF1C", "\uFF1E", "\uFE64", "\uFE65")  # ＜ ＞ ﹤ ﹥
+        mixed = "合奏\uFF1Cscript\uFF1E"
+        # Unique surrounding text so a still-accepted lookalike cannot hide behind the
+        # existing NFKC uniqueness rule ("已經有同名的資料夾").
+        cases = [f"資料夾{index}{bracket}名稱" for index, bracket in enumerate(lookalikes)]
+        for bad in (*cases, mixed):
+            with self.subTest(bad=bad):
+                status, payload = self.post("/api/folders/create", {"name": bad})
+                self.assertEqual(status, 400, payload)
+                self.assertIn("<", payload["error"])
+                self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertFalse(self.folders_path.exists())
 
     def test_names_must_be_unique_under_nfkc_and_casefold(self) -> None:
         self.create("Ensemble A")
@@ -263,6 +277,14 @@ class FolderRenameDeleteReorderTests(FoldersTestCase):
         for bad in ("", "字" * 41, None, "<script>", "a>b"):
             status, _ = self.post(f"/api/folders/{first}/rename", {"name": bad})
             self.assertEqual(status, 400)
+        lookalikes = ("\uFF1C", "\uFF1E", "\uFE64", "\uFE65")  # ＜ ＞ ﹤ ﹥
+        rename_cases = [f"改名{index}{bracket}" for index, bracket in enumerate(lookalikes)]
+        for bad in (*rename_cases, "合奏\uFF1Cscript\uFF1E"):
+            with self.subTest(bad=bad):
+                status, payload = self.post(f"/api/folders/{first}/rename", {"name": bad})
+                self.assertEqual(status, 400, payload)
+                self.assertIn("<", payload["error"])
+                self.assertRegex(payload["error"], r"[一-鿿]")
         status, payload = self.post("/api/folders/ffffffffffffffff/rename", {"name": "新名字"})
         self.assertEqual(status, 404)
         self.assertIn("error", payload)
