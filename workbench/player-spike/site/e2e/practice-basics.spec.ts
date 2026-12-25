@@ -210,6 +210,16 @@ test("in the second time through a repeat, a tap on a bar stays in the second ti
   await barOnScore(page, 3).click();
   await expect(nowPlaying(page)).toContainText("第 3 小節");
   await expect(nowPlaying(page), "the bar that was tapped").toContainText("第 2 次");
+  await barOnScore(page, 2).click();
+  await expect(nowPlaying(page)).toContainText("第 2 小節");
+  await expect(nowPlaying(page), "an earlier bar in the second time").toContainText("第 2 次");
+  await expect(timeline(page)).toHaveValue("20");
+  await timeline(page).fill("20.5");
+  await expect(timeline(page)).toHaveValue("20.5");
+  await barOnScore(page, 2).click();
+  await expect(nowPlaying(page)).toContainText("第 2 小節");
+  await expect(nowPlaying(page), "the current bar tapped mid-measure in the second time").toContainText("第 2 次");
+  await expect(timeline(page)).toHaveValue("20");
 });
 
 test("after a page was turned by hand, the score follows the music again at the next page", async ({ page }) => {
