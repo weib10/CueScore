@@ -200,6 +200,20 @@ class FolderNameAndCreateTests(FoldersTestCase):
         self.assertEqual(status, 400)
         self.assertEqual(len(self.stored()["folders"]), 2)
 
+    def test_names_reject_angle_brackets_but_allow_ordinary_punctuation(self) -> None:
+        for bad in ("<script>", "<script>alert(1)</script>", "a<b>c", "foo<", "foo>", "  <img>  "):
+            with self.subTest(bad=bad):
+                status, payload = self.post("/api/folders/create", {"name": bad})
+                self.assertEqual(status, 400)
+                self.assertIn("<", payload["error"])
+                self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertFalse(self.folders_path.exists())
+        for ok in ("《合奏》", "Pop & Jazz"):
+            with self.subTest(ok=ok):
+                status, payload = self.post("/api/folders/create", {"name": ok})
+                self.assertEqual(status, 200, payload)
+        self.assertEqual(self.names(self.stored()), ["《合奏》", "Pop & Jazz"])
+
     def test_names_must_be_unique_under_nfkc_and_casefold(self) -> None:
         self.create("Ensemble A")
         for clash in ("ensemble a", "ENSEMBLE A", "Ｅｎｓｅｍｂｌｅ　Ａ", "  Ensemble A  "):
@@ -246,7 +260,7 @@ class FolderRenameDeleteReorderTests(FoldersTestCase):
         status, payload = self.post(f"/api/folders/{first}/rename", {"name": "aa"})
         self.assertEqual(status, 200)
         self.assertEqual(payload["folders"][0]["name"], "aa")
-        for bad in ("", "字" * 41, None):
+        for bad in ("", "字" * 41, None, "<script>", "a>b"):
             status, _ = self.post(f"/api/folders/{first}/rename", {"name": bad})
             self.assertEqual(status, 400)
         status, payload = self.post("/api/folders/ffffffffffffffff/rename", {"name": "新名字"})
@@ -905,6 +919,19 @@ class ConcurrencyTests(FoldersTestCase):
         self.assertEqual(len(self.stored()["folders"]), 15)
 
 
+class _SocketEndpointProxy:
+    def __init__(self, real_socket: Any, local_ip: str) -> None:
+        self._socket = real_socket
+        self._local_ip = local_ip
+
+    def getsockname(self) -> tuple[str, int]:
+        _, port = self._socket.getsockname()
+        return (self._local_ip, port)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._socket, name)
+
+
 class AccessTests(FoldersTestCase):
     class LanHandler(server.PracticeHandler):
         """An unpaired device on the home network: may connect, may not write."""
@@ -912,6 +939,7 @@ class AccessTests(FoldersTestCase):
         def setup(self) -> None:
             super().setup()
             self.client_address = ("192.168.0.88", self.client_address[1])
+            self.connection = _SocketEndpointProxy(self.connection, "192.168.0.10")
 
     handler_cls = LanHandler
 
@@ -1148,6 +1176,94 @@ class ImportFolderTests(ImportTestCase):
         status, payload = self.import_pdf(cello_folder, instrument="cello")
         self.assertEqual(status, 202, payload)
         self.assertEqual(self.stored()["assignments"], {self.song_id: cello_folder})
+
+
+class ImportSanitizationTests(ImportTestCase):
+    def raw_request_with_connection(
+        self, path: str, body: bytes, headers: dict[str, str],
+    ) -> tuple[int, dict[str, Any], str]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request("POST", path, body, headers)
+            response = conn.getresponse()
+            payload = json.loads(response.read().decode("utf-8"))
+            connection_hdr = (response.getheader("Connection") or "").lower()
+            return response.status, payload, connection_hdr
+        finally:
+            conn.close()
+
+    def test_non_multipart_import_returns_fixed_chinese_error_and_logs_server_side(self) -> None:
+        cases = (
+            ("json", b"{}", {"Content-Type": "application/json"}),
+            ("text", b"hello", {"Content-Type": "text/plain"}),
+            ("missing content-type", b"hello", {}),
+            ("missing boundary", b"--x--\r\n", {"Content-Type": "multipart/form-data"}),
+        )
+        with mock.patch.object(server.PracticeHandler, "log_error") as log_error:
+            for label, body, headers in cases:
+                with self.subTest(case=label):
+                    status, payload, conn_hdr = self.raw_request_with_connection("/api/import", body, headers)
+                    self.assertEqual(status, 400)
+                    self.assertEqual(conn_hdr, "close")
+                    self.assertRegex(payload["error"], r"[一-鿿]")
+                    self.assertNotIn("write()", payload["error"])
+                    self.assertNotIn("bytes", payload["error"])
+                    self.assertNotIn("Traceback", payload["error"])
+        self.assertEqual(log_error.call_count, len(cases))
+
+    def test_multipart_missing_or_non_file_part_and_binary_title_do_not_leak_errors(self) -> None:
+        boundary = self.BOUNDARY
+        ct = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        no_part = f"--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--{boundary}--\r\n".encode()
+        text_part = f"--{boundary}\r\nContent-Disposition: form-data; name=\"part\"\r\n\r\n%PDF-fake\r\n--{boundary}--\r\n".encode()
+        for label, raw in (("no part", no_part), ("part without filename", text_part)):
+            with self.subTest(case=label):
+                status, payload, _ = self.raw_request_with_connection("/api/import", raw, ct)
+                self.assertEqual(status, 400)
+                self.assertRegex(payload["error"], r"[一-鿿]")
+                self.assertNotIn("write()", payload["error"])
+                self.assertNotIn("TypeError", payload["error"])
+
+        # Binary title field should not crash safe_title with TypeError/bytes error.
+        bin_title = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"title\"; filename=\"t.bin\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n".encode()
+            + b"\xff\xfe\x00abc\r\n"
+            + f"--{boundary}\r\nContent-Disposition: form-data; name=\"pageStart\"\r\n\r\n1\r\n".encode()
+            + f"--{boundary}\r\nContent-Disposition: form-data; name=\"pageEnd\"\r\n\r\n1\r\n".encode()
+            + f"--{boundary}\r\nContent-Disposition: form-data; name=\"part\"; filename=\"synthetic.pdf\"\r\n"
+            f"Content-Type: application/pdf\r\n\r\n".encode()
+            + self.PDF
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
+        status, payload, _ = self.raw_request_with_connection("/api/import", bin_title, ct)
+        self.assertEqual(status, 202, payload)
+
+    def test_import_masks_runtime_error_and_malformed_youtube_url(self) -> None:
+        with mock.patch.object(server, "pdf_page_count", side_effect=RuntimeError("cannot open PDF")), \
+             mock.patch.object(server.PracticeHandler, "log_error") as log_error:
+            status, payload = self.import_pdf()
+        self.assertEqual(status, 400)
+        self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertNotIn("cannot open PDF", payload["error"])
+        log_error.assert_called()
+
+        status, payload = self.import_pdf(youtube_url="http://[::1")
+        self.assertEqual(status, 400)
+        self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertNotIn("Invalid IPv6", payload["error"])
+
+    def test_background_import_sanitizes_non_multipart_and_internal_errors(self) -> None:
+        with mock.patch.object(server.PracticeHandler, "log_error") as log_error:
+            status, payload, conn_hdr = self.raw_request_with_connection(
+                f"/api/songs/{SONG_A}/import-background", b"{}", {"Content-Type": "application/json"},
+            )
+        self.assertEqual(status, 400)
+        self.assertEqual(conn_hdr, "close")
+        self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertNotIn("write()", payload["error"])
+        self.assertNotIn("bytes", payload["error"])
+        log_error.assert_called()
 
 
 class InstrumentFolderTests(FoldersTestCase):

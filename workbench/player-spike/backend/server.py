@@ -43,6 +43,7 @@ import urllib.request
 import uuid
 import zipfile
 from datetime import datetime, timezone
+from email.message import Message
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -718,6 +719,8 @@ def clean_folder_name(value: Any) -> str:
         raise FolderError(f"資料夾名稱最多 {MAX_FOLDER_NAME_LENGTH} 個字")
     if any(unicodedata.category(char) == "Cc" for char in name):
         raise FolderError("資料夾名稱不能包含控制字元")
+    if "<" in name or ">" in name:
+        raise FolderError("資料夾名稱不能包含 < 或 >")
     return name
 
 
@@ -909,8 +912,11 @@ def parse_youtube_url(value: str) -> dict[str, str | None]:
     raw = value.strip()
     if not raw:
         raise ValueError("請貼上 YouTube 影片或播放清單連結")
-    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        raise ValueError("目前只接受 YouTube 影片或播放清單連結") from None
     if host.startswith("www."):
         host = host[4:]
     if host not in {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}:
@@ -1507,32 +1513,123 @@ def is_private_network_client(address: str) -> bool:
     )
 
 
-def request_host_is_private(host_header: str | None, tailscale_hosts: frozenset[str] = frozenset()) -> bool:
-    """Reject public/DNS-rebinding hostnames before serving private content."""
-
+def _parse_host_header(host_header: str | None) -> tuple[str, int | None] | None:
+    """Parse an HTTP Host header into (lowercase host without trailing dot, port)."""
+    if not isinstance(host_header, str):
+        return None
+    stripped = host_header.strip()
+    if not stripped or any(ch.isspace() for ch in stripped):
+        return None
     try:
-        hostname = urllib.parse.urlsplit(f"//{host_header or ''}").hostname
+        parsed = urllib.parse.urlsplit(f"//{stripped}")
+        port = parsed.port
     except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return parsed.hostname.rstrip(".").lower(), port
+
+
+def _local_mdns_hostname() -> str | None:
+    try:
+        name = socket.gethostname().strip().rstrip(".").lower()
+    except OSError:
+        return None
+    if not name:
+        return None
+    return name if name.endswith(".local") else f"{name}.local"
+
+
+def request_host_is_private(
+    host_header: str | None,
+    tailscale_hosts: frozenset[str] = frozenset(),
+    *,
+    client_address: str | None = None,
+    local_address: str | None = None,
+    local_port: int | None = None,
+) -> bool:
+    """Reject public/DNS-rebinding and mismatched-endpoint Host headers."""
+
+    parsed_header = _parse_host_header(host_header)
+    if parsed_header is None:
         return False
-    if not hostname:
+    lowered, host_port = parsed_header
+    host_ip = _client_ip(lowered)
+
+    if client_address is None and local_address is None:
+        if lowered in tailscale_hosts:
+            return True
+        if lowered == "localhost" or lowered.endswith(".local"):
+            return True
+        if host_ip and is_tailscale_address(str(host_ip)):
+            return str(host_ip) in tailscale_hosts
+        return bool(host_ip and (host_ip.is_loopback or host_ip.is_private or host_ip.is_link_local))
+
+    client_ip = _client_ip(client_address or "")
+    local_ip = _client_ip(local_address or "")
+    if client_ip is None or local_ip is None:
         return False
-    lowered = hostname.rstrip(".").lower()
-    if lowered in tailscale_hosts:
-        return True
-    if lowered == "localhost" or lowered.endswith(".local"):
-        return True
-    parsed = _client_ip(lowered)
-    if parsed and is_tailscale_address(str(parsed)):
-        return str(parsed) in tailscale_hosts
-    return bool(parsed and (parsed.is_loopback or parsed.is_private or parsed.is_link_local))
+    client_text = str(client_ip)
+    local_text = str(local_ip)
+
+    if is_tailscale_address(client_text) or is_tailscale_address(local_text):
+        if not tailscale_hosts:
+            return False
+        if (
+            local_port is not None
+            and not client_ip.is_loopback
+            and (host_port if host_port is not None else 80) != local_port
+        ):
+            return False
+        target = str(host_ip) if host_ip is not None else lowered
+        return target in tailscale_hosts
+
+    if local_ip.is_loopback:
+        if not client_ip.is_loopback:
+            return False
+        return lowered == "localhost" or bool(host_ip and host_ip.is_loopback)
+
+    if not (local_ip.is_private or local_ip.is_link_local):
+        return False
+    if not (is_this_host_client(client_text) or is_private_network_client(client_text)):
+        return False
+    if (
+        local_port is not None
+        and not is_this_host_client(client_text)
+        and (host_port if host_port is not None else 80) != local_port
+    ):
+        return False
+    if host_ip is not None:
+        return host_ip == local_ip
+    mdns = _local_mdns_hostname()
+    return bool(mdns and lowered == mdns)
 
 
 def request_origin_is_safe(
-    origin: str | None, host_header: str | None, tailscale_hosts: frozenset[str] = frozenset(),
+    origin: str | None,
+    host_header: str | None,
+    tailscale_hosts: frozenset[str] = frozenset(),
+    *,
+    client_address: str | None = None,
+    local_address: str | None = None,
+    local_port: int | None = None,
 ) -> bool:
     """Allow native clients or a browser posting back to the exact local host."""
 
-    if not request_host_is_private(host_header, tailscale_hosts):
+    if not request_host_is_private(
+        host_header,
+        tailscale_hosts,
+        client_address=client_address,
+        local_address=local_address,
+        local_port=local_port,
+    ):
         return False
     if not origin:
         return True
@@ -1542,7 +1639,7 @@ def request_origin_is_safe(
         return False
     return (
         parsed.scheme in {"http", "https"}
-        and parsed.netloc.lower() == str(host_header).lower()
+        and parsed.netloc.lower() == str(host_header).strip().lower()
         and parsed.path in {"", "/"}
         and not parsed.query
         and not parsed.fragment
@@ -1671,6 +1768,8 @@ def store_selected_part_pdf(
         size = 0
         with uploaded.open("wb") as output:
             while chunk := source.read(64 * 1024):
+                if not isinstance(chunk, bytes):
+                    raise ValueError("選取的檔案不是有效的 PDF")
                 if size == 0 and not chunk.startswith(b"%PDF-"):
                     raise ValueError("選取的檔案不是有效的 PDF")
                 size += len(chunk)
@@ -5633,6 +5732,85 @@ def if_none_match_matches(header_value: str | None, current_etag: str) -> bool:
     return False
 
 
+class _ByteRange(NamedTuple):
+    status: str  # "none" | "ok" | "invalid"
+    start: int = 0
+    end: int = -1
+
+
+def _is_ascii_digits(text: str) -> bool:
+    return bool(text) and text.isascii() and text.isdigit()
+
+
+def parse_byte_range(header_value: str | None, total_size: int) -> _ByteRange:
+    """Parse a single-range HTTP Range header per RFC 9110 §14.1.2.
+
+    Unknown units and multi-range requests return ``status="none"`` so the
+    caller serves the full 200 representation.
+    """
+    if not header_value:
+        return _ByteRange("none")
+    raw = header_value.strip()
+    if "=" not in raw:
+        return _ByteRange("none")
+    unit, spec = raw.split("=", 1)
+    if unit.strip().lower() != "bytes":
+        return _ByteRange("none")
+    spec = spec.strip()
+    if "," in spec:
+        return _ByteRange("none")
+    if "-" not in spec:
+        return _ByteRange("invalid")
+    start_str, end_str = spec.split("-", 1)
+    start_str = start_str.strip()
+    end_str = end_str.strip()
+    if not start_str and not end_str:
+        return _ByteRange("invalid")
+    if total_size <= 0:
+        return _ByteRange("invalid")
+    if not start_str:
+        if not _is_ascii_digits(end_str):
+            return _ByteRange("invalid")
+        suffix = int(end_str)
+        if suffix <= 0:
+            return _ByteRange("invalid")
+        return _ByteRange("ok", max(0, total_size - suffix), total_size - 1)
+    if not _is_ascii_digits(start_str):
+        return _ByteRange("invalid")
+    start = int(start_str)
+    if start >= total_size:
+        return _ByteRange("invalid")
+    if not end_str:
+        return _ByteRange("ok", start, total_size - 1)
+    if not _is_ascii_digits(end_str):
+        return _ByteRange("invalid")
+    end = int(end_str)
+    if end < start:
+        return _ByteRange("invalid")
+    return _ByteRange("ok", start, min(end, total_size - 1))
+
+
+def _is_multipart_form_data(content_type: str | None) -> bool:
+    if not isinstance(content_type, str) or not content_type.strip():
+        return False
+    msg = Message()
+    try:
+        msg["Content-Type"] = content_type
+    except ValueError:
+        return False
+    if msg.get_content_type() != "multipart/form-data":
+        return False
+    boundary = msg.get_param("boundary")
+    return isinstance(boundary, str) and bool(boundary.strip())
+
+
+def _form_text(form: cgi.FieldStorage, name: str) -> str:
+    value = form.getfirst(name, "")
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
 def static_cache_policy(canonical_path: str) -> tuple[str, bool]:
     """Return (Cache-Control header, allow_etag) for a resolved public-site path."""
     lowered = canonical_path.lower()
@@ -5849,7 +6027,10 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             self.close_connection = True
 
     def read_json(self) -> dict[str, Any]:
-        content_length = int(self.headers.get("Content-Length", "0"))
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("設定內容過大或為空") from error
         if content_length <= 0 or content_length > MAX_JSON_UPLOAD:
             raise ValueError("設定內容過大或為空")
         raw = self.rfile.read(content_length)
@@ -5871,10 +6052,17 @@ class PracticeHandler(SimpleHTTPRequestHandler):
     def require_private_request_target(self) -> bool:
         # Recheck on every request, including a reused HTTP connection. Never
         # use forwarded/identity headers or retain trust after daemon failure.
-        self._tailscale_hosts = verified_tailscale_hosts(
-            self.client_address[0], self.connection.getsockname()[0],
-        )
-        if request_origin_is_safe(self.headers.get("Origin"), self.headers.get("Host"), self._tailscale_hosts):
+        local_address, local_port = self.connection.getsockname()[:2]
+        client_address = self.client_address[0]
+        self._tailscale_hosts = verified_tailscale_hosts(client_address, local_address)
+        if request_origin_is_safe(
+            self._get_header("Origin"),
+            self._get_header("Host"),
+            self._tailscale_hosts,
+            client_address=client_address,
+            local_address=local_address,
+            local_port=local_port,
+        ):
             return True
         self.json_response(
             {"error": (
@@ -5923,10 +6111,20 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             with handle:
                 st = os.fstat(handle.fileno())
                 compressible = is_compressible_path(target)
+                # RFC 9110 §14.2: ignore Range on HEAD.
+                # RFC 9110 §13.1.5: If-Range requires strong ETag comparison; since we issue weak ETags,
+                # conservatively ignore Range and send the full 200 representation whenever If-Range is sent.
+                range_header = (
+                    None
+                    if head_only or self._get_header("If-Range") is not None
+                    else self._get_header("Range")
+                )
+                byte_range = parse_byte_range(range_header, st.st_size)
                 use_gzip = (
                     compressible
                     and st.st_size >= GZIP_MIN_BYTES
                     and accepts_gzip(self._get_header("Accept-Encoding"))
+                    and byte_range.status == "none"
                 )
                 etag = build_file_etag(st, gzipped=use_gzip) if allow_etag else None
                 if etag is not None and if_none_match_matches(self._get_header("If-None-Match"), etag):
@@ -5937,6 +6135,40 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         self.send_header("Vary", "Accept-Encoding")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                    return
+
+                if byte_range.status == "invalid":
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes */{st.st_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if byte_range.status == "ok":
+                    length = byte_range.end - byte_range.start + 1
+                    handle.seek(byte_range.start)
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Cache-Control", cache_control)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {byte_range.start}-{byte_range.end}/{st.st_size}")
+                    if etag is not None:
+                        self.send_header("ETag", etag)
+                    if compressible:
+                        self.send_header("Vary", "Accept-Encoding")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    if not head_only:
+                        remaining = length
+                        while remaining > 0:
+                            chunk = handle.read(min(STREAM_CHUNK_BYTES, remaining))
+                            if not chunk:
+                                self.close_connection = True
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
                     return
 
                 if use_gzip:
@@ -5961,6 +6193,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     self.send_header("ETag", etag)
                 if compressible:
                     self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(st.st_size))
                 self.end_headers()
                 if not head_only:
@@ -6398,24 +6631,57 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             return
         self.json_response({"error": "未知的 YouTube 設定操作"}, HTTPStatus.NOT_FOUND)
 
-    def handle_background_import(self, project: Path) -> None:
+    def _parse_multipart_form(
+        self,
+        *,
+        max_bytes: int,
+        size_error: str,
+        format_error: str,
+    ) -> cgi.FieldStorage:
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
-            if content_length <= 0 or content_length > MAX_MUSICXML_UPLOAD + 1_000_000:
-                raise ValueError("MusicXML 上傳內容過大或為空")
+        except (TypeError, ValueError) as error:
+            raise ValueError(format_error) from error
+        if content_length <= 0 or content_length > max_bytes:
+            raise ValueError(size_error)
+        content_type = self._get_header("Content-Type") or ""
+        if not _is_multipart_form_data(content_type):
+            self.log_error("import rejected: unsupported Content-Type %r", content_type)
+            raise ValueError(format_error)
+        try:
             form = cgi.FieldStorage(
                 fp=self.rfile,
                 headers=self.headers,
-                environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
+                environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": content_type},
             )
-            remaining = content_length - getattr(form, "bytes_read", content_length)
-            if 0 < remaining <= 4096:
-                remaining -= len(self.rfile.read(remaining))
-            self._request_body_consumed = remaining == 0
-            if remaining != 0:
-                self.close_connection = True
+        except Exception as error:
+            self.log_error("multipart parse failed: %s: %s", type(error).__name__, error)
+            raise ValueError(format_error) from None
+        remaining = content_length - getattr(form, "bytes_read", content_length)
+        if 0 < remaining <= 4096:
+            remaining -= len(self.rfile.read(remaining))
+        self._request_body_consumed = remaining == 0
+        if remaining != 0:
+            self.close_connection = True
+        if form.list is None:
+            self.log_error("multipart form is not indexable")
+            raise ValueError(format_error)
+        return form
+
+    def handle_background_import(self, project: Path) -> None:
+        try:
+            form = self._parse_multipart_form(
+                max_bytes=MAX_MUSICXML_UPLOAD + 1_000_000,
+                size_error="MusicXML 上傳內容過大或為空",
+                format_error="上傳格式不正確，請重新選擇總譜 MusicXML",
+            )
             field = form["background"] if "background" in form else None
-            if field is None or not getattr(field, "file", None):
+            if (
+                field is None
+                or not getattr(field, "filename", None)
+                or not getattr(field, "file", None)
+                or isinstance(field.file, io.TextIOBase)
+            ):
                 raise ValueError("請選擇總譜 MusicXML")
             buffer = io.BytesIO()
             size = 0
@@ -6430,50 +6696,53 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             instrument_id = song_instrument_id(load_manifest(project))
             manifest = save_manifest(project, **store_background_musicxml(project, payload, instrument_id))
             self.json_response(normalize_manifest(project, manifest))
-        except Exception as error:
+        except ValueError as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except Exception as error:
+            self.log_error("background import failed: %s: %s", type(error).__name__, error)
+            self.json_response({"error": "無法處理這份總譜 MusicXML，請確認檔案後再試"}, HTTPStatus.BAD_REQUEST)
 
     def handle_import(self) -> None:
         try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-            if content_length <= 0 or content_length > MAX_UPLOAD + 3_000_000:
-                raise ValueError("上傳內容過大或為空")
-            form = cgi.FieldStorage(
-                fp=self.rfile,
-                headers=self.headers,
-                environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
+            form = self._parse_multipart_form(
+                max_bytes=MAX_UPLOAD + 3_000_000,
+                size_error="上傳內容過大或為空",
+                format_error="上傳格式不正確，請重新選擇分部譜 PDF",
             )
-            remaining = content_length - getattr(form, "bytes_read", content_length)
-            if 0 < remaining <= 4096:
-                remaining -= len(self.rfile.read(remaining))
-            self._request_body_consumed = remaining == 0
-            if remaining != 0:
-                self.close_connection = True
-            instrument_id = requested_instrument(form.getfirst("instrument", ""))
+            instrument_id = requested_instrument(_form_text(form, "instrument"))
             part_field = form["part"] if "part" in form else None
-            if part_field is None or not getattr(part_field, "file", None):
+            if (
+                part_field is None
+                or not getattr(part_field, "filename", None)
+                or not getattr(part_field, "file", None)
+                or isinstance(part_field.file, io.TextIOBase)
+            ):
                 raise ValueError(with_part("請選擇{part}分部譜 PDF", instrument_id))
-            page_start_value = form.getfirst("pageStart", "")
-            page_end_value = form.getfirst("pageEnd", "")
+            page_start_value = _form_text(form, "pageStart")
+            page_end_value = _form_text(form, "pageEnd")
 
-            fallback = Path(getattr(part_field, "filename", "新樂譜")).stem
-            title_field = form.getfirst("title", "")
+            fallback = Path(str(getattr(part_field, "filename", "新樂譜"))).stem
+            title_field = _form_text(form, "title")
             title = safe_title(title_field, fallback)
-            youtube_url = str(form.getfirst("youtubeUrl", "") or "").strip()
+            youtube_url = _form_text(form, "youtubeUrl").strip()
             if youtube_url:
                 parse_youtube_url(youtube_url)
-            folder_id = str(form.getfirst("folderId", "") or "").strip() or None
+            folder_id = _form_text(form, "folderId").strip() or None
             if folder_id:
                 ensure_folder_accepts(folder_id, instrument_id)
 
             with tempfile.TemporaryDirectory(prefix="clarinet-upload-", dir=ROOT) as staging_directory:
                 staged_part = Path(staging_directory) / "clarinet3-original.pdf"
-                source_page_count = store_selected_part_pdf(
-                    part_field.file,
-                    staged_part,
-                    page_start_value,
-                    page_end_value,
-                )
+                try:
+                    source_page_count = store_selected_part_pdf(
+                        part_field.file,
+                        staged_part,
+                        page_start_value,
+                        page_end_value,
+                    )
+                except RuntimeError as error:
+                    self.log_error("import PDF read failed: %s", error)
+                    raise ValueError("無法讀取這份 PDF，請確認檔案沒有損壞或加密") from None
                 page_start, page_end = parse_page_range(page_start_value, page_end_value, source_page_count)
                 with staged_part.open("rb") as selected_pdf:
                     song_id = hashlib.file_digest(selected_pdf, "sha256").hexdigest()[:16]
@@ -6496,7 +6765,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         updates["title"] = title
                     needs_part_processing = existing.get("status") in {"error", "cancelled"} or not existing.get("musicXml")
                     if needs_part_processing and existing.get("status") not in {"queued", "rendering", "recognizing"}:
-                        existing = queue_song_processing(project, **updates, statusText="重新開始本機處理…")
+                        try:
+                            existing = queue_song_processing(project, **updates, statusText="重新開始本機處理…")
+                        except RuntimeError as error:
+                            self.log_error("import queue failed: %s", error)
+                            raise ValueError("曲目仍在處理中，請稍後再試") from None
                         self.json_response({"song": normalize_manifest(project, existing), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
                         return
                     if updates:
@@ -6538,10 +6811,17 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                         "error": None,
                     }
                     atomic_json(project / "manifest.json", manifest)
-                start_song_processing(project)
+                try:
+                    start_song_processing(project)
+                except RuntimeError as error:
+                    self.log_error("import queue failed: %s", error)
+                    raise ValueError("曲目仍在處理中，請稍後再試") from None
                 self.json_response({"song": normalize_manifest(project, manifest), "existing": False, **youtube_library_fields(youtube_url)}, HTTPStatus.ACCEPTED)
-        except Exception as error:
+        except (ValueError, FolderError) as error:
             self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        except Exception as error:
+            self.log_error("import failed: %s: %s", type(error).__name__, error)
+            self.json_response({"error": "無法處理這份上傳的 PDF，請確認檔案與欄位後再試"}, HTTPStatus.BAD_REQUEST)
 
 
 def main() -> None:

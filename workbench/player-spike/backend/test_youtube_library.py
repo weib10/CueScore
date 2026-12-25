@@ -184,6 +184,16 @@ class TailscaleAccessTests(unittest.TestCase):
             ("other.example.ts.net:3000", None, False),
             ("100.70.0.99:3000", None, False),
             ("public.example:3000", None, False),
+            ("localhost", None, False),
+            ("localhost:3000", None, False),
+            ("127.0.0.1:3000", None, False),
+            ("[::1]:3000", None, False),
+            ("192.168.0.10:3000", None, False),
+            ("practice" + ".local:3000", None, False),
+            ("100.70.0.1", None, False),
+            ("100.70.0.1:9999", None, False),
+            ("evil@100.70.0.1:3000", None, False),
+            ("100.70.0.1:3000/x", None, False),
             ("practice.example.ts.net:3000", "https://evil.example", False),
             ("practice.example.ts.net:3000", "http://practice.example.ts.net:3001", False),
             ("practice.example.ts.net:3000", "null", False),
@@ -192,6 +202,46 @@ class TailscaleAccessTests(unittest.TestCase):
                 handler = self.handler(host=host)
                 if origin is not None:
                     handler.headers["Origin"] = origin
+                self.assertEqual(handler.require_private_request_target(), allowed)
+
+    def test_unverified_tailscale_peer_cannot_bypass_with_localhost_host(self) -> None:
+        self.status = {}
+        handler = self.handler(host="localhost:3000")
+        self.assertFalse(handler.require_private_request_target())
+        self.assertEqual(handler.json_response.call_args.args[1], 403)
+
+    def test_lan_and_loopback_host_checks_match_socket_endpoint(self) -> None:
+        mdns = server._local_mdns_hostname()
+        for host, allowed in (
+            ("192.168.0.10:3000", True),
+            ("localhost:3000", False),
+            ("127.0.0.1:3000", False),
+            ("[::1]:3000", False),
+            ("192.168.0.99:3000", False),
+            ("other" + ".local:3000", False),
+            ("192.168.0.10:9999", False),
+            ("192.168.0.10", False),
+            ("evil@192.168.0.10:3000", False),
+        ):
+            with self.subTest(lan_host=host):
+                handler = self.handler(peer="192.168.0.88", local="192.168.0.10", host=host)
+                self.assertEqual(handler.require_private_request_target(), allowed)
+        if mdns:
+            handler = self.handler(peer="192.168.0.88", local="192.168.0.10", host=f"{mdns}:3000")
+            self.assertTrue(handler.require_private_request_target())
+
+        for host, allowed in (
+            ("127.0.0.1:3000", True),
+            ("localhost:3000", True),
+            ("[::1]:3000", True),
+            ("127.0.0.1:3103", True),
+            ("localhost:3103", True),
+            ("192.168.0.10:3000", False),
+            ("evil.example:3000", False),
+            ("127.0.0.1:3000, 127.0.0.1:3000", False),
+        ):
+            with self.subTest(loopback_host=host):
+                handler = self.handler(peer="127.0.0.1", local="127.0.0.1", host=host)
                 self.assertEqual(handler.require_private_request_target(), allowed)
 
     def test_forwarded_identity_and_host_headers_do_not_bypass_wifi_pairing(self) -> None:

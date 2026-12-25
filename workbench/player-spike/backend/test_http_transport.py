@@ -116,6 +116,21 @@ class _LoopbackServerFixture:
         return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
 
 
+class _SocketEndpointProxy:
+    """Delegate socket operations to a real socket while simulating local endpoint IP."""
+
+    def __init__(self, real_socket: socket.socket, local_ip: str) -> None:
+        self._socket = real_socket
+        self._local_ip = local_ip
+
+    def getsockname(self) -> tuple[str, int]:
+        _, port = self._socket.getsockname()
+        return (self._local_ip, port)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._socket, name)
+
+
 class HeaderHelperTests(unittest.TestCase):
     def test_accepts_gzip_parses_quality_values_and_wildcards(self) -> None:
         self.assertTrue(server.accepts_gzip("gzip, deflate, br"))
@@ -143,6 +158,36 @@ class HeaderHelperTests(unittest.TestCase):
         self.assertFalse(server.if_none_match_matches("", etag))
         self.assertFalse(server.if_none_match_matches(None, etag))
         self.assertFalse(server.if_none_match_matches('W/"1024-999999-gz"trailing', etag))
+
+    def test_parse_byte_range_handles_valid_invalid_and_ignored_headers(self) -> None:
+        self.assertEqual(server.parse_byte_range(None, 100), ("none", 0, -1))
+        self.assertEqual(server.parse_byte_range("", 100), ("none", 0, -1))
+        self.assertEqual(server.parse_byte_range("garbage", 100), ("none", 0, -1))
+        self.assertEqual(server.parse_byte_range("items=0-5", 100), ("none", 0, -1))
+        self.assertEqual(server.parse_byte_range("bytes=0-4, 10-14", 100), ("none", 0, -1))
+
+        self.assertEqual(server.parse_byte_range("bytes=0-9", 100), ("ok", 0, 9))
+        self.assertEqual(server.parse_byte_range("BYTES=10-19", 100), ("ok", 10, 19))
+        self.assertEqual(server.parse_byte_range("bytes=10-", 100), ("ok", 10, 99))
+        self.assertEqual(server.parse_byte_range("bytes=-10", 100), ("ok", 90, 99))
+        self.assertEqual(server.parse_byte_range("bytes=-500", 100), ("ok", 0, 99))
+        self.assertEqual(server.parse_byte_range("bytes=50-500", 100), ("ok", 50, 99))
+
+        for bad in (
+            "bytes=10-5",
+            "bytes=100-",
+            "bytes=100-150",
+            "bytes=-0",
+            "bytes=abc",
+            "bytes=-",
+            "bytes=",
+            "bytes=0-\u00b2",
+            "bytes=\u00b2-5",
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(server.parse_byte_range(bad, 100).status, "invalid")
+        self.assertEqual(server.parse_byte_range("bytes=0-0", 0).status, "invalid")
+        self.assertEqual(server.parse_byte_range("bytes=-10", 0).status, "invalid")
 
 
 class HttpTransportIntegrationTests(unittest.TestCase):
@@ -754,6 +799,7 @@ class HttpTransportIntegrationTests(unittest.TestCase):
             def setup(self) -> None:
                 super().setup()
                 self.client_address = ("192.168.0.88", self.client_address[1])
+                self.connection = _SocketEndpointProxy(self.connection, "192.168.0.10")
 
         lan_fixture = _LoopbackServerFixture(handler_cls=LanHandler)
         self.addCleanup(lan_fixture.stop)
@@ -773,19 +819,115 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         self.assertEqual((post_resp.getheader("Connection") or "").lower(), "close")
 
 
-class _SocketEndpointProxy:
-    """Delegate socket operations to a real socket while simulating local endpoint IP."""
+    def test_range_requests_on_library_pdf_support_206_416_head_precedence_and_streaming(self) -> None:
+        pdf_bytes = b"%PDF-1.4\n" + (b"0123456789ABCDEF" * 64)
+        total = len(pdf_bytes)
+        pdf_file = self.fixture.library / "synth-song-01" / "range-test.pdf"
+        pdf_file.write_bytes(pdf_bytes)
+        url = "/library/synth-song-01/range-test.pdf"
 
-    def __init__(self, real_socket: socket.socket, local_ip: str) -> None:
-        self._socket = real_socket
-        self._local_ip = local_ip
+        conn = self.fixture.connection()
+        self.addCleanup(conn.close)
 
-    def getsockname(self) -> tuple[str, int]:
-        _, port = self._socket.getsockname()
-        return (self._local_ip, port)
+        # Full GET advertises Accept-Ranges: bytes.
+        conn.request("GET", url)
+        r_full = conn.getresponse()
+        body_full = r_full.read()
+        self.assertEqual(r_full.status, 200)
+        self.assertEqual(r_full.getheader("Accept-Ranges"), "bytes")
+        self.assertEqual(int(r_full.getheader("Content-Length") or "0"), total)
+        self.assertEqual(body_full, pdf_bytes)
+        etag = r_full.getheader("ETag")
+        self.assertTrue(etag)
+        sock = conn.sock
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._socket, name)
+        # HEAD ignores Range and returns full Content-Length with empty body.
+        conn.request("HEAD", url, headers={"Range": "bytes=0-9"})
+        r_head = conn.getresponse()
+        self.assertEqual(r_head.status, 200)
+        self.assertEqual(r_head.read(), b"")
+        self.assertEqual(r_head.getheader("Accept-Ranges"), "bytes")
+        self.assertEqual(int(r_head.getheader("Content-Length") or "0"), total)
+        self.assertIs(conn.sock, sock)
+
+        # Valid closed, suffix, open-ended, and clamped ranges return 206.
+        for header, start, end in (
+            ("bytes=0-9", 0, 9),
+            ("bytes=-10", total - 10, total - 1),
+            ("bytes=10-", 10, total - 1),
+            ("bytes=0-99999999", 0, total - 1),
+        ):
+            with self.subTest(range_header=header):
+                conn.request("GET", url, headers={"Range": header})
+                resp = conn.getresponse()
+                data = resp.read()
+                self.assertEqual(resp.status, 206)
+                self.assertEqual(resp.getheader("Accept-Ranges"), "bytes")
+                self.assertEqual(resp.getheader("Content-Range"), f"bytes {start}-{end}/{total}")
+                self.assertEqual(resp.getheader("Content-Length"), str(end - start + 1))
+                self.assertEqual(resp.getheader("Cache-Control"), "private, no-cache")
+                self.assertEqual(resp.getheader("ETag"), etag)
+                self.assertEqual(data, pdf_bytes[start : end + 1])
+                self.assertIs(conn.sock, sock)
+
+        # Invalid ranges return 416 with Content-Range: bytes */total and preserve Keep-Alive.
+        for header in ("bytes=10-5", f"bytes={total}-", "bytes=-0", "bytes=garbage"):
+            with self.subTest(invalid_range=header):
+                conn.request("GET", url, headers={"Range": header})
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 416)
+                self.assertEqual(resp.read(), b"")
+                self.assertEqual(resp.getheader("Accept-Ranges"), "bytes")
+                self.assertEqual(resp.getheader("Content-Range"), f"bytes */{total}")
+                self.assertEqual(resp.getheader("Content-Length"), "0")
+                self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                self.assertIs(conn.sock, sock)
+
+        # Unknown unit, garbage, multi-range, and If-Range (weak ETag) return full 200.
+        for headers in (
+            {"Range": "items=0-5"},
+            {"Range": "garbage"},
+            {"Range": "bytes=0-4, 10-14"},
+            {"Range": "bytes=0-9", "If-Range": '"anything"'},
+        ):
+            with self.subTest(ignored_range=headers):
+                conn.request("GET", url, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(data, pdf_bytes)
+                self.assertIs(conn.sock, sock)
+
+        # Matching If-None-Match takes precedence over Range (RFC 9110 §13.2.2).
+        conn.request("GET", url, headers={"Range": "bytes=0-9", "If-None-Match": etag})
+        r304 = conn.getresponse()
+        self.assertEqual(r304.status, 304)
+        self.assertEqual(r304.read(), b"")
+        self.assertIs(conn.sock, sock)
+
+        # Streaming a small range slice of a large file stays bounded in memory.
+        big_pdf = self.fixture.library / "synth-song-01" / "range-big.pdf"
+        block = b"%PDF-1.4\n" + (b"Z" * 65527)
+        with big_pdf.open("wb") as handle:
+            for _ in range(160):  # 10 MB
+                handle.write(block)
+        gc.collect()
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before_current, _ = tracemalloc.get_traced_memory()
+            conn.request("GET", "/library/synth-song-01/range-big.pdf", headers={"Range": "bytes=1048576-1048639"})
+            r_slice = conn.getresponse()
+            slice_data = r_slice.read()
+            _, peak_memory = tracemalloc.get_traced_memory()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+        self.assertEqual(r_slice.status, 206)
+        self.assertEqual(len(slice_data), 64)
+        self.assertLess(peak_memory - before_current, 1024 * 1024)
 
 
 class SecurityBoundaryTransportTests(unittest.TestCase):
@@ -867,6 +1009,7 @@ class SecurityBoundaryTransportTests(unittest.TestCase):
             def setup(self) -> None:
                 super().setup()
                 self.client_address = ("192.168.0.88", self.client_address[1])
+                self.connection = _SocketEndpointProxy(self.connection, "192.168.0.10")
 
         fixture = _LoopbackServerFixture(handler_cls=LanSimulatedHandler)
         self.addCleanup(fixture.stop)
@@ -896,6 +1039,17 @@ class SecurityBoundaryTransportTests(unittest.TestCase):
                     self.assertIsNone(resp.getheader("ETag"))
                     if method == "HEAD":
                         self.assertEqual(body, b"")
+
+        # Unpaired LAN client sending Range never gets 206 or 416.
+        conn.request(
+            "GET",
+            "/library/private-song/score.musicxml",
+            headers={"Host": host, "Range": "bytes=0-9"},
+        )
+        range_resp = conn.getresponse()
+        range_resp.read()
+        self.assertEqual(range_resp.status, 401)
+        self.assertIsNone(range_resp.getheader("Content-Range"))
 
 
 if __name__ == "__main__":

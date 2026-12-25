@@ -428,7 +428,7 @@ class PairingTests(test_folders.FoldersTestCase):
         server._ACCESS_TOKEN = None  # what a restarted server knows: nothing until it reads the file
 
     def songs_status(self) -> tuple[int, Any]:
-        return self.request("GET", "/api/songs", headers=self.cookie)
+        return self.request("GET", "/api/songs", headers={**self.cookie, "Host": f"192.168.0.10:{self.port}"})
 
     def kept_copies(self) -> list[Path]:
         return sorted(self.root.glob("access-control.json.broken-*"))
@@ -438,7 +438,10 @@ class PairingTests(test_folders.FoldersTestCase):
             status, payload = self.songs_status()
             self.assertEqual(status, 503)
             self.assertIn("請稍後再試", payload["error"])
-            status, payload = self.request("POST", "/api/pair", {"code": server.PAIRING_CODE})
+            status, payload = self.request(
+                "POST", "/api/pair", {"code": server.PAIRING_CODE},
+                headers={"Host": f"192.168.0.10:{self.port}"},
+            )
             self.assertGreaterEqual(status, 400)
             self.assertIn("請稍後再試", payload["error"])
         self.assertEqual(self.token_file.read_bytes(), self.stored)
