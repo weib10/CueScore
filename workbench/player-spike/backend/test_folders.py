@@ -228,6 +228,28 @@ class FolderNameAndCreateTests(FoldersTestCase):
                 self.assertRegex(payload["error"], r"[一-鿿]")
         self.assertFalse(self.folders_path.exists())
 
+    def test_names_reject_combining_solidus_overlays_on_create(self) -> None:
+        overlay = "\u0338"  # COMBINING LONG SOLIDUS OVERLAY
+        brackets = ("<", ">", "\uFF1C", "\uFF1E", "\uFE64", "\uFE65")
+        cases = [f"資料夾{index}{bracket}{overlay}名稱" for index, bracket in enumerate(brackets)]
+        # NFKD also decomposes precomposed ≮ / ≯ into < / > plus the overlay.
+        cases.extend(("資料夾6\u226E名稱", "資料夾7\u226F名稱"))
+        for bad in cases:
+            with self.subTest(bad=bad):
+                status, payload = self.post("/api/folders/create", {"name": bad})
+                self.assertEqual(status, 400, payload)
+                self.assertEqual(payload["error"], "資料夾名稱不能包含 < 或 >")
+                self.assertRegex(payload["error"], r"[一-鿿]")
+        self.assertFalse(self.folders_path.exists())
+
+    def test_allowed_names_are_stored_unnormalized(self) -> None:
+        original = "Ｅｎｓｅｍｂｌｅ　Ａ"
+        status, payload = self.post("/api/folders/create", {"name": original})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["folders"][0]["name"], original)
+        self.assertEqual(self.stored()["folders"][0]["name"], original)
+        self.assertEqual(server.folder_name_key(original), "ensemble a")
+
     def test_names_must_be_unique_under_nfkc_and_casefold(self) -> None:
         self.create("Ensemble A")
         for clash in ("ensemble a", "ENSEMBLE A", "Ｅｎｓｅｍｂｌｅ　Ａ", "  Ensemble A  "):
@@ -284,6 +306,16 @@ class FolderRenameDeleteReorderTests(FoldersTestCase):
                 status, payload = self.post(f"/api/folders/{first}/rename", {"name": bad})
                 self.assertEqual(status, 400, payload)
                 self.assertIn("<", payload["error"])
+                self.assertRegex(payload["error"], r"[一-鿿]")
+        overlay = "\u0338"  # COMBINING LONG SOLIDUS OVERLAY
+        overlay_brackets = ("<", ">", "\uFF1C", "\uFF1E", "\uFE64", "\uFE65")
+        overlay_cases = [f"改名{index}{bracket}{overlay}" for index, bracket in enumerate(overlay_brackets)]
+        overlay_cases.extend(("改名6\u226E", "改名7\u226F"))
+        for bad in overlay_cases:
+            with self.subTest(bad=bad):
+                status, payload = self.post(f"/api/folders/{first}/rename", {"name": bad})
+                self.assertEqual(status, 400, payload)
+                self.assertEqual(payload["error"], "資料夾名稱不能包含 < 或 >")
                 self.assertRegex(payload["error"], r"[一-鿿]")
         status, payload = self.post("/api/folders/ffffffffffffffff/rename", {"name": "新名字"})
         self.assertEqual(status, 404)
