@@ -719,7 +719,10 @@ def clean_folder_name(value: Any) -> str:
         raise FolderError(f"資料夾名稱最多 {MAX_FOLDER_NAME_LENGTH} 個字")
     if any(unicodedata.category(char) == "Cc" for char in name):
         raise FolderError("資料夾名稱不能包含控制字元")
-    if "<" in name or ">" in name:
+    # NFKC folds fullwidth / small-form lookalikes (＜＞﹤﹥) onto ASCII < >,
+    # while leaving ordinary punctuation such as &, quotes, and 《》 unchanged.
+    normalized = unicodedata.normalize("NFKC", name)
+    if "<" in normalized or ">" in normalized:
         raise FolderError("資料夾名稱不能包含 < 或 >")
     return name
 
