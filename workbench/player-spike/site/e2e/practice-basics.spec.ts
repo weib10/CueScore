@@ -238,6 +238,68 @@ test("after a page was turned by hand, the score follows the music again at the 
   await expectPageImageLoaded(page, 2);
 });
 
+test("in whole-page mode, crossing to page 2 shows page 2 immediately without a loading stall on the first and second pass", async ({ page }) => {
+  const song = songWithPages(3);
+  await chooseWholePage(page, song);
+  let releasePage2!: () => void;
+  let markPage2Requested!: () => void;
+  const page2Requested = new Promise<void>((resolve) => { markPage2Requested = resolve; });
+  const page2Gate = new Promise<void>((resolve) => { releasePage2 = resolve; });
+  let page2Requests = 0;
+  await page.route(`**/library/${song.id}/pages/page-2.png`, async (route) => {
+    page2Requests += 1;
+    if (page2Requests === 1) {
+      markPage2Requested();
+      await page2Gate;
+    }
+    await route.continue();
+  });
+
+  await openSong(page, song);
+  const pager = page.getByRole("navigation", { name: "分頁切換" });
+  await expect(pager).toContainText("第 1 / 3 頁");
+
+  // Page 2 must start preloading in the background while still on page 1.
+  await page2Requested;
+  const page2Response = page.waitForResponse((response) => response.url().includes(`/library/${song.id}/pages/page-2.png`) && response.status() === 200);
+  releasePage2();
+  await page2Response;
+  await expect.poll(() => page.locator('.pdf-page[data-page="2"] img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  // Record whether .score-loading ever appears during either crossing.
+  await page.evaluate(() => {
+    (window as unknown as { __sawScoreLoading: boolean }).__sawScoreLoading = Boolean(document.querySelector(".score-loading"));
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".score-loading")) {
+        (window as unknown as { __sawScoreLoading: boolean }).__sawScoreLoading = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    (window as unknown as { __scoreLoadingObserver: MutationObserver }).__scoreLoadingObserver = observer;
+  });
+
+  // First crossing to page 2 (bar 9 starts at beat 32).
+  await timeline(page).fill("32");
+  await expect(pager).toContainText("第 2 / 3 頁");
+  await expectPageImageLoaded(page, 2);
+  await expect(barOnScore(page, 9)).toHaveClass(/is-current/);
+
+  // Repeat back to page 1 and cross to page 2 a second time.
+  await timeline(page).fill("0");
+  await expect(pager).toContainText("第 1 / 3 頁");
+  await timeline(page).fill("32");
+  await expect(pager).toContainText("第 2 / 3 頁");
+  await expectPageImageLoaded(page, 2);
+  await expect(barOnScore(page, 9)).toHaveClass(/is-current/);
+
+  const sawLoading = await page.evaluate(() => {
+    (window as unknown as { __scoreLoadingObserver: MutationObserver }).__scoreLoadingObserver.disconnect();
+    return (window as unknown as { __sawScoreLoading: boolean }).__sawScoreLoading;
+  });
+  expect(sawLoading, "loading placeholder should never appear when crossing to preloaded page 2").toBe(false);
+  expect(page2Requests, "page 2 should be fetched once by preload and reused").toBe(1);
+});
+
 test("the metronome that runs by itself changes speed while it runs", async ({ page }) => {
   await listen(page);
   await openSong(page, songWithPages(3));

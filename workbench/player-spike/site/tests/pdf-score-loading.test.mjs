@@ -190,15 +190,16 @@ test("3. page mode lazily mounts page 1 only, hides visited pages without unmoun
   initialImgs[0].props.onLoad();
   const p1LoadedTree = rerender(props);
   assert.equal(visiblePageSlots(p1LoadedTree).length, 1);
-  assert.equal(hiddenPageSlots(p1LoadedTree).length, 0);
+  assert.equal(hiddenPageSlots(p1LoadedTree).length, 1, "page 2 preloads in a hidden slot after page 1 loads");
+  assert.equal(findElement(p1LoadedTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount while viewing page 1");
   assert.ok(findByText(p1LoadedTree, "第 1 / 3 頁"));
 
-  // Flip to page 2 -> page 1 stays mounted & hidden, page 2 mounts, page 3 still unmounted.
+  // Flip to page 2 -> page 1 stays mounted & hidden, page 2 is visible, page 3 still unmounted.
   findElement(p1LoadedTree, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
   const p2LoadingTree = rerender(props);
   assert.ok(findByText(p2LoadingTree, "第 2 / 3 頁"));
-  assert.equal(pageSlots(p2LoadingTree).length, 2, "only visited pages 1 and 2 are mounted (not page 3)");
-  assert.equal(findElement(p2LoadingTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount before visited");
+  assert.equal(pageSlots(p2LoadingTree).length, 2, "only visited/preloaded pages 1 and 2 are mounted (not page 3)");
+  assert.equal(findElement(p2LoadingTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount before page 2 finishes loading");
   assert.equal(visiblePageSlots(p2LoadingTree).length, 1);
   assert.equal(hiddenPageSlots(p2LoadingTree).length, 1);
 
@@ -226,7 +227,7 @@ test("3. page mode lazily mounts page 1 only, hides visited pages without unmoun
   assert.equal(backP1Img.props.src, props.pageUrls[0]);
   assert.equal(backP1Img.key, page1Key, "page 1 <img> key must remain unchanged on return");
   assert.equal(backP1Img.props.ref, page1RefCb, "page 1 ref callback must stay referentially stable");
-  assert.equal(hiddenPageSlots(backToP1Tree).length, 1, "page 2 remains mounted in hidden slot");
+  assert.equal(hiddenPageSlots(backToP1Tree).length, 2, "page 2 and preloaded page 3 remain mounted in hidden slots");
 });
 
 test("4. page 2 load failure renders .score-error with retry and recovers without losing page 1", async () => {
@@ -380,4 +381,52 @@ test("6. continuous mode displays all pages visible, resets pageOverride, and pa
   assert.equal(pageSlots(songBTree).length, 1, "new song resets visitedPages to only active page");
   assert.ok(findElement(songBTree, (node) => hasClass(node, "score-loading")), "new song enters loading state");
   assert.equal(findElement(songBTree, (node) => node.type === "img").props.src, "/library/song-b/page-1.png");
+});
+
+test("7. page mode preloads the next page in a hidden slot after current page loads, so first crossing has no loading stall", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps();
+
+  // While page 1 is still loading, only page 1 is mounted (don't compete for bandwidth).
+  const p1Loading = rerender(props);
+  assert.equal(pageSlots(p1Loading).length, 1, "only page 1 mounts while page 1 is loading");
+
+  // Once page 1 finishes loading, page 2 is preloaded in a hidden slot (page 3 is NOT mounted yet).
+  findElement(p1Loading, (node) => node.type === "img" && node.props.src === props.pageUrls[0]).props.onLoad();
+  const p1Loaded = rerender(props);
+  assert.equal(visiblePageSlots(p1Loaded).length, 1, "only page 1 is visible");
+  assert.equal(hiddenPageSlots(p1Loaded).length, 1, "page 2 is preloaded in a hidden slot");
+  const preloadedP2Slot = hiddenPageSlots(p1Loaded)[0];
+  assert.equal(preloadedP2Slot.props.hidden, true);
+  assert.equal(preloadedP2Slot.props["aria-hidden"], true);
+  assert.equal(findElement(preloadedP2Slot, (node) => hasClass(node, "score-loading")), null, "hidden preload shows no spinner");
+  assert.equal(findElement(preloadedP2Slot, (node) => hasClass(node, "score-error")), null, "hidden preload shows no error");
+  const preloadedP2Img = findElement(preloadedP2Slot, (node) => node.type === "img");
+  assert.equal(preloadedP2Img.props.src, props.pageUrls[1]);
+  assert.equal(findElement(p1Loaded, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 is not preloaded while on page 1");
+
+  // Preloaded page 2 finishes loading in the background while still viewing page 1.
+  preloadedP2Img.props.onLoad();
+  const p2ReadyInBg = rerender(props);
+  assert.equal(visiblePageSlots(p2ReadyInBg).length, 1);
+  assert.equal(findElement(visiblePageSlots(p2ReadyInBg)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 1);
+
+  // First playback transition onto page 2 (m3): immediately visible with zero loading state,
+  // measure hotspot active, and page 3 now begins preloading hidden.
+  const firstVisitP2 = rerender(threePageProps({ currentMeasureId: "m3" }));
+  const visibleP2 = visiblePageSlots(firstVisitP2);
+  assert.equal(visibleP2.length, 1);
+  assert.equal(findElement(visibleP2[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 2);
+  assert.equal(findElement(firstVisitP2, (node) => hasClass(node, "score-loading")), null, "first transition to preloaded page 2 has no loading flash");
+  assert.ok(findElement(visibleP2[0], (node) => hasClass(node, "measure-hotspot") && node.props["data-measure-id"] === "m3" && hasClass(node, "is-current")), "page 2 current measure highlight is shown immediately");
+  const hiddenAfterP2 = hiddenPageSlots(firstVisitP2);
+  assert.equal(hiddenAfterP2.length, 2, "page 1 stays cached and page 3 preloads hidden");
+  assert.ok(findElement(firstVisitP2, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), "page 3 starts preloading once page 2 is active and loaded");
+
+  // Repeat back to page 1 (m1) and cross to page 2 (m3) a second time: still instant with zero loading.
+  const repeatP1 = rerender(threePageProps({ currentMeasureId: "m1" }));
+  assert.equal(findElement(repeatP1, (node) => hasClass(node, "score-loading")), null);
+  const secondVisitP2 = rerender(threePageProps({ currentMeasureId: "m3" }));
+  assert.equal(findElement(secondVisitP2, (node) => hasClass(node, "score-loading")), null);
+  assert.equal(findElement(visiblePageSlots(secondVisitP2)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 2);
 });

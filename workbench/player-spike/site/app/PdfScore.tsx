@@ -147,18 +147,29 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
     ? Math.max(0, Math.min(pageCount - 1, props.pageNumber - 1))
     : activePageIndex;
 
+  const effectiveStatuses: Record<number, PageLoadStatus> = prevPagesKey === pagesKey ? pageStatuses : {};
+  const effectiveRetryCounts: Record<number, number> = prevPagesKey === pagesKey ? retryCounts : {};
+  const currentPageStatus: PageLoadStatus = effectiveStatuses[currentPageIndex] ?? "loading";
+  // Preload the next page once the current one finishes loading so the first crossing has no stall.
+  const preloadPageIndex = props.pageNumber === undefined
+    && props.displayMode === "page"
+    && currentPageStatus === "loaded"
+    && currentPageIndex + 1 < pageCount
+    ? currentPageIndex + 1
+    : null;
+
   const effectiveVisitedPages = prevPagesKey === pagesKey
-    ? (visitedPages.includes(currentPageIndex)
-      ? visitedPages
-      : [...visitedPages, currentPageIndex].sort((a, b) => a - b))
+    ? (() => {
+      const missing = [currentPageIndex, preloadPageIndex].filter((index): index is number => (
+        index !== null && !visitedPages.includes(index)
+      ));
+      return missing.length ? [...visitedPages, ...missing].sort((a, b) => a - b) : visitedPages;
+    })()
     : [currentPageIndex];
 
   if (prevPagesKey === pagesKey && effectiveVisitedPages !== visitedPages) {
     setVisitedPages(effectiveVisitedPages);
   }
-
-  const effectiveStatuses: Record<number, PageLoadStatus> = prevPagesKey === pagesKey ? pageStatuses : {};
-  const effectiveRetryCounts: Record<number, number> = prevPagesKey === pagesKey ? retryCounts : {};
 
   const pages = props.pageNumber !== undefined
     ? [currentPageIndex]
@@ -166,7 +177,6 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
       ? effectiveVisitedPages
       : pageUrls.map((_, pageIndex) => pageIndex);
   const mountedPagesKey = pages.join(",");
-  const currentPageStatus: PageLoadStatus = effectiveStatuses[currentPageIndex] ?? "loading";
   // Stacked pages (fit width) start as placeholders and take their real height as they load, which moves
   // everything below them: the current bar is centred again each time another page settles.
   const settledPages = props.displayMode === "continuous"
