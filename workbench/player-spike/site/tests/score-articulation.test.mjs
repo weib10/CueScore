@@ -56,6 +56,26 @@ test("a dot does not shorten the strokes of a tremolo", () => {
   assert.deepEqual(strokes(dot), strokes(""));
 });
 
+test("a cello plucks from pizz. to arco, and no other instrument does", () => {
+  const cello = (...bars) => perform(bars, { manifest: { instrument: "cello" } }).partEvents.map(({ plucked }) => (plucked ? "p" : "b")).join("");
+  const [quarters, half] = [note("C", 4), note("C", 8)];
+  const four = quarters.repeat(4);
+  assert.equal(cello(bar + four), "bbbb");
+  // In the middle of a bar, over the bar lines, and back in the middle of a bar.
+  assert.equal(cello(bar + quarters + words("pizz.") + quarters.repeat(3), four, quarters.repeat(2) + words("arco") + half), "bppp" + "pppp" + "ppb");
+  // A repeat plays each bar the way it is printed, whatever came just before.
+  assert.equal(cello(bar + four, words("pizz.") + four + again, words("arco") + four), "bbbb" + "pppp" + "bbbb" + "pppp" + "bbbb");
+  // For both voices, also for the one that is written before the word.
+  const second = (step) => note(step, 8).replace("<voice>1<", "<voice>2<");
+  const back = "<backup><duration>16</duration></backup>";
+  const twoVoices = perform([bar + half + half + back + second("E") + words("pizz.") + second("E")], { manifest: { instrument: "cello" } });
+  assert.deepEqual(twoVoices.partEvents.map(({ startBeat, plucked }) => [startBeat, Boolean(plucked)]).sort(), [[0, false], [0, false], [2, true], [2, true]]);
+  for (const text of ["pizz.", "Pizz", "pizzicato", "f pizz.", "pizz. sempre"]) assert.equal(cello(bar + words(text) + four), "pppp", text);
+  for (const text of ["l.h. pizz.", "senza pizz.", "quasi pizz.", "pizza"]) assert.equal(cello(bar + words(text) + four), "bbbb", text);
+  for (const text of ["arco", "Arco.", "col arco", "mf arco"]) assert.equal(cello(bar + words("pizz.") + half + words(text) + half), "pb", text);
+  assert.ok(play(bar + words("pizz.") + four).partEvents.every((event) => !("plucked" in event)), "a clarinet has no strings");
+});
+
 test("the other parts of a full score play short notes too", () => {
   const data = perform([bar + note("C", 16)], { background: [{ name: "Flute", bars: [bar + marked("E", 4, dot) + note("G", 12)] }] });
   assert.deepEqual(data.backgroundEvents.map(({ durationBeats }) => near(durationBeats)), [.5, 2.88]);

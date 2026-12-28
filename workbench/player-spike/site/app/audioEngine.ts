@@ -5,7 +5,7 @@ import type { NoteEvent, TempoPoint } from "./testSong";
 type SampleBankId =
   | "clarinet" | "piccolo" | "flute" | "oboe" | "bassoon" | "sax"
   | "trumpet" | "horn" | "trombone" | "tuba"
-  | "electric-bass" | "electric-guitar" | "timpani" | "cello";
+  | "electric-bass" | "electric-guitar" | "timpani" | "cello" | "cello-pizz";
 
 type SampleBank = {
   url: string;
@@ -14,6 +14,8 @@ type SampleBank = {
   soundSeconds: number;
   /** A held note's loop, for samples made to loop: one start for all, and where each sample jumps back to it. */
   loop?: { startSeconds: number; endSeconds: readonly number[] };
+  /** A plucked note dies away by itself: it is never held longer than its sample. */
+  diesAway?: true;
   gain: number;
   cutoff: number;
   /** Seconds the note takes to reach full level, and to fade at its end (a slurred note uses its own short ones). */
@@ -30,7 +32,7 @@ const notes = (start: number, end: number, step = 4): number[] => {
 };
 
 const shortBank = (
-  slug: Exclude<SampleBankId, "clarinet" | "cello">,
+  slug: Exclude<SampleBankId, "clarinet" | "cello" | "cello-pizz">,
   start: number,
   end: number,
   gain: number,
@@ -88,6 +90,18 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
     attack: .012,
     release: .16,
   },
+  // The same cello, plucked (fixtures/build_cello_pizz_samples.py).
+  "cello-pizz": {
+    url: "/audio/instruments/cello-pizz.wav",
+    midiNotes: notes(36, 72, 3),
+    strideSeconds: 3,
+    soundSeconds: 2.8,
+    diesAway: true,
+    gain: 2.25,
+    cutoff: 9000,
+    attack: .002,
+    release: .2,
+  },
 };
 
 /**
@@ -100,7 +114,7 @@ function sampleBankFor(event: NoteEvent): SampleBankId | null {
   if (program === 72) return "clarinet";
   // Only as the song's own part: the other strings of a full score have no samples and play as
   // synthesized strings, which are much louder, so a sampled cello would be lost among them.
-  if (program === 43 && event.track === "part") return "cello";
+  if (program === 43 && event.track === "part") return event.plucked ? "cello-pizz" : "cello";
   if (program === 73) return "piccolo";
   if (program === 74) return "flute";
   if (program === 69) return "oboe";
@@ -737,10 +751,11 @@ export class PracticeAudioEngine {
     const playbackRate = 2 ** ((event.midi - sampleMidi) / 12);
     const sampleOffset = sampleIndex * definition.strideSeconds;
     const usableDuration = definition.soundSeconds / playbackRate;
+    const sounds = definition.diesAway ? Math.min(duration, usableDuration) : duration;
 
     source.buffer = buffer;
     source.playbackRate.setValueAtTime(playbackRate, when);
-    if (duration > usableDuration - .08) {
+    if (!definition.diesAway && duration > usableDuration - .08) {
       source.loop = true;
       if (definition.loop) {
         source.loopStart = sampleOffset + definition.loop.startSeconds;
@@ -764,13 +779,14 @@ export class PracticeAudioEngine {
     warmth.frequency.value = Math.min(definition.cutoff, definition.cutoff * .65 + event.midi * 28);
     warmth.Q.value = .3;
 
-    this.shapeNote(envelope.gain, event, when, duration, definition);
+    // A string that was plucked cannot grow louder: its loudness is the one it starts with.
+    this.shapeNote(envelope.gain, definition.diesAway ? { ...event, swell: undefined } : event, when, sounds, definition);
 
     source.connect(warmth);
     warmth.connect(envelope);
     this.connectWithStereoPlacement(envelope, output, event);
     source.start(when, sampleOffset);
-    source.stop(when + duration + .025);
+    source.stop(when + sounds + .025);
     this.trackNode(source);
     return true;
   }

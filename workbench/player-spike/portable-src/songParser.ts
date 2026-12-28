@@ -231,6 +231,8 @@ type ParsedNote = {
   onlyTimes?: OnlyTimes;
   /** Its head says that it is blown without a tone. */
   air?: true;
+  /** It stands under a pizz. */
+  plucked?: true;
   voice: string;
   staff: string;
   tieStart: boolean;
@@ -763,6 +765,7 @@ function parsePart(
   const openHairpins = new Map<string, { stop?: number }>();
   let measureAt = 0;
   let swings = false;
+  let plucked = false;
   let onlyTimes: { bar: number; offset: number; times: OnlyTimes } | undefined;
   let pageIndex = 0;
   let systemIndex = 0;
@@ -842,6 +845,8 @@ function parsePart(
       openGraces.delete(voiceKey);
     };
     let lastNoteStart = 0;
+    /** Where this bar changes between pizz. and arco. Both are for all voices, also for one that is read before them. */
+    const pluckChanges: Array<{ offset: number; on: boolean }> = [];
     /** The chord being read, and the marks on any of its notes. */
     let chordNotes: ParsedNote[] = [];
     let chordMarks = new Set<string>();
@@ -1097,6 +1102,7 @@ function parsePart(
           for (const word of scoreWords(printed)) {
             if (word.kind === "swell") loudnessMarks.push({ ...word, at: measureAt + offset });
             else if (word.kind === "swing") swings = word.on;
+            else if (word.kind === "plucked") pluckChanges.push({ offset, on: word.on });
             else if (word.kind === "onlyTimes") onlyTimes = { bar: sequenceIndex, offset, times: word };
             else if (word.kind === "everyTime") onlyTimes = undefined;
             else tempoMarks.push({ ...word, offset: "fromNextBar" in word ? Infinity : offset, printed });
@@ -1342,6 +1348,11 @@ function parsePart(
     }
     flushPendingGrace();
     for (const voiceKey of [...openGraces.keys()]) closeGraces(voiceKey, true);
+    pluckChanges.sort((a, b) => a.offset - b.offset);
+    for (const note of notes) {
+      if (pluckChanges.findLast(({ offset }) => offset < note.start + .001)?.on ?? plucked) note.plucked = true;
+    }
+    plucked = pluckChanges.at(-1)?.on ?? plucked;
     attrEvents.sort((a, b) => (a.beat - b.beat) || (a.order - b.order));
     for (let ei = 0; ei < attrEvents.length; ei += 1) {
       const ev = attrEvents[ei];
@@ -1824,6 +1835,7 @@ function appendNotes(
       ...(moments.length ? { swell: swellOf(moments, note.accent) } : {}),
       // On a string instrument such a head is a harmonic.
       ...(note.air && options.track === "part" && options.part.instrumentFamily === "woodwind" ? { air: note.air } : {}),
+      ...(note.plucked && options.track === "part" && options.part.instrumentFamily === "strings" ? { plucked: note.plucked } : {}),
       track: options.track,
       legato: note.slurred,
       ...(note.grace?.leadsTo !== undefined ? { leadsTo: options.baseBeat + note.grace.leadsTo * scale } : {}),

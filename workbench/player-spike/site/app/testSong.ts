@@ -20,6 +20,8 @@ export type NoteEvent = {
   swell?: Array<{ beat: number; velocity: number }>;
   /** Blown through the clarinet without a tone. */
   air?: true;
+  /** Pizzicato: the string is plucked, not bowed. */
+  plucked?: true;
   track: TrackName;
   /** A grace note: the beat of the note it leads to, just after it. */
   leadsTo?: number;

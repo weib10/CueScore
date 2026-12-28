@@ -29,7 +29,9 @@ export type ScoreWord =
   /** 2nd time only, tacet 1st time. */
   | { kind: "onlyTimes" } & OnlyTimes
   /** Both times, which ends it. */
-  | { kind: "everyTime" };
+  | { kind: "everyTime" }
+  /** Pizz., and arco, which ends it. */
+  | { kind: "plucked"; on: boolean };
 
 /** "no rit.", "senza cresc.", "not too fast": what they say does not happen. */
 const denied = /\b(?:no|not|non|senza|without|don.?t)(?: (?:too|so|tanto|troppo))* [a-z]+/g;
@@ -59,6 +61,9 @@ const speedingUp = /\b(?:accel(?:erando)?|stringendo)\b|(?<=\bpoco )string\b|^st
 const swinging = /(?<!\b16ths? )\b(?:swing|swung|shuffle)\b(?! (?:the )?16)/;
 // "Straight ahead" is a way to swing.
 const even = /\b(?:straight(?! mute| ahead)|even (?:8ths?|eighths?)|rock|latin|bossa|samba|funk|disco)\b/;
+
+// With the left hand it is that one note, between bowed ones.
+const pluckedOrBowed = /(?<!\b(?:l\. ?h\.|lh|left hand|quasi) )\b(?:(pizz(?:icato)?)|arco)\b/;
 
 const ordinals: Record<string, number | "last"> = { first: 1, second: 2, third: 3, last: "last" };
 const oneTime = "(?:\\d(?: ?(?:st|nd|rd|th))?|first|second|third|last|d\\. ?s\\.|ds)";
@@ -135,5 +140,7 @@ export function scoreWords(printed: string): ScoreWord[] {
   const onlyTimes = onlyTimesIn(text);
   if (onlyTimes) words.push({ kind: "onlyTimes", ...onlyTimes });
   else if (everyTime.test(text)) words.push({ kind: "everyTime" });
+  const plucked = pluckedOrBowed.exec(text);
+  if (plucked) words.push({ kind: "plucked", on: Boolean(plucked[1]) });
   return words;
 }

@@ -92,19 +92,22 @@ Dual licensed under the MIT license or GPLv3. Uses pako (MIT license).
 
 ## MuseScore MS Basic samples
 
-The WAV samples under `site/public/audio/`, except `instruments/cello-solo.wav`, are rendered from the MS Basic
+The WAV samples under `site/public/audio/`, except `instruments/cello-solo.wav`
+and `instruments/cello-pizz.wav`, are rendered from the MS Basic
 SoundFont distributed with MuseScore. They are covered by the MIT License and
 retain the copyright and permission notice in
 `site/public/audio/MS-Basic-LICENSE.md`.
 
 ## Karoryfer x bigcat cello samples
 
-`site/public/audio/instruments/cello-solo.wav` is built from the solo cello
-recordings of Karoryfer x bigcat cello by Karoryfer Lecolds and bigcat
-instruments, played by Kamila Borowiak:
+`site/public/audio/instruments/cello-solo.wav` (bowed) and `cello-pizz.wav`
+(plucked) are built from the solo cello recordings of Karoryfer x bigcat cello
+by Karoryfer Lecolds and bigcat instruments, played by Kamila Borowiak:
 <https://github.com/sfzinstruments/karoryfer-bigcat.cello>. The library is
 dedicated to the public domain under CC0 1.0. The recordings were tuned,
-levelled and looped by `workbench/player-spike/fixtures/build_cello_samples.py`.
+levelled and, when bowed, looped by
+`workbench/player-spike/fixtures/build_cello_samples.py` and
+`build_cello_pizz_samples.py`.
 
 ## JavaScript dependencies
 

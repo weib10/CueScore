@@ -208,8 +208,8 @@ function createAudioHarness({
         started: false,
         immediateStopCalls: 0,
         connect() {},
-        start(when, offset) { this.started = true; this.startOffset = offset; },
-        stop(when) { if (when === undefined) this.immediateStopCalls += 1; },
+        start(when, offset) { this.started = true; this.startTime = when; this.startOffset = offset; },
+        stop(when) { if (when === undefined) this.immediateStopCalls += 1; else this.stopTime = when; },
         addEventListener() {},
       };
       this.bufferSources.push(source);
@@ -909,6 +909,69 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
   }
   const spread = Math.max(...levels) - Math.min(...levels);
   assert.ok(spread < 2, `held notes are within ${spread.toFixed(1)} dB of each other`);
+  audio.disposeSharedAudioEngine();
+});
+
+test("plucked cello notes: in tune, even, and they die away instead of being held", async () => {
+  const wav = await readFile(new URL("../public/audio/instruments/cello-pizz.wav", import.meta.url));
+  const sampleRate = wav.readUInt32LE(24);
+  const dataStart = wav.indexOf("data") + 8;
+  const read = (from, seconds) => {
+    const first = Math.round(from * sampleRate);
+    return Array.from({ length: Math.round(seconds * sampleRate) }, (_, index) => wav.readInt16LE(dataStart + (first + index) * 2) / 32768);
+  };
+  const level = (samples) => 10 * Math.log10(samples.reduce((sum, value) => sum + value * value, 0) / samples.length + 1e-12);
+  /** How strongly the samples hold this frequency. */
+  const strength = (samples, frequency) => {
+    let [re, im] = [0, 0];
+    samples.forEach((value, index) => {
+      const angle = 2 * Math.PI * frequency * index / sampleRate;
+      const windowed = value * Math.sin(Math.PI * index / samples.length) ** 2;
+      re += windowed * Math.cos(angle);
+      im += windowed * Math.sin(angle);
+    });
+    return Math.hypot(re, im);
+  };
+
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const noteOf = (midi, durationBeats, more) => (
+    { startBeat: 0, durationBeats, midi, velocity: .8, track: "part", midiProgram: 43, instrumentFamily: "strings", ...more }
+  );
+  const play = async (note) => {
+    await engine.prepare([note]);
+    const before = harness.contexts[0].bufferSources.length;
+    await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: note.durationBeats, events: [note] });
+    engine.stop();
+    return harness.contexts[0].bufferSources[before];
+  };
+
+  const levels = [];
+  for (let midi = 36; midi <= 81; midi += 1) {
+    const held = await play(noteOf(midi, 12, { plucked: true }));
+    assert.equal(held.loop, false, `MIDI ${midi}: a plucked note is never held`);
+    const rate = held.playbackRate.value;
+    // It must end inside its own slot: the next one is another note.
+    assert.ok(held.stopTime - held.startTime < 3 / rate, `MIDI ${midi} stops before the next sample`);
+    const [pluck, ringing] = [read(held.startOffset, .2), read(held.startOffset + .05, .5)];
+    levels.push(level(pluck));
+    assert.ok(level(read(held.startOffset, .03)) > level(pluck) - 6, `MIDI ${midi} starts with the pluck`);
+    assert.ok(level(read(held.startOffset + 2.79, .2)) < -70, `MIDI ${midi} has died away`);
+    const frequency = 440 * 2 ** ((midi - 69) / 12) / rate;
+    const inTune = [1, 2, 3].reduce((sum, harmonic) => sum + strength(ringing, frequency * harmonic), 0);
+    for (const cents of [-50, 50]) {
+      const off = [1, 2, 3].reduce((sum, harmonic) => sum + strength(ringing, frequency * harmonic * 2 ** (cents / 1200)), 0);
+      assert.ok(inTune > off, `MIDI ${midi} is nearer to its own pitch than to one ${cents} cents away`);
+    }
+  }
+  const spread = Math.max(...levels) - Math.min(...levels);
+  assert.ok(spread < 2, `plucked notes are within ${spread.toFixed(1)} dB of each other`);
+
+  const urls = harness.fetchCalls.map((call) => call.url);
+  assert.deepEqual(urls, ["/audio/instruments/cello-pizz.wav"], "only plucked notes: the bowed samples are not loaded");
+  assert.equal((await play(noteOf(48, 12))).loop, true, "a bowed note is still held");
+  assert.equal(harness.fetchCalls.length, 2);
   audio.disposeSharedAudioEngine();
 });
 
