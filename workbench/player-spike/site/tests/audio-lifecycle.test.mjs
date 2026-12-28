@@ -707,7 +707,7 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
   const elapsedMs = Date.now() - startMs;
   assert.ok(elapsedMs < 1000, `preload should resolve quickly after 50ms timeout (took ${elapsedMs}ms)`);
   assert.equal(engine.isPrepared(makeSongData("timeout-direct").partEvents), false, "timed-out bank is not marked prepared");
-  assert.equal(directHarness.decodeCalls.length, 1);
+  assert.equal(directHarness.decodeCalls.length, 2, "the other clarinet sound is tried too");
 
   // Playing right after decode timeout must immediately fall back to synth without re-stalling on decodeAudioData.
   await engine.play({
@@ -717,7 +717,7 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
     stopBeat: 4,
     events: [makeSongData("timeout-direct").partEvents[0]],
   });
-  assert.equal(directHarness.decodeCalls.length, 1, "play immediately after failed preload uses synth fallback without stalling again");
+  assert.equal(directHarness.decodeCalls.length, 2, "play immediately after failed preload uses synth fallback without stalling again");
   assert.equal(directHarness.contexts[0].oscillators.length, 1, "synth fallback must schedule oscillator note");
   assert.ok(directHarness.contexts[0].oscillators[0].periodicWave, "clarinet fallback uses periodicWave");
   assert.equal(directHarness.contexts[0].bufferSources.length, 0);
@@ -727,7 +727,7 @@ test("decodeAudioData timeout prevents hanging spinner and falls back to synth p
   hangDecode = false;
   await engine.prepare([makeSongData("timeout-direct").partEvents[0]]);
   assert.equal(engine.isPrepared(makeSongData("timeout-direct").partEvents), true);
-  assert.equal(directHarness.decodeCalls.length, 2);
+  assert.equal(directHarness.decodeCalls.length, 3);
   await engine.play({
     bpm: 100,
     speed: 1,
@@ -964,6 +964,46 @@ test("the recorded clarinet: only for clarinets, the old one plays on until it i
   offline.setClarinetVoice("recorded");
   await offline.prepare([clarinet]);
   assert.deepEqual(await soundsOf(offline, [clarinet]), ["clarinet-sprite.wav"], "not a synthesizer");
+  audio.disposeSharedAudioEngine();
+
+  const fresh = audio.getSharedAudioEngine();
+  await fresh.preload([clarinet]);
+  assert.deepEqual(await soundsOf(fresh, [clarinet]), ["clarinet-sprite.wav"], "the old one is fetched when the recorded one fails at the first visit");
+  audio.disposeSharedAudioEngine();
+});
+
+test("the metronome turned on while the other clarinet sound loads stays on when it arrives", async () => {
+  let arrive = null;
+  const harness = createAudioHarness({
+    fetchImpl: async (url) => {
+      if (url.endsWith("clarinet-sprite.wav")) await new Promise((resolve) => { arrive = resolve; });
+      return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(16) };
+    },
+  });
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const player = session.mount({ data: makeSongData("switch-volumes") });
+  await flushMicrotasks();
+  const press = (matches) => findElement(player.rerender(), (node) => node.type === "button" && matches(node)).props.onClick();
+  const labelled = (text) => (node) => node.props["aria-pressed"] !== undefined
+    && findElement(node, (inside) => inside.type === "span" && inside.props.children === text);
+  press((node) => node.props["aria-label"] === "播放樂譜");
+  await flushMicrotasks();
+  const engine = audio.getSharedAudioEngine();
+  const set = [];
+  const setVolumes = engine.setVolumes.bind(engine);
+  engine.setVolumes = (...volumes) => { set.push(volumes); setVolumes(...volumes); };
+  press(labelled("真人錄音音色"));
+  await flushMicrotasks();
+  press(labelled("跟譜打拍"));
+  player.rerender();
+  assert.equal(set.at(-1)[2], 1);
+  const before = set.length;
+  arrive();
+  await flushMicrotasks();
+  assert.ok(set.length > before, "the loaded sound has started");
+  assert.equal(set.at(-1)[2], 1, "the metronome is still on");
+  player.unmount();
   audio.disposeSharedAudioEngine();
 });
 

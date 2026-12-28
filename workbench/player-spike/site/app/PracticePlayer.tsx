@@ -575,6 +575,12 @@ export function PracticePlayer({
 
   const [clarinetVoice, setClarinetVoice] = useState<ClarinetVoice>(readClarinetVoice);
 
+  // Samples can take a while to load, and the volumes may change meanwhile: what waits for them reads this.
+  const volumesRef = useRef({ part: partVolume, background: backgroundVolume, metronome: metronomeOn ? 1 : 0 });
+  useEffect(() => {
+    volumesRef.current = { part: partVolume, background: backgroundVolume, metronome: metronomeOn ? 1 : 0 };
+  }, [partVolume, backgroundVolume, metronomeOn]);
+
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
@@ -587,10 +593,11 @@ export function PracticePlayer({
     } finally {
       if (downloading) { audioLoadingRef.current = false; setAudioLoading(false); }
     }
-    engine.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
+    const { part, background, metronome } = volumesRef.current;
+    engine.setVolumes(part, background, metronome);
     setAudioReady(true);
     return engine;
-  }, [allEvents, partVolume, backgroundVolume, metronomeOn]);
+  }, [allEvents]);
 
   useEffect(() => {
     // Warm the instrument samples while the score is being read, so the first
@@ -637,7 +644,6 @@ export function PracticePlayer({
     if (request !== scorePlayRequest.current) return false;
     const { start, end } = loopRef.current;
     const loop = start !== null && end !== null ? { startBeat: start, endBeat: end } : null;
-    engine.setVolumes(partVolume, backgroundVolume, metronomeOn ? 1 : 0);
     await engine.play({
       bpm: song.bpm,
       speed: nextSpeed,
@@ -648,7 +654,7 @@ export function PracticePlayer({
       tempoMap: song.tempoMap,
     });
     return request === scorePlayRequest.current;
-  }, [allEvents, backgroundVolume, partVolume, ensureEngine, metronomeOn, song.bpm, song.tempoMap, song.totalBeats]);
+  }, [allEvents, ensureEngine, song.bpm, song.tempoMap, song.totalBeats]);
 
   const animate = useCallback(function tick() {
     const engine = engineRef.current;

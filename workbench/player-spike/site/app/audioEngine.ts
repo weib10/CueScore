@@ -149,6 +149,7 @@ function sampleBankFor(event: NoteEvent): SampleBankId | null {
 }
 
 const isClarinet = (bank: SampleBankId | null): boolean => bank === "clarinet" || bank === "clarinet-recorded";
+const otherClarinet = (bank: SampleBankId): SampleBankId => bank === "clarinet" ? "clarinet-recorded" : "clarinet";
 
 /** Air blown through the clarinet: noise around this pitch, as loud to the ear as a tone of the same velocity. */
 const air = { frequency: 1700, q: .6, gain: .35, sampleRate: 22050, seconds: 2 };
@@ -253,7 +254,7 @@ export class PracticeAudioEngine {
   private playableBank(event: NoteEvent): SampleBankId | null {
     const wanted = this.wantedBank(event);
     if (!wanted || !isClarinet(wanted) || this.sampleBuffers.has(wanted)) return wanted;
-    const other = wanted === "clarinet" ? "clarinet-recorded" : "clarinet";
+    const other = otherClarinet(wanted);
     return this.sampleBuffers.has(other) ? other : wanted;
   }
 
@@ -335,7 +336,10 @@ export class PracticeAudioEngine {
   }
 
   private async loadRequestedBanks(events: NoteEvent[], retryFailed: boolean): Promise<void> {
-    await Promise.all(Array.from(this.requestedBanks(events), (bank) => this.loadSampleBank(bank, retryFailed)));
+    await Promise.all(Array.from(this.requestedBanks(events), async (bank) => {
+      await this.loadSampleBank(bank, retryFailed);
+      if (isClarinet(bank) && this.failedBanks.has(bank)) await this.loadSampleBank(otherClarinet(bank), retryFailed);
+    }));
   }
 
   private ensureContext(): void {
