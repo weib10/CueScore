@@ -70,6 +70,13 @@ test("a cello plucks from pizz. to arco, and no other instrument does", () => {
   const back = "<backup><duration>16</duration></backup>";
   const twoVoices = perform([bar + half + half + back + second("E") + words("pizz.") + second("E")], { manifest: { instrument: "cello" } });
   assert.deepEqual(twoVoices.partEvents.map(({ startBeat, plucked }) => [startBeat, Boolean(plucked)]).sort(), [[0, false], [0, false], [2, true], [2, true]]);
+  // One that names its voice is for that voice only: the other one goes on with the bow. An arco without a voice ends it.
+  const lower = words("pizz.").replace("</direction>", "<voice>2</voice></direction>");
+  const divided = half + half + back + second("E") + second("E");
+  const byVoice = perform([bar + lower + divided, divided, words("arco") + divided], { manifest: { instrument: "cello" } }).partEvents;
+  for (const [midi, played] of [[60, "bbbbbb"], [64, "ppppbb"]]) {
+    assert.equal(byVoice.filter((event) => event.midi === midi).map(({ plucked }) => (plucked ? "p" : "b")).join(""), played);
+  }
   for (const text of ["pizz.", "Pizz", "pizzicato", "f pizz.", "pizz. sempre"]) assert.equal(cello(bar + words(text) + four), "pppp", text);
   for (const text of ["l.h. pizz.", "senza pizz.", "quasi pizz.", "pizza"]) assert.equal(cello(bar + words(text) + four), "bbbb", text);
   for (const text of ["arco", "Arco.", "col arco", "mf arco"]) assert.equal(cello(bar + words("pizz.") + half + words(text) + half), "pb", text);

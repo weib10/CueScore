@@ -765,7 +765,8 @@ function parsePart(
   const openHairpins = new Map<string, { stop?: number }>();
   let measureAt = 0;
   let swings = false;
-  let plucked = false;
+  /** The voices under a pizz., and whether those that no pizz. or arco names are. */
+  let plucked = { others: false, voices: new Map<string, boolean>() };
   let onlyTimes: { bar: number; offset: number; times: OnlyTimes } | undefined;
   let pageIndex = 0;
   let systemIndex = 0;
@@ -845,8 +846,8 @@ function parsePart(
       openGraces.delete(voiceKey);
     };
     let lastNoteStart = 0;
-    /** Where this bar changes between pizz. and arco. Both are for all voices, also for one that is read before them. */
-    const pluckChanges: Array<{ offset: number; on: boolean }> = [];
+    /** Where this bar changes between pizz. and arco: in one voice, or in all, also in one that is read before them. */
+    const pluckChanges: Array<{ offset: number; on: boolean; voice?: string }> = [];
     /** The chord being read, and the marks on any of its notes. */
     let chordNotes: ParsedNote[] = [];
     let chordMarks = new Set<string>();
@@ -1102,7 +1103,7 @@ function parsePart(
           for (const word of scoreWords(printed)) {
             if (word.kind === "swell") loudnessMarks.push({ ...word, at: measureAt + offset });
             else if (word.kind === "swing") swings = word.on;
-            else if (word.kind === "plucked") pluckChanges.push({ offset, on: word.on });
+            else if (word.kind === "plucked") pluckChanges.push({ offset, on: word.on, voice: childText(item, "voice") || undefined });
             else if (word.kind === "onlyTimes") onlyTimes = { bar: sequenceIndex, offset, times: word };
             else if (word.kind === "everyTime") onlyTimes = undefined;
             else tempoMarks.push({ ...word, offset: "fromNextBar" in word ? Infinity : offset, printed });
@@ -1350,9 +1351,13 @@ function parsePart(
     for (const voiceKey of [...openGraces.keys()]) closeGraces(voiceKey, true);
     pluckChanges.sort((a, b) => a.offset - b.offset);
     for (const note of notes) {
-      if (pluckChanges.findLast(({ offset }) => offset < note.start + .001)?.on ?? plucked) note.plucked = true;
+      const change = pluckChanges.findLast(({ offset, voice }) => offset < note.start + .001 && (!voice || voice === note.voice));
+      if (change?.on ?? plucked.voices.get(note.voice) ?? plucked.others) note.plucked = true;
     }
-    plucked = pluckChanges.at(-1)?.on ?? plucked;
+    for (const { on, voice } of pluckChanges) {
+      if (voice) plucked.voices.set(voice, on);
+      else plucked = { others: on, voices: new Map() };
+    }
     attrEvents.sort((a, b) => (a.beat - b.beat) || (a.order - b.order));
     for (let ei = 0; ei < attrEvents.length; ei += 1) {
       const ev = attrEvents[ei];
