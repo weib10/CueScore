@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import cgi
 import concurrent.futures
+import contextlib
 import functools
+import glob
 import gzip
 import hashlib
 import hmac
@@ -63,6 +65,7 @@ DELETED_SONG_FOLDER = re.compile(r"\.deleting-.+-[0-9a-f]{32}")
 SONG_IN_USE_MESSAGE = "這首曲目的檔案正在使用中（可能有裝置正在開啟它），請稍後再刪除"
 SONG_YOUTUBE_SAVE_FAILED_MESSAGE = "無法更新這首曲目的 YouTube 配對，曲目沒有刪除，請稍後再試"
 BUILD_INFO_FILE = ROOT / "build-info.json"
+OPENINGS = ROOT / "cache" / "song-openings"
 PRACTICE_STATUSES = ("practicing", "todo", "archived")
 DEFAULT_PRACTICE_STATUS = "todo"
 SONG_STATUSES = ("queued", "rendering", "recognizing", "review", "confirmed", "cancelled", "error")
@@ -5473,6 +5476,7 @@ def delete_song(project: Path) -> None:
         # The song is gone; a leftover assignment is filtered on read and
         # reset when the same PDF is imported again.
         pass
+    forget_openings(song_id)
     for folder in (renamed, *leftovers):
         discard_deleted_song_folder(folder)
 
@@ -5536,6 +5540,98 @@ def song_manifest_paths() -> list[Path]:
     return [path for path in LIBRARY.glob("*/manifest.json") if is_song_folder_name(path.parent.name)]
 
 
+# ---------------------------------------------------------------------------
+# The picture on a song's card: the opening staves of its page 1, drawn by song_opening.py and kept in
+# OPENINGS, never in the library.  Its name holds the version of the page it was cut from, and so does its
+# URL: a page that changes gets a new URL, so a browser may keep a picture for good.
+# ---------------------------------------------------------------------------
+OPENING_LOCK = threading.Lock()  # they are drawn one at a time
+UNDRAWABLE_OPENINGS: set[str] = set()  # names that failed, not tried again until the server restarts
+
+
+def opening_source(project: Path, manifest: dict[str, Any]) -> tuple[Path, str] | None:
+    """Page 1 of a song and the version of its card picture, or None for a song without a page."""
+    from_manifest = manifest.get("pageUrls") or []
+    if not from_manifest:
+        return None
+    try:
+        page = (project / from_manifest[0]).resolve()
+        if not page.is_relative_to(project.resolve()):
+            return None
+        found = page.stat()
+    except (OSError, ValueError):
+        return None
+    try:
+        import song_opening
+    except ImportError:  # an environment without Pillow: cards without a picture
+        return None
+    version = f"{song_opening.RECIPE}-{found.st_mtime_ns}-{found.st_size}"
+    return page, hashlib.sha256(version.encode()).hexdigest()[:12]
+
+
+def opening_url(project: Path, manifest: dict[str, Any]) -> str | None:
+    source = opening_source(project, manifest)
+    return f"/api/songs/{urllib.parse.quote(project.name)}/opening?v={source[1]}" if source else None
+
+
+def forget_openings(song_id: str, keep: Path | None = None) -> None:
+    for old in OPENINGS.glob(f"{glob.escape(song_id)}-*.webp"):
+        if old != keep and old.stem.rpartition("-")[0] == song_id:
+            with contextlib.suppress(OSError):
+                old.unlink()
+
+
+def song_opening_file(project: Path) -> tuple[Path, str] | None:
+    """The song's card picture, drawn now if there is none yet, and its version."""
+    with MANIFEST_LOCK:
+        source = opening_source(project, normalize_manifest(project, load_manifest(project)))
+    if source is None:
+        return None
+    page, version = source
+    target = OPENINGS / f"{project.name}-{version}.webp"
+    if target.is_file():
+        return target, version
+    with OPENING_LOCK:
+        if target.is_file():  # drawn while this request waited
+            return target, version
+        if target.name in UNDRAWABLE_OPENINGS:
+            return None
+        try:
+            # A delete renames the song's folder under this lock, and Windows refuses that while a page is open.
+            with MANIFEST_LOCK:
+                page_png = page.read_bytes()
+        except OSError:
+            return None
+        import song_opening
+        try:
+            picture = song_opening.draw_opening(page_png)
+        except Exception as error:  # whatever is wrong with one page, its card only lacks a picture
+            print(f"card picture of {project.name} not drawn: {error!r}", flush=True)
+            UNDRAWABLE_OPENINGS.add(target.name)
+            return None
+        OPENINGS.mkdir(parents=True, exist_ok=True)
+        partial = target.with_suffix(".partial")
+        partial.write_bytes(picture)
+        os.replace(partial, target)
+        forget_openings(project.name, keep=target)
+        return target, version
+
+
+def draw_missing_openings() -> None:
+    """Draw every card picture that is not there yet, and drop those of songs that are gone. Runs once, in the background."""
+    projects = [path.parent for path in song_manifest_paths()]
+    kept = {project.name for project in projects}
+    for old in OPENINGS.glob("*.webp"):
+        if old.stem.rpartition("-")[0] not in kept:
+            with contextlib.suppress(OSError):
+                old.unlink()
+    for project in projects:
+        try:
+            song_opening_file(project)
+        except Exception as error:  # deleted meanwhile, or its manifest cannot be read
+            print(f"card picture of {project.name} skipped: {error!r}", flush=True)
+
+
 TITLE_FIELD = re.compile(rb'"title"\s*:\s*("(?:[^"\\]|\\.)*")')
 
 
@@ -5582,7 +5678,8 @@ def list_songs() -> tuple[list[dict[str, Any]], str | None]:
     for manifest_path in song_manifest_paths():
         project = manifest_path.parent
         try:
-            songs.append(refresh_derived_assets(project))
+            song = refresh_derived_assets(project)
+            songs.append({**song, "openingUrl": opening_url(project, song)})
         except FileNotFoundError:
             continue  # deleted while the others were being read
         except Exception as error:
@@ -6242,6 +6339,30 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             head_only=head_only,
         )
 
+    def _serve_opening(self, parsed: urllib.parse.ParseResult, *, head_only: bool) -> None:
+        if not self.require_library_access():
+            return
+        song_id = urllib.parse.unquote(parsed.path.split("/")[3])
+        project = LIBRARY / song_id
+        found = None
+        if is_song_folder_name(song_id) and (project / "manifest.json").is_file():
+            try:
+                found = song_opening_file(project)
+            except (OSError, ValueError) as error:
+                print(f"card picture of {song_id} not served: {error!r}", flush=True)
+        if found is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        target, version = found
+        asked = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+        self._serve_file(
+            target,
+            mime="image/webp",
+            cache_control="private, max-age=31536000, immutable" if asked == version else "private, no-cache",
+            allow_etag=True,
+            head_only=head_only,
+        )
+
     def _serve_static_path(self, parsed: urllib.parse.ParseResult, *, head_only: bool) -> None:
         site_root = Path(getattr(self, "directory", str(SITE))).resolve()
         unquoted = urllib.parse.unquote(parsed.path or "/")
@@ -6341,6 +6462,9 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             if folders_error:
                 payload["foldersError"] = folders_error
             self.json_response(payload)
+            return
+        if re.fullmatch(r"/api/songs/[^/]+/opening", parsed.path):
+            self._serve_opening(parsed, head_only=head_only)
             return
         if parsed.path.startswith("/library/"):
             self._serve_library_path(parsed.path, head_only=head_only)
@@ -6842,6 +6966,7 @@ def main() -> None:
     sweep_deleted_songs()
     recover_interrupted_jobs()
     server = ThreadingHTTPServer((HOST, PORT), PracticeHandler)
+    threading.Thread(target=draw_missing_openings, daemon=True).start()
     print(f"{APP_NAME}：http://127.0.0.1:{PORT}/", flush=True)
     ipad_url = ipad_access_url(PORT)
     if ipad_url:
