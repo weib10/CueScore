@@ -87,24 +87,27 @@
   .song-tile .song-row-more:not(:disabled):hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 }
 
-/* Night, not the day turned down: the notes are what glows. */
+/* Muted skies with a warm horizon and a common ink colour across cards. */
 :root[data-theme="dark"] .song-tile {
-  --card: color-mix(in srgb, var(--night) 45%, #152127);
-  --small-text: var(--glow);
-  color: #fff7e9; box-shadow: 0 6px 16px -6px #0008;
+  --card: color-mix(in srgb, var(--night) 21%, #24282e);
+  --small-text: color-mix(in srgb, var(--glow) 22%, #b4b5b5);
+  color: #eeeae2; box-shadow: 0 4px 12px -5px #0006;
 }
 :root[data-theme="dark"] .song-scene {
-  color: var(--night);
+  --zenith: color-mix(in srgb, var(--night) 54%, #353942);
+  --horizon: color-mix(in srgb, var(--dusk) 62%, #88817c);
+  color: color-mix(in srgb, var(--night) 32%, #111721);
   background:
-    radial-gradient(ellipse at var(--light) 83%, var(--dusk), transparent 64%),
-    linear-gradient(165deg, var(--night) 23%, color-mix(in srgb, var(--night) 48%, var(--dusk)));
+    radial-gradient(ellipse at var(--light) 86%, color-mix(in srgb, var(--horizon) 79%, #f4d4ab), transparent 59%),
+    linear-gradient(168deg, var(--zenith) 15%, var(--horizon) 106%);
+  -webkit-mask-image: linear-gradient(#000 78%, #000e 84%, #0003 95%, transparent 99%);
+  mask-image: linear-gradient(#000 78%, #000e 84%, #0003 95%, transparent 99%);
 }
-/* The moon stays dim: notes printed across a bright one could not be read. */
-:root[data-theme="dark"] .song-scene-orb { fill: color-mix(in srgb, var(--glow) 38%, #fff5db); opacity: .15; filter: drop-shadow(0 0 14px var(--glow)); }
-:root[data-theme="dark"] .song-scene-stars { display: inline; fill: #fff9e3; opacity: .8; }
-:root[data-theme="dark"] .song-scene-notes { background: #000; mix-blend-mode: screen; }
+:root[data-theme="dark"] .song-scene-orb { fill: #ffe7bf; opacity: .32; filter: drop-shadow(0 0 13px #ffdfad99); }
+:root[data-theme="dark"] .song-scene-stars { display: inline; fill: #fff9e3; opacity: .55; }
+:root[data-theme="dark"] .song-scene-notes { background: #000; mix-blend-mode: screen; opacity: .91; }
 :root[data-theme="dark"] .song-scene-notes img { filter: invert(1); }
-:root[data-theme="dark"] .song-scene-notes::before { background: var(--glow); mix-blend-mode: multiply; }
+:root[data-theme="dark"] .song-scene-notes::before { background: #e1dcd1; mix-blend-mode: multiply; }
 :root[data-theme="dark"] .song-scene-notes::after { background: linear-gradient(90deg, transparent 69%, #0003 78%, #000 95%); }
 :root[data-theme="dark"] .song-tile .song-row-open:not(:focus-visible)::after { box-shadow: inset 0 0 0 1px #ffffff1c; }
 @media (hover: hover) {

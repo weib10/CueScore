@@ -1,3 +1,22 @@
+/* Resolve the shared colour aliases at the root only while the library is mounted. */
+:root[data-theme="dark"]:has(.library-app) {
+  --dark-background: #15191e;
+  --dark-panel: #1c2127;
+  --dark-control: #262c33;
+  --dark-border: #394149;
+  --dark-ink: #e8e6e1;
+  --dark-muted: #adb6c0;
+  --dark-accent: #79c9bc;
+  --dark-accent-text: #a9e0d6;
+  --dark-selected: #29433f;
+  --dark-info-surface: #243735;
+  --dark-archived-surface: #191e24;
+}
+:root[data-theme="dark"] .library-app .segmented button.active {
+  background: #3b4c52; color: #d1f3ec; box-shadow: inset 0 0 0 1px #b8fff41f, 0 1px 4px #0003;
+}
+:root[data-theme="dark"] .library-app input::placeholder { color: #a3adb7; opacity: 1; }
+
 .library-app { min-height: 100vh; display: flex; flex-direction: column; background: linear-gradient(145deg, var(--dark-background, #edf3ef) 0%, var(--dark-background, #f7f3e8) 100%); }
 .library-header { min-height: 78px; padding: 13px 24px; display: flex; align-items: center; gap: 14px; background: var(--dark-panel, rgba(255, 254, 251, .96)); border-bottom: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); box-shadow: 0 3px 18px rgba(39, 67, 62, .06); }
 /* The 聲部 switch: each instrument has a library of its own. The ⋯ menu's copy and the name after the app's are the phone's (touch.css). */
