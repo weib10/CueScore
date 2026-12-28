@@ -1482,7 +1482,7 @@ const cardTitlesIn = (tree) => {
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) { node.forEach(walk); return; }
-    if (node.type === "article" && /\bsong-row\b/.test(String(node.props?.className ?? ""))) titles.push(rowTitle(node));
+    if (node.type === "article" && /\bsong-(?:row|tile)\b/.test(String(node.props?.className ?? ""))) titles.push(rowTitle(node));
     walk(node.props?.children);
   };
   walk(tree);
@@ -2144,4 +2144,55 @@ test("a device that may not write is offered only what can be looked at: the tot
   const viewing = library.rerender();
   assert.equal(sheetNodeIn(viewing), null, "the sheet gives way to the viewer");
   assert.ok(findElement(viewing, (node) => node.type !== undefined && node.props?.pdfUrl === "/library/scored/total-score.pdf"), "which shows that PDF");
+});
+
+test("the library opens as cards; 清單 shows the rows, and the device remembers the choice", async () => {
+  const storage = memoryStorage({});
+  const songs = [
+    { ...reviewedSong, id: "s2", title: "Suite - II. Song", createdAt: "2026-02-02T00:00:00+00:00", openingUrl: "/api/songs/s2/opening?v=abc" },
+    { ...reviewedSong, id: "s1", title: "Waltz", createdAt: "2026-01-01T00:00:00+00:00", openingUrl: null },
+  ];
+  const options = { storage, handleRequest: async (url) => (String(url) === "/api/songs" ? jsonResponse({ songs, canWrite: true }) : jsonResponse({ ok: true })) };
+  const library = await renderLibrary(options);
+  await settled();
+  const choice = (tree, label) => findElement(
+    findElement(tree, (node) => node.props?.role === "group" && node.props["aria-label"] === "顯示方式"),
+    (node) => node.type === "button" && node.props.children === label,
+  );
+  const article = (tree, id) => findElement(tree, (node) => node.type === "article" && openSongButton(node) && (
+    [openSongButton(node).props["aria-label"], rowTitle(node)].includes(id === "s2" ? "Suite - II. Song" : "Waltz")));
+  const pictures = (node) => findElements(node, (child) => child.type === "img");
+
+  let tree = library.rerender();
+  assert.equal(choice(tree, "卡片").props["aria-pressed"], true, "cards when nothing is remembered");
+  assert.equal(choice(tree, "清單").props["aria-pressed"], false);
+  const card = article(tree, "s2");
+  assert.match(card.props.className, /\bsong-tile\b/);
+  assert.equal(rowTitle(card), "Suite", "the piece is the large line");
+  assert.equal(openSongButton(card).props["aria-label"], "Suite - II. Song", "but the button has the whole title");
+  assert.equal(findElement(card, (node) => node.props?.className === "song-row-meta").props.children, "II. Song · 1 頁");
+  assert.deepEqual(pictures(card).map((node) => node.props.src), ["/api/songs/s2/opening?v=abc"]);
+  assert.equal(openSongButton(article(tree, "s1")).props["aria-label"], undefined, "a title in one piece names itself");
+  assert.equal(pictures(article(tree, "s1")).length, 0, "no page yet: the scene without notes, no broken picture");
+  assert.ok(findElement(article(tree, "s1"), (node) => node.props?.className === "song-scene"));
+  const colour = card.props.style["--sky"];
+  assert.notEqual(colour, article(tree, "s1").props.style["--sky"]);
+
+  // The colours are the song's own: a search that leaves one card does not change them.
+  const search = findElement(tree, (node) => node.type === "input" && node.props["aria-label"] === "搜尋曲名");
+  search.props.onChange({ currentTarget: { value: "suite" }, nativeEvent: { isComposing: false } });
+  assert.equal(article(library.rerender(), "s2").props.style["--sky"], colour);
+
+  choice(library.rerender(), "清單").props.onClick();
+  tree = library.rerender();
+  assert.equal(storage.values["library-view"], "list");
+  const row = article(tree, "s2");
+  assert.match(row.props.className, /\bsong-row\b/);
+  assert.equal(rowTitle(row), "Suite - II. Song", "a row has the title in one piece");
+  assert.equal(row.props.style, undefined);
+  assert.equal(pictures(row).length, 0, "and no picture");
+
+  const again = await renderLibrary(options);
+  await settled();
+  assert.equal(choice(again.rerender(), "清單").props["aria-pressed"], true, "the next visit starts with the list");
 });

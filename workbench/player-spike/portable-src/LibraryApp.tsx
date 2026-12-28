@@ -26,6 +26,7 @@ import {
 } from "../site/app/apiClient";
 import { DevBuildStamp, devBuildFromHealth, type DevBuild } from "../site/app/DevBuildStamp";
 import {
+  addedPlaces,
   ALL_FOLDERS,
   BUSY_SONG_STATUSES,
   defaultImportFolderId,
@@ -36,6 +37,7 @@ import {
   normalizeFoldersState,
   practiceCounts as countPractice,
   readRememberedFolder,
+  readRememberedView,
   sectionSongs,
   songFolderId,
   songOrderIds,
@@ -43,7 +45,9 @@ import {
   UNFILED_FOLDER,
   validFolderSelection,
   writeRememberedFolder,
+  writeRememberedView,
   type FolderSelection,
+  type LibraryView,
   type SongSectionKey,
   type SongSectionMap,
 } from "../site/app/libraryFilter";
@@ -433,6 +437,9 @@ export function LibraryApp() {
   instrumentRef.current = instrument;
   const songs = useMemo(() => instrumentSongs(librarySongs, instrument), [instrument, librarySongs]);
   const folders = useMemo(() => instrumentFolders(libraryFolders, instrument), [instrument, libraryFolders]);
+  const songPlaces = useMemo(() => addedPlaces(songs), [songs]);
+  // Cards or rows: chosen on this device, for every instrument.
+  const [view, setView] = useState<LibraryView>(() => readRememberedView(libraryStorage()));
   const [folderSelection, setFolderSelection] = useState<FolderSelection>(ALL_FOLDERS);
   // The search box text, and the query the list uses: the two differ only while an IME is composing.
   const [searchText, setSearchText] = useState("");
@@ -1217,6 +1224,11 @@ export function LibraryApp() {
     : folderSelection === UNFILED_FOLDER ? "未分類"
     : folderList.find((folder) => folder.id === folderSelection)?.name ?? null;
 
+  const chooseView = (next: LibraryView) => {
+    setView(next);
+    writeRememberedView(libraryStorage(), next);
+  };
+
   const selectFolder = (selection: FolderSelection) => {
     setFolderSelection(selection);
     writeRememberedFolder(libraryStorage(), selection);
@@ -1414,6 +1426,8 @@ export function LibraryApp() {
     <LibrarySongCard
       key={song.id}
       song={song}
+      view={view}
+      place={songPlaces.get(song.id) ?? 0}
       canWrite={canWrite}
       locked={anyTaskRunning}
       busyMessage={pendingAction?.songId === song.id || importingBackgroundId === song.id ? busyMessage : null}
@@ -1427,6 +1441,7 @@ export function LibraryApp() {
     />
   );
 
+  const gridClass = `song-grid${view === "cards" ? " is-cards" : ""}`;
   const menuSong = menuSongId ? songs.find((song) => song.id === menuSongId) ?? null : null;
   const showHelpDialog = () => { setMoreMenuOpen(false); setShowHelp(true); };
   const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
@@ -1505,13 +1520,15 @@ export function LibraryApp() {
             practiceFilter={practiceFilter}
             practiceCounts={practiceCounts}
             onPracticeFilter={setPracticeFilter}
+            view={view}
+            onView={chooseView}
             onManageFolders={folderList.length === 0 && canWrite ? openManageFolders : undefined}
             busy={anyTaskRunning}
           />
         )}
 
         {libraryLoaded && !pairingRequired && sections.length > 0 && (
-          <div className="song-sections">
+          <div className={`song-sections${view === "cards" ? " is-cards" : ""}`}>
             {sections.map((section) => {
               const folded = section.key === "archived" && !archivedExpanded;
               return (
@@ -1539,7 +1556,7 @@ export function LibraryApp() {
                     )}
                   </h2>
                   {!folded && (
-                    <div className="song-grid" id={`song-section-${section.key}`}>
+                    <div className={gridClass} id={`song-section-${section.key}`}>
                       {section.songs.map((song) => renderSongCard(song, section.key === "busy" ? null : section.key))}
                     </div>
                   )}
@@ -1549,7 +1566,7 @@ export function LibraryApp() {
           </div>
         )}
 
-        {libraryLoaded && !pairingRequired && sections.length === 0 && <div className="song-grid">
+        {libraryLoaded && !pairingRequired && sections.length === 0 && <div className={gridClass}>
           {!songs.length && !songsError && apiAvailable && <LibraryEmptyLibraryCard instrument={instrument} canWrite={canWrite} busy={anyTaskRunning} onOpenImport={openImportModal} />}
 
           {songs.length > 0 && !visibleSongs.length && (

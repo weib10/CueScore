@@ -61,6 +61,8 @@ export type SongManifest = {
   totalMusicXml?: string | null;
   measureMap?: string | null;
   pageUrls: string[];
+  /** The picture of the opening staves on the song's card; null while the song has no page. */
+  openingUrl?: string | null;
   hasBackgroundDraft?: boolean;
   backgroundProcessing?: boolean;
   backgroundNeedsSource?: boolean;
@@ -203,6 +205,7 @@ export function normalizeSongManifest(raw: unknown): SongManifest {
     totalMusicXml: nonEmptyString(record.totalMusicXml),
     measureMap: nonEmptyString(record.measureMap),
     pageUrls,
+    openingUrl: nonEmptyString(record.openingUrl),
     hasBackgroundDraft: Boolean(record.hasBackgroundDraft),
     backgroundProcessing: Boolean(record.backgroundProcessing),
     backgroundNeedsSource: Boolean(record.backgroundNeedsSource),

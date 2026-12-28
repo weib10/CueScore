@@ -70,7 +70,7 @@ Windows 整合由 windows/run-windows.py 提供；後端的 PDF 入口必須透�
 ## 部署邊界
 
 先完成測試，確認沒有正在辨識的曲目，再停止排程並備份應用檔。
-替換 server.py、run-windows.py、read_vector_part.py、vector_read/、start-windows.cmd、build-info.json、測試與 public-site 應用資產，重新啟動並驗證版本。
+替換 server.py、run-windows.py、song_opening.py、read_vector_part.py、vector_read/、start-windows.cmd、build-info.json、測試與 public-site 應用資產，重新啟動並驗證版本。
 啟動失敗須回復應用檔。保留 library、youtube-library.json、cache、access-control.json；不得讀取、複製或輸出配對憑證。
 所有原始 PDF 唯讀，任何樂譜不得放入原始碼版控或上傳。
 每首曲目的練習狀態（練習中、待練、不練了）記錄在曲庫 manifest.json，播放器顯示原始分部譜；網址加上 `?dev=1` 進入開發者模式，才能切換檢視辨識樂譜。

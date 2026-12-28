@@ -1,11 +1,13 @@
 import type { Page, TestInfo } from "@playwright/test";
 import {
   archivedToggle, backToLibrary, expect, expectPageImageLoaded, horizontalScrollers, isTouchProject, openLibrary, openSongMenu,
-  rewriteSongsResponse, scratchSong, songCard, songMenuButton, songSection, songWithPages, test,
+  rewriteSongsResponse, scratchSong, songCard, songMenuButton, songSection, songWithPages, test, useListView,
 } from "./fixtures";
 
-// The compact song rows and the ⋯ sheet, in every project. Nothing here writes: the sheet is opened and
+// The compact song rows (the 清單 view) and the ⋯ sheet, in every project. Nothing here writes: the sheet is opened and
 // closed, never used to change a song (practice-status, library-actions and folders-flow do that).
+
+test.beforeEach(({ page }) => useListView(page));
 
 const isPhone = (projectName: string) => projectName.endsWith("-phone");
 

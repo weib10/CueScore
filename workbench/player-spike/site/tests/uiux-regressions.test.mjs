@@ -891,7 +891,7 @@ test("11. dark mode, CSS invariants, and index.html theme-color", async () => {
   assert.match(css, /\.practice-status-switch\s+button\.active\.is-archived\s*\{[^}]*color:\s*var\(--ink\)/);
   assert.match(css, /\.import-modal\s+input\[type="number"\]/);
   assert.doesNotMatch(css, /animation-duration:\s*\.01ms\s*!important/);
-  assert.doesNotMatch(css, /\.song-status\s*\{[^}]*position:\s*absolute/);
+  assert.doesNotMatch(css, /(?<!\.song-tile )\.song-status\s*\{[^}]*position:\s*absolute/, "only a card's chip lies over its picture");
   assert.match(css, /\.now-copy\s*\{[^}]*min-width:\s*0/);
   assert.match(html, /name="theme-color"[^>]*#f2eee4/);
   assert.match(html, /name="theme-color"[^>]*#101c20/);
@@ -1249,5 +1249,7 @@ test("21. library list: rows rest on their fill with a transparent border, group
   assert.match(css, /\.song-row-more\s*\{[^}]*grid-column:\s*3/);
   // 管理資料夾 with no folder row: a quiet text button, still 44px on the touch layouts (touch.css's rule for every button).
   assert.match(css, /\.manage-folders-quiet\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent/);
-  assert.match(css, /\.library-app\[data-layout="mobile"\] \.filter-row\.has-manage\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) auto/);
+  // On the phone the search, that button and the view switch share a line; the pills have the next one to themselves.
+  assert.match(css, /\.library-app\[data-layout="mobile"\] \.search-box\s*\{[^}]*flex:\s*1 1 130px/);
+  assert.match(css, /\.library-app\[data-layout="mobile"\] \.practice-filter-wrap\s*\{[^}]*flex:\s*0 0 100%/);
 });

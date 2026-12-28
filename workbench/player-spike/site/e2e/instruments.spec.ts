@@ -1,4 +1,5 @@
 import {
+  listedTitles,
   backToLibrary, celloSong, chooseInstrument, controlProblems, expect, expectInstrument, expectPageImageLoaded, folderButton, isTouchProject,
   openDrawerTab, openLibrary, fixtureSongs, readOnlySongs, songCard, test,
 } from "./fixtures";
@@ -11,7 +12,7 @@ const celloTitles = () => fixtureSongs().filter((song) => song.instrument === "c
 
 /** The library lists the cello's songs, all of them and no others. */
 async function expectCelloSongs(page: Parameters<typeof openLibrary>[0]): Promise<void> {
-  await expect.poll(async () => (await page.locator("article.song-row h3").allTextContents()).sort()).toEqual(celloTitles());
+  await expect.poll(async () => (await listedTitles(page)).sort()).toEqual(celloTitles());
 }
 
 test("the 聲部 switch starts on Clarinet 3 and shows each instrument's songs and folders apart", async ({ page }) => {

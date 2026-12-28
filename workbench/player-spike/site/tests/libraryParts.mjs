@@ -13,6 +13,7 @@ export const libraryPartFiles = [
   "LibraryHeader.tsx",
   "LibraryFolderBar.tsx",
   "LibraryFilterBar.tsx",
+  "LibrarySongScene.tsx",
   "LibrarySongCard.tsx",
   "LibrarySongSheet.tsx",
   "LibraryEmptyCard.tsx",

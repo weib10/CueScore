@@ -430,3 +430,26 @@ test("sectionSongs: a song that arrived after the order was held goes to the end
     ["busy", ["n3"]], ["practicing", ["a", "n2"]], ["todo", ["b", "n1"]],
   ]);
 });
+
+test("the view is remembered on the device: cards unless 清單 was chosen, and also when storage is refused", () => {
+  const values = {};
+  const storage = { getItem: (key) => values[key] ?? null, setItem: (key, value) => { values[key] = value; } };
+  assert.equal(lib.readRememberedView(storage), "cards");
+  lib.writeRememberedView(storage, "list");
+  assert.equal(lib.readRememberedView(storage), "list");
+  values[lib.VIEW_STORAGE_KEY] = "tiles";
+  assert.equal(lib.readRememberedView(storage), "cards", "a value from another version");
+  const refused = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
+  assert.equal(lib.readRememberedView(refused), "cards");
+  assert.doesNotThrow(() => lib.writeRememberedView(refused, "list"));
+  assert.equal(lib.readRememberedView(null), "cards");
+});
+
+test("addedPlaces: a song's place is the order it was added in, whatever order the list has", () => {
+  const added = (id, createdAt) => ({ id, createdAt });
+  const songs = [added("b", "2026-02-01"), added("c", "2026-03-01"), added("a", "2026-01-01"), added("b2", "2026-02-01")];
+  const places = (list) => Object.fromEntries(lib.addedPlaces(list));
+  assert.deepEqual(places(songs), { a: 0, b: 1, b2: 2, c: 3 });
+  assert.deepEqual(places([...songs].reverse()), places(songs));
+  assert.deepEqual(places([...songs, added("d", "2026-04-01")]), { ...places(songs), d: 4 }, "a new song changes nobody's place");
+});

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import {
+  listedTitles,
   expect, expectKnownIssue, fixtureFolder, folderButton, horizontalScrollers, isTouchProject, openArchivedSection, openLibrary, openSongMenu,
   practicePill, rewriteSongsResponse, scratchSong, serverSong, songCard, songMenuButton, songSection, songWithPages, statusChip, test,
   type FixtureSong,
@@ -11,7 +12,7 @@ import {
 // which sits in the synthetic folder 合奏 A and is never deleted by any test.
 
 const searchBox = (page: Page) => page.getByRole("searchbox", { name: "搜尋曲名" });
-const cardTitles = (page: Page) => page.locator("article.song-row h3").allTextContents();
+const cardTitles = listedTitles;
 
 test("the folder row lists the synthetic folders with their song counts and filters the cards", async ({ page }) => {
   await openLibrary(page);
@@ -102,7 +103,7 @@ test("a device that may not write can switch folders and search, without any fol
   await openLibrary(page);
   await expect(page.getByRole("button", { name: "管理資料夾" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "＋ 新增樂譜" })).toHaveCount(0);
-  await expect(page.locator("article.song-row select")).toHaveCount(0);
+  await expect(page.locator("article.song-card select")).toHaveCount(0);
   await folderButton(page, "獨奏").click();
   const card = songCard(page, songWithPages(1));
   await expect(card.locator(".song-row-meta")).toContainText("獨奏");

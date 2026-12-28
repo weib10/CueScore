@@ -153,6 +153,11 @@ export function expectKnownIssue(testInfo: TestInfo, check: KnownIssueCheck): vo
   test.fail(Boolean(reason), reason);
 }
 
+/** Before the page loads: show the library as compact rows (清單); a device that never chose opens with cards. */
+export async function useListView(page: Page): Promise<void> {
+  await page.addInitScript(() => { if (!localStorage.getItem("library-view")) localStorage.setItem("library-view", "list"); });
+}
+
 /** `path` is where the library opens: "/?dev=1" is developer mode (the recognized score and its switches). */
 export async function openLibrary(page: Page, path = "/"): Promise<void> {
   await page.goto(path);
@@ -173,6 +178,12 @@ export function practicePill(page: Page, label: string) {
 
 export function songCard(page: Page, song: FixtureSong) {
   return page.locator("article.song-card").filter({ has: page.getByRole("heading", { level: 3, name: song.title, exact: true }) });
+}
+
+/** The titles of the songs the library shows, in order. A card shows a title in two parts; its button is named by the whole. */
+export function listedTitles(page: Page): Promise<string[]> {
+  return page.locator("article.song-card .song-row-open").evaluateAll((buttons) => (
+    buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "")));
 }
 
 /** The row's ⋯ button (its label names the song; the header's ⋯ is called 更多). */

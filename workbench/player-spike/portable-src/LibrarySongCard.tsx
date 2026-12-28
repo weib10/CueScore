@@ -1,7 +1,8 @@
 import type { LibraryFolder } from "../site/app/apiClient";
 import { withPart } from "../site/app/instruments";
-import { BUSY_SONG_STATUSES } from "../site/app/libraryFilter";
+import { BUSY_SONG_STATUSES, type LibraryView } from "../site/app/libraryFilter";
 import { normalizePracticeStatus, practiceStatusLabel, type PracticeStatus } from "../site/app/practiceStatus";
+import { LibrarySongScene, sceneColours } from "./LibrarySongScene";
 import type { SongManifest } from "./songParser";
 
 /**
@@ -25,8 +26,17 @@ function rowStatusChip(
 /** The id of a row's ⋯ button: the library puts the focus back on it when the song's sheet closes. */
 export const songMenuButtonId = (songId: string) => `cuescore-song-menu-${songId}`;
 
+/** "Suite - II. Song" and "Suite (2nd Part)" in two: on a card the piece is large and its movement or part small. */
+function splitTitle(title: string): [piece: string, rest: string | null] {
+  const [, piece, movement, part] = /^(.+?)(?: - (.+)| (\(.+\)))$/.exec(title) ?? [];
+  return piece ? [piece, movement ?? part] : [title, null];
+}
+
 type LibrarySongCardProps = {
   song: SongManifest;
+  view: LibraryView;
+  /** The song's place in the order its library's songs were added: it chooses the card's colours and hills. */
+  place: number;
   canWrite: boolean;
   /** A blocking task is running somewhere: every button on the row is disabled. */
   locked: boolean;
@@ -50,7 +60,8 @@ type LibrarySongCardProps = {
 };
 
 /**
- * One song in the library: a compact row. The title opens the song (the whole row is its tap
+ * One song in the library: a card with the song's opening staves, or a compact row. Both have the same
+ * parts, and library.css and library-cards.css lay them out. The title opens the song (the whole card or row is its tap
  * area); a chip appears only when the song is opening, processing or failed, or when its practice
  * status is not the one its place in the list tells; ⋯ opens the song's sheet (LibrarySongSheet)
  * with everything else. A line of text appears only while the song is processing, failed or waits
@@ -58,6 +69,8 @@ type LibrarySongCardProps = {
  */
 export function LibrarySongCard({
   song,
+  view,
+  place,
   canWrite,
   locked,
   busyMessage,
@@ -75,7 +88,10 @@ export function LibrarySongCard({
   const chip = rowStatusChip(song, opening, impliedStatus);
   const folderName = folders.find((folder) => folder.id === folderId)?.name ?? "未分類";
   const pageCount = song.pageUrls?.length ?? 0;
+  const asCard = view === "cards";
+  const [piece, rest] = asCard ? splitTitle(song.title) : [song.title, null];
   const metaParts = [
+    rest,
     folders.length > 0 ? folderName : null,
     pageCount > 0 ? `${pageCount} 頁` : null,
     song.totalMusicXml ? "有總譜" : null,
@@ -85,7 +101,11 @@ export function LibrarySongCard({
   const note = busy || failed || !song.musicXml ? song.statusText : "";
   const hasMenu = canWrite || Boolean(song.totalPdf);
   return (
-    <article className={`song-card song-row${practiceStatus === "archived" ? " is-archived" : ""}${busy || failed || !song.musicXml ? " is-unready" : ""}`}>
+    <article
+      className={`song-card ${asCard ? "song-tile" : "song-row"}${practiceStatus === "archived" ? " is-archived" : ""}${busy || failed || !song.musicXml ? " is-unready" : ""}`}
+      style={asCard ? sceneColours(place) : undefined}
+    >
+      {asCard && <LibrarySongScene place={place} openingUrl={song.openingUrl ?? null} />}
       <div className="song-row-body">
         <h3 className="song-row-title">
           <button
@@ -93,8 +113,9 @@ export function LibrarySongCard({
             className={`song-row-open${opening ? " is-loading" : ""}`}
             disabled={!song.musicXml || busy || locked}
             aria-busy={opening}
+            aria-label={rest ? song.title : undefined}
             onClick={onOpen}
-          ><span>{song.title}</span></button>
+          ><span>{piece}</span></button>
         </h3>
         {metaParts.length > 0 && <p className="song-row-meta">{metaParts.join(" · ")}</p>}
         {note && <p className={`song-row-note${failed ? " is-error" : ""}`}>{note}</p>}

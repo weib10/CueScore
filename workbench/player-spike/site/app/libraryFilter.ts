@@ -309,6 +309,38 @@ export function validFolderSelection(selection: FolderSelection, folders: KnownF
   return folders.some((folder) => folder.id === selection) ? selection : ALL_FOLDERS;
 }
 
+/** How the library draws its songs: cards with the opening of each score, or the compact rows. */
+export type LibraryView = "cards" | "list";
+
+/** localStorage key for the view this device last chose. */
+export const VIEW_STORAGE_KEY = "library-view";
+
+/** The view remembered on this device; cards when nothing (or nothing known) is stored. */
+export function readRememberedView(storage: FolderStorageRead | null | undefined): LibraryView {
+  try {
+    return storage?.getItem(VIEW_STORAGE_KEY) === "list" ? "list" : "cards";
+  } catch {
+    return "cards";
+  }
+}
+
+export function writeRememberedView(storage: FolderStorageWrite | null | undefined, view: LibraryView): void {
+  try {
+    storage?.setItem(VIEW_STORAGE_KEY, view);
+  } catch { /* the choice still applies for this visit */ }
+}
+
+/**
+ * Every song's place in the order the songs were added, oldest first. A card's colours follow it, so they stay the
+ * song's own whatever the list shows and in whatever order; only deleting an older song moves the later ones up.
+ */
+export function addedPlaces(songs: readonly Pick<ListedSong & { createdAt: string }, "id" | "createdAt">[]): ReadonlyMap<string, number> {
+  const oldestFirst = [...songs].sort((a, b) => (a.createdAt === b.createdAt
+    ? (a.id < b.id ? -1 : 1)
+    : (a.createdAt < b.createdAt ? -1 : 1)));
+  return new Map(oldestFirst.map((song, place) => [song.id, place]));
+}
+
 /** localStorage key for the folder this device was last looking at. */
 export const FOLDER_STORAGE_KEY = "library-folder";
 

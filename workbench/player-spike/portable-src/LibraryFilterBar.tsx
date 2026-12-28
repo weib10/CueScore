@@ -1,3 +1,4 @@
+import type { LibraryView } from "../site/app/libraryFilter";
 import { PRACTICE_STATUS_OPTIONS, type PracticeFilter } from "../site/app/practiceStatus";
 
 type LibraryFilterBarProps = {
@@ -12,6 +13,8 @@ type LibraryFilterBarProps = {
   /** Songs in the current folder that match the search, split by practice status. */
   practiceCounts: Record<PracticeFilter, number>;
   onPracticeFilter: (filter: PracticeFilter) => void;
+  view: LibraryView;
+  onView: (view: LibraryView) => void;
   /**
    * Given only while there is no folder row (no folders yet) and the device may write: 管理資料夾 then
    * sits at the right end of this row, so folders can still be made.
@@ -31,7 +34,7 @@ function SearchIcon() {
 }
 
 /**
- * The title search and the practice-status pills, each pill with its count, and (with no folder row)
+ * The title search, the list/cards switch and the practice-status pills, each pill with its count, and (with no folder row)
  * the quiet 管理資料夾 button. Holds no state.
  */
 export function LibraryFilterBar({
@@ -43,6 +46,8 @@ export function LibraryFilterBar({
   practiceFilter,
   practiceCounts,
   onPracticeFilter,
+  view,
+  onView,
   onManageFolders,
   busy = false,
 }: LibraryFilterBarProps) {
@@ -64,6 +69,17 @@ export function LibraryFilterBar({
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}
         />
         {searchText && <button type="button" className="search-clear" aria-label="清除搜尋" onClick={onClearSearch}>✕</button>}
+      </div>
+      <div className="segmented view-switch" role="group" aria-label="顯示方式">
+        {([{ value: "list", label: "清單" }, { value: "cards", label: "卡片" }] as const).map((option) => (
+          <button
+            type="button"
+            key={option.value}
+            className={view === option.value ? "active" : ""}
+            aria-pressed={view === option.value}
+            onClick={() => onView(option.value)}
+          >{option.label}</button>
+        ))}
       </div>
       <div className="filter-row-end">
         <div className="practice-filter-wrap">

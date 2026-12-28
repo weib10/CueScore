@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import {
+  listedTitles,
   expect, fixtureFolders, folderButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, test,
 } from "./fixtures";
 
@@ -103,10 +104,10 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
   await test.step("filter by it and search inside it", async () => {
     await folderButton(page, renamed).click();
     await expect(folderButton(page, renamed)).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("article.song-row h3")).toHaveText([song.title]);
+    await expect.poll(() => listedTitles(page)).toEqual([song.title]);
     const search = page.getByRole("searchbox", { name: "搜尋曲名" });
     await search.fill("FOLDER-ASSIGN");
-    await expect(page.locator("article.song-row h3")).toHaveText([song.title]);
+    await expect.poll(() => listedTitles(page)).toEqual([song.title]);
     await search.fill("Synthetic Etude");
     await expect(page.locator("article.empty-card")).toContainText(`「${renamed}」裡找不到「Synthetic Etude」`);
     await expect(page.getByRole("button", { name: "在全部資料夾找" })).toBeVisible();

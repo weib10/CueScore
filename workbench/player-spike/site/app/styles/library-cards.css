@@ -1,0 +1,116 @@
+/*
+ * The library's card view: each song a card with its opening staves over a coloured sky and hills, fading into the
+ * title. The markup is LibrarySongCard's, the same as a row's; the scene is LibrarySongScene's. A card's colours are
+ * custom properties on the card itself (sceneColours): --sky, --dawn, --hill, --print, --sun by day and --night,
+ * --dusk, --glow in the dark theme.
+ */
+/* Georgia has no ♭ ♮ ♯, and a Chinese font draws them as wide as a character. */
+@font-face { font-family: "Card accidentals"; src: local("Segoe UI Symbol"), local("Apple Symbols"), local("AppleSymbols"); unicode-range: U+266D-266F; }
+
+.song-grid.is-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 24px 22px; }
+.song-sections.is-cards .song-section { margin-top: 34px; }
+.song-sections.is-cards .song-section:first-child { margin-top: 0; }
+.song-sections.is-cards .song-section-title { gap: 8px; margin-bottom: 16px; color: var(--ink); font-size: 22px; font-weight: 800; }
+.song-sections.is-cards .song-section-count { color: var(--muted); font-size: 16px; }
+.song-sections.is-cards .song-section-chevron { width: 16px; height: 16px; }
+
+.song-tile {
+  --card: color-mix(in srgb, var(--dawn) 19%, #fffef9);
+  --small-text: color-mix(in srgb, var(--print) 82%, var(--card));
+  --pad: 6cqi;
+  container-type: inline-size; isolation: isolate; display: flex; flex-direction: column;
+  width: 100%; max-width: 480px; min-width: 0; justify-self: center;
+  border: 0; border-radius: 22px; background: var(--card); color: var(--print);
+  box-shadow: 0 1px 2px #20373615, 0 7px 16px -8px #24363233;
+}
+.song-tile.is-archived { background: var(--card); box-shadow: 0 1px 2px #20373615; }
+
+/* The scene: sky, light, hills, and the notes over them. All of it fades into the card below. */
+.song-scene {
+  position: relative; isolation: isolate; overflow: hidden; flex: none; width: 100%; aspect-ratio: 400 / 250;
+  border-radius: 22px 22px 0 0; color: var(--hill);
+  background:
+    radial-gradient(ellipse at var(--light) 79%, var(--dawn) 5%, transparent 63%),
+    linear-gradient(150deg, #fffc, #fff2 72%),
+    linear-gradient(var(--sky) 10%, var(--dawn));
+  -webkit-mask-image: linear-gradient(#000 76%, #000b 84%, #0002 94%, transparent 99%);
+  mask-image: linear-gradient(#000 76%, #000b 84%, #0002 94%, transparent 99%);
+}
+/* A little wider than the scene: at fractional card widths the hills would leave a hair of sky at the edge. */
+.song-scene > svg { position: absolute; top: 0; left: -3px; width: calc(100% + 6px); height: 100%; }
+.song-scene-orb { fill: var(--sun); filter: drop-shadow(0 0 15px #fff6cdab); }
+.song-scene-stars { display: none; }
+/*
+ * The picture is grey ink on white paper. The ink colour screened over it (::before) turns the black into that colour and
+ * leaves the white; multiplied onto the sky, the white goes. The layer is paper itself, so a picture that is not
+ * there, or not painted yet, shows nothing.
+ */
+.song-scene-notes {
+  position: absolute; top: 7.6%; left: 2%; width: 102%; aspect-ratio: 1000 / 680; background: #fff; mix-blend-mode: multiply; clip-path: inset(2px);
+  -webkit-mask-image: linear-gradient(#000 46%, #000e 53%, #0005 65%, transparent 72%);
+  mask-image: linear-gradient(#000 46%, #000e 53%, #0005 65%, transparent 72%);
+}
+.song-scene-notes img { display: block; width: 100%; height: auto; }
+.song-scene-notes::before { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--print); mix-blend-mode: screen; }
+.song-scene-notes::after { content: ""; position: absolute; inset: 0; z-index: 2; background: linear-gradient(90deg, transparent 69%, #fff3 78%, #fff 95%); }
+
+/* The words. The title keeps clear of nothing but the card's edges; the small line leaves room for ⋯. */
+.song-tile .song-row-body { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 0; padding: 0 var(--pad) var(--pad); }
+.song-tile .song-row-title {
+  font: 700 clamp(21px, 6.8cqi, 31px)/1.16 "Card accidentals", Georgia, "Songti TC", "Noto Serif TC", serif; letter-spacing: -.025em;
+}
+.song-tile .song-row-open { color: inherit; font-weight: inherit; letter-spacing: inherit; }
+.song-tile .song-row-open span { display: block; overflow: visible; text-wrap: balance; }
+.song-tile .song-row-open:not(:disabled):hover { filter: none; }
+.song-tile .song-row-open:not(:disabled):not(.measure-hotspot):active { transform: none; }
+.song-tile .song-row-open::after { z-index: 1; border-radius: 22px; box-shadow: inset 0 0 0 1px #4233110d; }
+.song-tile .song-row-open:focus-visible::after { outline: 3px solid var(--teal-dark); outline-offset: 3px; border-radius: 22px; }
+.song-tile .song-row-open:not(:disabled):active::after { background: #768b8c20; }
+.song-tile .song-row-meta { margin: 10px 44px 0 0; color: var(--small-text); font-size: clamp(14px, 4cqi, 17px); font-weight: 550; line-height: 1.5; }
+.song-tile .song-row-note { margin: 4px 44px 0 0; color: var(--small-text); font-size: 13px; line-height: 1.5; }
+.song-tile .song-row-note.is-error { color: var(--dark-error-text, #a14336); }
+.song-tile .song-row-note.is-warning { color: var(--dark-warning-text, #9a4e1f); }
+.song-tile .processing-line { margin: 8px 44px 0 0; }
+.song-tile .song-status { position: absolute; top: 12px; right: 12px; z-index: 1; box-shadow: 0 1px 4px #20373626; }
+.song-tile .song-row-more {
+  position: absolute; right: calc(var(--pad) - 10px); bottom: calc(var(--pad) - 11px); z-index: 2; border-radius: 50%; color: var(--small-text);
+}
+.song-tile .song-row-more:is(:active, [aria-expanded="true"]) { background: color-mix(in srgb, currentColor 12%, transparent); }
+/* Over the words, not below them, so a card that is saving never grows (BUG-4). */
+.song-tile > .card-busy {
+  position: absolute; right: 8px; bottom: 8px; left: 8px; z-index: 3; min-height: 52px; padding: 8px 14px; border-radius: 16px;
+  background: var(--paper); box-shadow: 0 2px 10px rgba(38, 59, 54, .14);
+}
+.song-tile:is(.is-archived, .is-unready) .song-scene { filter: saturate(.45); opacity: .74; }
+@media (hover: hover) {
+  .song-tile .song-row-open:not(:disabled):hover::after { box-shadow: inset 0 0 0 2px var(--small-text); }
+  .song-tile .song-row-more:not(:disabled):hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+}
+
+/* Night, not the day turned down: the notes are what glows. */
+:root[data-theme="dark"] .song-tile {
+  --card: color-mix(in srgb, var(--night) 45%, #152127);
+  --small-text: var(--glow);
+  color: #fff7e9; box-shadow: 0 6px 16px -6px #0008;
+}
+:root[data-theme="dark"] .song-scene {
+  color: var(--night);
+  background:
+    radial-gradient(ellipse at var(--light) 83%, var(--dusk), transparent 64%),
+    linear-gradient(165deg, var(--night) 23%, color-mix(in srgb, var(--night) 48%, var(--dusk)));
+}
+/* The moon stays dim: notes printed across a bright one could not be read. */
+:root[data-theme="dark"] .song-scene-orb { fill: color-mix(in srgb, var(--glow) 38%, #fff5db); opacity: .15; filter: drop-shadow(0 0 14px var(--glow)); }
+:root[data-theme="dark"] .song-scene-stars { display: inline; fill: #fff9e3; opacity: .8; }
+:root[data-theme="dark"] .song-scene-notes { background: #000; mix-blend-mode: screen; }
+:root[data-theme="dark"] .song-scene-notes img { filter: invert(1); }
+:root[data-theme="dark"] .song-scene-notes::before { background: var(--glow); mix-blend-mode: multiply; }
+:root[data-theme="dark"] .song-scene-notes::after { background: linear-gradient(90deg, transparent 69%, #0003 78%, #000 95%); }
+:root[data-theme="dark"] .song-tile .song-row-open:not(:focus-visible)::after { box-shadow: inset 0 0 0 1px #ffffff1c; }
+@media (hover: hover) {
+  :root[data-theme="dark"] .song-tile .song-row-open:not(:disabled):hover::after { box-shadow: inset 0 0 0 2px var(--small-text); }
+}
+
+/* The phone's list is at most 560px wide: one card upright, two beside each other when it is held sideways. */
+.library-app[data-layout="mobile"] .song-grid.is-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 18px; }
+.library-app[data-layout="mobile"] .song-sections.is-cards .song-section { margin-top: 28px; }

@@ -28,7 +28,7 @@
 }
 
 .filter-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 18px; }
-.search-box { position: relative; flex: 0 1 340px; min-width: 200px; display: flex; align-items: center; }
+.search-box { position: relative; flex: 1 1 200px; max-width: 340px; display: flex; align-items: center; }
 .search-box svg { position: absolute; left: 12px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
 .search-box input {
   width: 100%; min-height: 40px; padding: 8px 44px 8px 36px; border: 1px solid var(--line); border-radius: 12px;
@@ -39,6 +39,12 @@
   position: absolute; right: 2px; width: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 10px;
   background: transparent; color: var(--muted); font-size: 18px;
 }
+/* Beside the search box; whatever room is left goes between it and the pills. */
+.view-switch { flex: none; margin-right: auto; }
+.view-switch button { white-space: nowrap; }
+/* An iPad held upright has no room for the pills on that line: the search fills it, and they spread over the next. */
+.library-app[data-layout="tablet"] .search-box { flex: 1000 1 200px; max-width: none; }
+.library-app[data-layout="tablet"] .filter-row-end { flex: 1 1 auto; justify-content: space-between; }
 .practice-filter-wrap { display: flex; align-items: center; gap: 10px; }
 .filter-row .practice-filter-bar { margin-bottom: 0; }
 /* With no folder row, 管理資料夾 is a quiet text button at the right end of this row; the search keeps the left, the pills sit beside the button. */
@@ -182,16 +188,18 @@
   -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
   mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
 }
-.library-app[data-layout="mobile"] .filter-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 16px; }
-.library-app[data-layout="mobile"] .search-box { flex: none; width: 100%; min-width: 0; }
+/* The search and the switch on one line, with 管理資料夾 between them when it is here; the pills on the next. */
+.library-app[data-layout="mobile"] .filter-row { gap: 10px 8px; margin-bottom: 16px; }
+.library-app[data-layout="mobile"] .search-box { flex: 1 1 130px; max-width: none; }
 .library-app[data-layout="mobile"] .filter-row-end { display: contents; }
-/* With 管理資料夾 in this row it shares the search's line, and the pills take the line below. */
-.library-app[data-layout="mobile"] .filter-row.has-manage { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
-.library-app[data-layout="mobile"] .filter-row.has-manage .search-box { grid-column: 1; grid-row: 1; }
-.library-app[data-layout="mobile"] .filter-row.has-manage .manage-folders-quiet { grid-column: 2; grid-row: 1; }
-.library-app[data-layout="mobile"] .filter-row.has-manage .practice-filter-wrap { grid-column: 1 / -1; grid-row: 2; }
+.library-app[data-layout="mobile"] .view-switch { order: 2; margin: 0; }
+.library-app[data-layout="mobile"] .manage-folders-quiet { order: 1; }
+.library-app[data-layout="mobile"] .practice-filter-wrap { order: 3; flex: 0 0 100%; }
+/* While searching, the words need its room more. The switch, at the end, stays where it is. */
+.library-app[data-layout="mobile"] .filter-row:has(.search-box :focus, .search-clear) .manage-folders-quiet { display: none; }
 .library-app[data-layout="mobile"] .practice-filter-bar { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 6px; }
-.library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px 9px; gap: 5px; justify-content: center; }
+/* 9px at the sides, less on the narrowest phones: the labels never break. */
+.library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px clamp(4px, 6.25vw - 16px, 9px); gap: 5px; justify-content: center; white-space: nowrap; }
 .library-app[data-layout="mobile"] .practice-filter-pill b { min-width: 18px; padding: 1px 5px; }
 
 /* Phone: the folder and import dialogs rise from the bottom edge, like the player's drawer. */

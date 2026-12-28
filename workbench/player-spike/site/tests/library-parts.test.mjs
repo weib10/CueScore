@@ -15,18 +15,18 @@ test("the pieces LibraryApp is split into hold no state and use no hooks", async
   }
 });
 
-test("LibraryApp imports and renders every split piece", async () => {
+test("LibraryApp, or another of its pieces, imports and renders every split piece", async () => {
   const library = await readFile(new URL("../../portable-src/LibraryApp.tsx", import.meta.url), "utf8");
   for (const file of libraryPartFiles) {
     const name = file.replace(/\.tsx$/, "");
-    assert.match(library, new RegExp(`import \\{[^}]+\\} from "\\./${name}";`), `${name} import`);
     const source = await readFile(new URL(`../../portable-src/${file}`, import.meta.url), "utf8");
-    const exported = [...source.matchAll(/^export function (\w+)/gm)].map((match) => match[1]);
+    const exported = [...source.matchAll(/^export function ([A-Z]\w*)/gm)].map((match) => match[1]);
     assert.ok(exported.length > 0, `${file} exports a component`);
     // Every exported component is rendered by LibraryApp or by another piece.
     const everything = library + (await Promise.all(libraryPartFiles.map((other) => (
       readFile(new URL(`../../portable-src/${other}`, import.meta.url), "utf8")
     )))).join("\n");
+    assert.match(everything, new RegExp(`import \\{[^}]+\\} from "\\./${name}";`), `${name} import`);
     for (const component of exported) assert.match(everything, new RegExp(`<${component}\\b`), `${component} rendered`);
   }
 });

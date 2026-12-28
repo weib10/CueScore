@@ -7,7 +7,7 @@
     "Structural rules (homr-runtime, chunks, audio, fixtures, private-data patterns) stay in the verifiers."
   ],
   "release": {
-    "_comment": "runtimeFiles are copied from windows/<name> to the release root and hashed into DEPLOYMENT.json runtimeFiles, in this order. rootFiles and siteFiles map a release name to its source path. concatenatedSiteFiles maps a release name to source files joined byte for byte in the listed order; for app.css that order is the cascade order, so keep each stylesheet slice where it is. All of these plus generatedSiteFiles are required in a release. packageFiles are the PDF reader the server starts as a process of its own: release name, with its folder, to source path, hashed into DEPLOYMENT.json packageFiles.",
+    "_comment": "runtimeFiles are copied from windows/<name> to the release root and hashed into DEPLOYMENT.json runtimeFiles, in this order. rootFiles and siteFiles map a release name to its source path. concatenatedSiteFiles maps a release name to source files joined byte for byte in the listed order; for app.css that order is the cascade order, so keep each stylesheet slice where it is. All of these plus generatedSiteFiles are required in a release. packageFiles are song_opening.py, which the server imports, and the PDF reader it starts as a process of its own: release name, with its folder, to source path, hashed into DEPLOYMENT.json packageFiles.",
     "runtimeFiles": [
       "server.py",
       "run-windows.py",
@@ -27,6 +27,7 @@
       "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt"
     },
     "packageFiles": {
+      "song_opening.py": "workbench/player-spike/backend/song_opening.py",
       "read_vector_part.py": "workbench/player-spike/backend/read_vector_part.py",
       "vector_read/__init__.py": "workbench/player-spike/backend/vector_read/__init__.py",
       "vector_read/boxes.py": "workbench/player-spike/backend/vector_read/boxes.py",
@@ -54,6 +55,7 @@
         "workbench/player-spike/site/app/styles/player-panels.css",
         "workbench/player-spike/site/app/styles/library.css",
         "workbench/player-spike/site/app/styles/library-folders.css",
+        "workbench/player-spike/site/app/styles/library-cards.css",
         "workbench/player-spike/site/app/styles/overlays.css",
         "workbench/player-spike/site/app/styles/responsive.css",
         "workbench/player-spike/site/app/styles/touch.css",
@@ -138,6 +140,7 @@
       "workbench/player-spike/site/app/styles/player-panels.css",
       "workbench/player-spike/site/app/styles/library.css",
       "workbench/player-spike/site/app/styles/library-folders.css",
+      "workbench/player-spike/site/app/styles/library-cards.css",
       "workbench/player-spike/site/app/styles/overlays.css",
       "workbench/player-spike/site/app/styles/responsive.css",
       "workbench/player-spike/site/app/styles/touch.css",
