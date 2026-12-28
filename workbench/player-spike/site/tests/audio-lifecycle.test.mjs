@@ -501,9 +501,9 @@ test("10 consecutive song switches reuse one AudioContext and decode each bank o
   assert.equal(harness.contexts.length, 1, "10 song switches must create only 1 AudioContext");
   assert.equal(harness.contexts[0].closeCalls, 0, "song switching must keep the shared AudioContext open");
   assert.equal(
-    harness.fetchCalls.filter((c) => c.url === "/audio/clarinet-sprite.wav").length,
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/clarinet-recorded.wav").length,
     1,
-    "clarinet-sprite.wav must be fetched exactly once across 10 switches",
+    "clarinet-recorded.wav must be fetched exactly once across 10 switches",
   );
   assert.equal(
     harness.fetchCalls.filter((c) => c.url === "/audio/instruments/flute.wav").length,
@@ -633,7 +633,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   let clarinetAttempt = 0;
   const retryHarness = createAudioHarness({
     fetchImpl(url) {
-      if (url === "/audio/clarinet-sprite.wav") {
+      if (url === "/audio/instruments/clarinet-recorded.wav") {
         clarinetAttempt += 1;
         if (clarinetAttempt === 1) {
           const err = new Error("Aborted");
@@ -789,7 +789,7 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   };
   assert.deepEqual(await routesOf(celloPart), [partGain], "大提琴 goes to the part's volume without the clarinet colour");
   assert.deepEqual(await routesOf(clarinetPart), [presence], "Clarinet 3 goes through its colour");
-  assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/clarinet-sprite.wav"));
+  assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/instruments/clarinet-recorded.wav"));
   assert.deepEqual(await routesOf(clarinetInBackground), [backgroundGain], "a clarinet in the background has no solo colour");
   // The other strings of a full score have no samples; a sampled cello would be far quieter than they are.
   assert.deepEqual(await routesOf(celloInBackground), [backgroundGain], "a cello in the background goes to the background");
@@ -834,8 +834,12 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
   audio.disposeSharedAudioEngine();
 });
 
-test("cello notes: short ones are heard, all are even and in tune, and a held one loops without a seam", async () => {
-  const wav = await readFile(new URL("../public/audio/instruments/cello-solo.wav", import.meta.url));
+for (const { name, file, part, lowest, highest } of [
+  // From the open C string to a little above the highest sample.
+  { name: "cello", file: "cello-solo", part: { midiProgram: 43, instrumentFamily: "strings" }, lowest: 36, highest: 88 },
+  { name: "recorded clarinet", file: "clarinet-recorded", part: { midiProgram: 72, instrumentFamily: "woodwind" }, lowest: 48, highest: 93 },
+]) test(`${name} notes: short ones are heard, all are even and in tune, and a held one loops without a seam`, async () => {
+  const wav = await readFile(new URL(`../public/audio/instruments/${file}.wav`, import.meta.url));
   const sampleRate = wav.readUInt32LE(24);
   const dataStart = wav.indexOf("data") + 8;
   const read = (from, seconds) => {
@@ -876,7 +880,7 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
   const audio = await loadAudioModule(harness);
   const engine = audio.getSharedAudioEngine();
   const play = async (midi, durationBeats) => {
-    const note = { startBeat: 0, durationBeats, midi, velocity: .8, track: "part", midiProgram: 43, instrumentFamily: "strings" };
+    const note = { startBeat: 0, durationBeats, midi, velocity: .8, track: "part", ...part };
     await engine.prepare([note]);
     const before = harness.contexts[0].bufferSources.length;
     await engine.play({ bpm: 60, speed: 1, startBeat: 0, stopBeat: durationBeats, events: [note] });
@@ -885,8 +889,7 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
   };
 
   const levels = [];
-  // Every note from the open C string to a little above the highest sample.
-  for (let midi = 36; midi <= 88; midi += 1) {
+  for (let midi = lowest; midi <= highest; midi += 1) {
     const short = await play(midi, .125);
     const sampleStart = short.startOffset;
     assert.equal(short.loop, false);
@@ -909,6 +912,114 @@ test("cello notes: short ones are heard, all are even and in tune, and a held on
   }
   const spread = Math.max(...levels) - Math.min(...levels);
   assert.ok(spread < 2, `held notes are within ${spread.toFixed(1)} dB of each other`);
+  audio.disposeSharedAudioEngine();
+});
+
+test("the recorded clarinet: only for clarinets, the old one plays on until it is there and when it cannot be had", async () => {
+  let arrive = null;
+  let broken = false;
+  const harness = createAudioHarness({
+    fetchImpl: async (url) => {
+      if (url.endsWith("clarinet-recorded.wav")) {
+        if (broken) return { ok: false, status: 404 };
+        await new Promise((resolve) => { arrive = resolve; });
+      }
+      return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(url).buffer };
+    },
+  });
+  const audio = await loadAudioModule(harness);
+  const clarinet = makeSongData("voice").partEvents[0];
+  const inBackground = { ...clarinet, track: "background", partId: "P4", partName: "Clarinet 1" };
+  const cello = { ...clarinet, midi: 48, midiProgram: 43, instrumentFamily: "strings" };
+  const soundsOf = async (engine, events) => {
+    const context = harness.contexts.at(-1);
+    const before = context.bufferSources.length;
+    await engine.play({ bpm: 120, speed: 1, startBeat: 0, stopBeat: 4, events });
+    engine.stop();
+    return context.bufferSources.slice(before).map(({ buffer }) => new TextDecoder().decode(buffer.encoded).split("/").at(-1));
+  };
+
+  const engine = audio.getSharedAudioEngine();
+  engine.setClarinetVoice("standard");
+  await engine.prepare([clarinet]);
+  assert.equal(harness.fetchCalls.length, 1, "the recorded one is not downloaded for who chose the old one");
+  engine.setClarinetVoice("recorded");
+  assert.equal(engine.isPrepared([clarinet]), false);
+  await engine.play({ bpm: 120, speed: 1, startBeat: 0, stopBeat: 4, events: beatEvents(1) });
+  const loading = engine.prepare([clarinet]);
+  await flushMicrotasks();
+  engine.scheduleNote(clarinet, 1, 1);
+  assert.match(new TextDecoder().decode(harness.contexts[0].bufferSources.at(-1).buffer.encoded), /clarinet-sprite/, "the old one plays while the new one loads");
+  arrive();
+  await loading;
+  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground, cello]), ["clarinet-recorded.wav", "clarinet-recorded.wav", "cello-solo.wav"]);
+  engine.setClarinetVoice("standard");
+  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground]), ["clarinet-sprite.wav", "clarinet-sprite.wav"]);
+  audio.disposeSharedAudioEngine();
+
+  broken = true;
+  const offline = audio.getSharedAudioEngine();
+  offline.setClarinetVoice("standard");
+  await offline.prepare([clarinet]);
+  offline.setClarinetVoice("recorded");
+  await offline.prepare([clarinet]);
+  assert.deepEqual(await soundsOf(offline, [clarinet]), ["clarinet-sprite.wav"], "not a synthesizer");
+  audio.disposeSharedAudioEngine();
+});
+
+test("the switch for the recorded clarinet: on at first, turned off for every song, not there for a cello", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const switchIn = (tree) => findElement(tree, (node) => node.type === "button" && node.props["aria-pressed"] !== undefined
+    && findElement(node, (inside) => inside.type === "span" && inside.props.children === "真人錄音音色"));
+  const asked = () => harness.fetchCalls.map(({ url }) => url.split("/").at(-1));
+
+  const first = session.mount({ data: makeSongData("switch-one") });
+  await flushMicrotasks();
+  assert.equal(switchIn(first.rerender()).props["aria-pressed"], true);
+  assert.deepEqual(asked(), ["clarinet-recorded.wav"]);
+  switchIn(first.rerender()).props.onClick();
+  assert.equal(switchIn(first.rerender()).props["aria-pressed"], false);
+  await flushMicrotasks();
+  assert.deepEqual(asked(), ["clarinet-recorded.wav", "clarinet-sprite.wav"]);
+  first.unmount();
+
+  const second = session.mount({ data: makeSongData("switch-two") });
+  assert.equal(switchIn(second.rerender()).props["aria-pressed"], false, "the next song plays the old one too");
+  second.unmount();
+
+  const celloSong = makeSongData("switch-cello");
+  celloSong.song.instrument = "cello";
+  const third = session.mount({ data: celloSong });
+  assert.ok(!switchIn(third.rerender()));
+  third.unmount();
+  audio.disposeSharedAudioEngine();
+});
+
+test("switching while playing goes on from where the music is, with the other sound", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const songData = makeSongData("switch-playing");
+  songData.partEvents = [0, 1, 2, 3].map((startBeat) => ({ ...songData.partEvents[0], startBeat }));
+  const player = session.mount({ data: songData });
+  await flushMicrotasks();
+  const button = (label) => findElement(player.rerender(), (node) => node.type === "button" && node.props["aria-label"] === label);
+  button("播放樂譜").props.onClick();
+  await flushMicrotasks();
+  const [context] = harness.contexts;
+  const before = context.bufferSources.length;
+  assert.ok(before > 0);
+  context.currentTime = .045 + 2 * 60 / 96; // the third beat begins
+  findElement(player.rerender(), (node) => node.type === "button" && findElement(node, (inside) => inside.type === "span" && inside.props.children === "真人錄音音色")).props.onClick();
+  await flushMicrotasks();
+  const again = context.bufferSources.slice(before);
+  assert.equal(again.length, 2, "the third and the fourth note");
+  assert.ok(again.every((source) => source.startTime >= context.currentTime));
+  assert.equal(again[0].startOffset, 30, "MIDI 60 in the old samples, ten seconds apart; in the recorded ones it is at 15");
+  assert.ok(button("暫停樂譜"), "it is still playing");
+  player.unmount();
   audio.disposeSharedAudioEngine();
 });
 

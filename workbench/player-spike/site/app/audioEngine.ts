@@ -2,8 +2,11 @@ import { beatAtScoreSeconds, normalizedTempoMap, scoreSecondsAtBeat } from "./sc
 import { velocityAt } from "./swell";
 import type { NoteEvent, TempoPoint } from "./testSong";
 
+/** Which clarinet every clarinet part plays with: a recorded one, or the SoundFont's that the player had before it. */
+export type ClarinetVoice = "standard" | "recorded";
+
 type SampleBankId =
-  | "clarinet" | "piccolo" | "flute" | "oboe" | "bassoon" | "sax"
+  | "clarinet" | "clarinet-recorded" | "piccolo" | "flute" | "oboe" | "bassoon" | "sax"
   | "trumpet" | "horn" | "trombone" | "tuba"
   | "electric-bass" | "electric-guitar" | "timpani" | "cello" | "cello-pizz";
 
@@ -32,7 +35,7 @@ const notes = (start: number, end: number, step = 4): number[] => {
 };
 
 const shortBank = (
-  slug: Exclude<SampleBankId, "clarinet" | "cello" | "cello-pizz">,
+  slug: Exclude<SampleBankId, "clarinet" | "clarinet-recorded" | "cello" | "cello-pizz">,
   start: number,
   end: number,
   gain: number,
@@ -72,6 +75,21 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800, { attack: .006 }),
   "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200, { attack: .006 }),
   timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
+  // A recorded clarinet (fixtures/build_clarinet_samples.py).
+  "clarinet-recorded": {
+    url: "/audio/instruments/clarinet-recorded.wav",
+    midiNotes: [50, 53, 58, 62, 65, 70, 74, 77, 82, 86, 89],
+    strideSeconds: 5,
+    soundSeconds: 4,
+    loop: {
+      startSeconds: 1,
+      endSeconds: [2.72290, 3.46857, 3.68576, 3.33941, 2.93859, 3.30200, 3.16762, 3.44712, 3.32449, 2.95306, 3.48467],
+    },
+    gain: 3.25,
+    cutoff: 8800,
+    attack: .014,
+    release: .14,
+  },
   // A recorded solo cello (fixtures/build_cello_samples.py), because it is someone's own part.
   cello: {
     url: "/audio/instruments/cello-solo.wav",
@@ -129,6 +147,8 @@ function sampleBankFor(event: NoteEvent): SampleBankId | null {
   if (program === 48 && event.instrumentFamily === "percussion") return "timpani";
   return null;
 }
+
+const isClarinet = (bank: SampleBankId | null): boolean => bank === "clarinet" || bank === "clarinet-recorded";
 
 /** Air blown through the clarinet: noise around this pitch, as loud to the ear as a tone of the same velocity. */
 const air = { frequency: 1700, q: .6, gain: .35, sampleRate: 22050, seconds: 2 };
@@ -193,6 +213,7 @@ export class PracticeAudioEngine {
   private abortControllers = new Map<SampleBankId, AbortController>();
   private contextGeneration = 0;
   private lastVolumes: { part: number; background: number; metronome: number } | null = null;
+  private clarinetVoice: ClarinetVoice = "recorded";
   private readonly decodeTimeoutMs: number;
   private schedulerTimer: number | null = null;
   private queuedEvents: NoteEvent[] = [];
@@ -215,6 +236,25 @@ export class PracticeAudioEngine {
     this.decodeTimeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
       ? timeout
       : DEFAULT_DECODE_TIMEOUT_MS;
+  }
+
+  /** From now on clarinets are to play with this voice. Until its samples are there they go on with the other one's. */
+  setClarinetVoice(voice: ClarinetVoice): void {
+    this.clarinetVoice = voice;
+  }
+
+  /** The samples an event is to be played with. */
+  private wantedBank(event: NoteEvent): SampleBankId | null {
+    const bank = sampleBankFor(event);
+    return bank === "clarinet" && this.clarinetVoice === "recorded" ? "clarinet-recorded" : bank;
+  }
+
+  /** The samples it can be played with now: a clarinet whose own are missing borrows the other voice's. */
+  private playableBank(event: NoteEvent): SampleBankId | null {
+    const wanted = this.wantedBank(event);
+    if (!wanted || !isClarinet(wanted) || this.sampleBuffers.has(wanted)) return wanted;
+    const other = wanted === "clarinet" ? "clarinet-recorded" : "clarinet";
+    return this.sampleBuffers.has(other) ? other : wanted;
   }
 
   /**
@@ -288,7 +328,7 @@ export class PracticeAudioEngine {
   private requestedBanks(events: NoteEvent[]): Set<SampleBankId> {
     const requested = new Set<SampleBankId>();
     for (const event of events) {
-      const bank = sampleBankFor(event);
+      const bank = this.wantedBank(event);
       if (bank) requested.add(bank);
     }
     return requested;
@@ -627,9 +667,9 @@ export class PracticeAudioEngine {
 
   private scheduleNote(event: NoteEvent, when: number, duration: number): void {
     if (!this.context) return;
-    const sampleBank = sampleBankFor(event);
+    const sampleBank = this.playableBank(event);
     // The clarinet colour (presence, the fallback's tone and envelope) is for Clarinet 3's own part only.
-    const clarinetSolo = event.track === "part" && sampleBank === "clarinet";
+    const clarinetSolo = event.track === "part" && isClarinet(sampleBank);
     const output = clarinetSolo ? this.clarinetPresence
       : event.track === "part" ? this.partGain
       : event.track === "background" ? this.backgroundGain : this.metronomeGain;

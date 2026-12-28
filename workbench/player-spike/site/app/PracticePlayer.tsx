@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { occurrenceForMeasureClick } from "../../portable-src/playbackOrder";
 import type { MeasureReport } from "./apiClient";
-import { getSharedAudioEngine, type PracticeAudioEngine } from "./audioEngine";
+import { getSharedAudioEngine, type ClarinetVoice, type PracticeAudioEngine } from "./audioEngine";
 import { ColumnRail } from "./ColumnRail";
 import { DevBuildStamp } from "./DevBuildStamp";
 import type { DevBuild } from "./DevBuildStamp";
@@ -173,6 +173,17 @@ const maximumPlaybackBpm = (songBpm: number): number => Math.max(240, Math.ceil(
 const emptyLibrary = emptyYouTubeLibrary();
 const noSongIds: ReadonlySet<string> = new Set();
 const metronomeSoundKey = "independent-metronome-sound";
+/** localStorage key for the clarinet sound chosen on this device, for every song. */
+const clarinetVoiceKey = "clarinet-voice";
+
+function readClarinetVoice(): ClarinetVoice {
+  try {
+    return localStorage.getItem(clarinetVoiceKey) === "standard" ? "standard" : "recorded";
+  } catch {
+    return "recorded";
+  }
+}
+
 const youtubePauseUnconfirmed = Symbol("youtubePauseUnconfirmed");
 
 function readMetronomeSound() {
@@ -562,6 +573,8 @@ export function PracticePlayer({
     return () => window.clearTimeout(timeoutId);
   }, [reportPress]);
 
+  const [clarinetVoice, setClarinetVoice] = useState<ClarinetVoice>(readClarinetVoice);
+
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
@@ -584,6 +597,7 @@ export function PracticePlayer({
     // tap on play does not sit silent for several seconds on the iPad.
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
+    engine.setClarinetVoice(clarinetVoice);
     engine.cancelUnusedPreloads(allEvents);
     if (engine.isPrepared(allEvents)) {
       // Also clears the flag if an earlier score's preload was cancelled after
@@ -601,7 +615,7 @@ export function PracticePlayer({
       setAudioLoading(false);
     });
     return () => { cancelled = true; };
-  }, [allEvents]);
+  }, [allEvents, clarinetVoice]);
 
   const stopAnimation = useCallback(() => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -753,6 +767,20 @@ export function PracticePlayer({
     saveSettings({ speed: next, playbackBpm: nextBpm });
     if (localPlayingRef.current) void startEngineAt(playhead.get(), next);
   }, [playbackBpm, playhead, saveSettings, song.bpm, startEngineAt]);
+
+  const toggleRecordedClarinet = useCallback(async () => {
+    const next: ClarinetVoice = clarinetVoice === "recorded" ? "standard" : "recorded";
+    setClarinetVoice(next);
+    try { localStorage.setItem(clarinetVoiceKey, next); } catch { /* it then holds until the page is closed */ }
+    getSharedAudioEngine().setClarinetVoice(next);
+    if (!localPlayingRef.current) return;
+    // What sounds goes on while the samples load. The notes already scheduled are then played again with the new sound.
+    const request = scorePlayRequest.current;
+    const engine = await ensureEngine();
+    if (request !== scorePlayRequest.current || !localPlayingRef.current) return;
+    playhead.set(engine.currentBeat());
+    void startEngineAt(playhead.get());
+  }, [clarinetVoice, ensureEngine, playhead, startEngineAt]);
 
   const handleYouTubeTime = useCallback((seconds: number, duration: number) => {
     setYouTubeTime(seconds);
@@ -1452,6 +1480,8 @@ export function PracticePlayer({
             onTogglePartMute={togglePartMute}
             onToggleBackgroundMute={toggleBackgroundMute}
             onToggleMetronome={toggleScoreMetronome}
+            recordedClarinet={clarinetVoice === "recorded"}
+            onToggleRecordedClarinet={() => void toggleRecordedClarinet()}
           />
           </div>
 

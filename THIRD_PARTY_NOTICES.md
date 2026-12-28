@@ -92,8 +92,8 @@ Dual licensed under the MIT license or GPLv3. Uses pako (MIT license).
 
 ## MuseScore MS Basic samples
 
-The WAV samples under `site/public/audio/`, except `instruments/cello-solo.wav`
-and `instruments/cello-pizz.wav`, are rendered from the MS Basic
+The WAV samples under `site/public/audio/`, except `instruments/cello-solo.wav`,
+`instruments/cello-pizz.wav` and `instruments/clarinet-recorded.wav`, are rendered from the MS Basic
 SoundFont distributed with MuseScore. They are covered by the MIT License and
 retain the copyright and permission notice in
 `site/public/audio/MS-Basic-LICENSE.md`.
@@ -108,6 +108,14 @@ dedicated to the public domain under CC0 1.0. The recordings were tuned,
 levelled and, when bowed, looped by
 `workbench/player-spike/fixtures/build_cello_samples.py` and
 `build_cello_pizz_samples.py`.
+
+## VSCO 2 Community Edition clarinet samples
+
+`site/public/audio/instruments/clarinet-recorded.wav` is built from the clarinet
+recordings of VSCO 2 Community Edition by Versilian Studios:
+<https://github.com/sgossner/VSCO-2-CE>. The library is dedicated to the public
+domain under CC0 1.0. The recordings were tuned, levelled and looped by
+`workbench/player-spike/fixtures/build_clarinet_samples.py`.
 
 ## JavaScript dependencies
 

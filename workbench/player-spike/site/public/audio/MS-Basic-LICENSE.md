@@ -1,7 +1,8 @@
 # MS Basic clarinet sample attribution
 
 The `clarinet-sprite.wav` file and the instrument sample files under
-`instruments/`, except `cello-solo.wav` and `cello-pizz.wav`, are rendered from the `MS Basic.sf3` SoundFont bundled with
+`instruments/`, except `cello-solo.wav`, `cello-pizz.wav` and
+`clarinet-recorded.wav`, are rendered from the `MS Basic.sf3` SoundFont bundled with
 MuseScore 4.
 
 MuseScore_General / MS Basic is distributed under the MIT License. It includes

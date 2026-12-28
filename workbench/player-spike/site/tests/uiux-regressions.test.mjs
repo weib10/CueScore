@@ -127,6 +127,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
       audioEngines.push(this);
     }
     isPrepared() { return this.prepared; }
+    setClarinetVoice() {}
     cancelUnusedPreloads() {}
     async preload() { this.prepared = true; }
     async prepare() { this.prepared = true; }

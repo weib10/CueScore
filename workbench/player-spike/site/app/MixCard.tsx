@@ -9,11 +9,14 @@ type MixCardProps = {
   hasBackground?: boolean;
   automaticLead: string | null;
   metronomeOn: boolean;
+  /** Whether clarinets play with the recorded voice. */
+  recordedClarinet: boolean;
   onPartVolumeChange: (volume: number) => void;
   onBackgroundVolumeChange: (volume: number) => void;
   onTogglePartMute: () => void;
   onToggleBackgroundMute: () => void;
   onToggleMetronome: () => void;
+  onToggleRecordedClarinet: () => void;
 };
 
 /** Score mix: the part's and the ensemble's volume with mute, the automatic lead, and the score metronome. Holds no state. */
@@ -25,11 +28,13 @@ export function MixCard({
   hasBackground,
   automaticLead,
   metronomeOn,
+  recordedClarinet,
   onPartVolumeChange,
   onBackgroundVolumeChange,
   onTogglePartMute,
   onToggleBackgroundMute,
   onToggleMetronome,
+  onToggleRecordedClarinet,
 }: MixCardProps) {
   return (
     <section className="control-card">
@@ -88,6 +93,9 @@ export function MixCard({
         </>
       ) : <div className="track-unavailable">此曲尚未匯入樂團總譜</div>}
       <button type="button" className={`toggle-row${metronomeOn ? " is-on" : ""}`} onClick={onToggleMetronome} aria-pressed={metronomeOn}><span>跟譜打拍</span><b>{metronomeOn ? "開" : "關"}</b></button>
+      {instrument === "clarinet3" && (
+        <button type="button" className={`toggle-row${recordedClarinet ? " is-on" : ""}`} onClick={onToggleRecordedClarinet} aria-pressed={recordedClarinet}><span>真人錄音音色</span><b>{recordedClarinet ? "開" : "關"}</b></button>
+      )}
     </section>
   );
 }

@@ -106,6 +106,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
     }
 
     isPrepared() { return this.prepared; }
+    setClarinetVoice() {}
     cancelUnusedPreloads() {}
 
     async preload() {
