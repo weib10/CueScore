@@ -1,5 +1,5 @@
 {
-  "version": "20261229T024008Z-windows-native1",
+  "version": "20261229T174625Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "88b40132bb2265f1fd1c0b99f931aae588dcc8617b41c87b2c65e853aabb1e58"
+      "sha256": "704217cca130fdebf90e2e7877783629092cc56a9451d47411e50d749d4b6493"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -98,13 +98,13 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "a1c079cfdacf97ad3d6115434472b64d6583595d3fc057864f0265bc584baea5",
-    "public-site/app.js": "5231c0d860a827dbb5e210b41d6a3a495df97606c7233d7800e78c3bf8adc0c7",
+    "public-site/app.css": "9cedb484a622ac34b121e4609f20852b73b3d27833b91914876e9faad7e6409b",
+    "public-site/app.js": "fa4d30027200a83f895a08db68dcc9935ba0fca16d9c39b2ea00ba0c2ebfb815",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
     "public-site/THIRD_PARTY_NOTICES.md": "db952a51cfdc1b915c8beda89d2fa6cb5931c92aa3a9dfae388f94a700d5a1da",
-    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "76f71d5731194b08976dfbe5487afa58529ea6adf7539491049bc69e9c0220b7",
+    "public-site/\u4f7f\u7528\u8aaa\u660e.txt": "ea8884777e480e0d5567e74f1685ed6199ba70f1ca63eecde93a4caa105b19f0",
     "public-site/audio/clarinet-sprite.wav": "72c0e0ad1cf1bfc14fc1401912ed7facaa275aab1e607364e09026c34273cc64",
     "public-site/audio/MS-Basic-LICENSE.md": "1a1556b2551755f9bef350f66dea3cc8c4b321222aae70e41473702a21ea976b",
     "public-site/chunks/chunk-6DHFEWGX.js": "11247d28c5c2fb3d976002c2b55fecb6ba19fd88153e11d2c7af5832fd6ff331",
