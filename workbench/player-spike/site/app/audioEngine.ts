@@ -15,8 +15,8 @@ type SampleBank = {
   midiNotes: readonly number[];
   strideSeconds: number;
   soundSeconds: number;
-  /** A held note's loop, for samples made to loop: one start for all, and where each sample jumps back to it. */
-  loop?: { startSeconds: number; endSeconds: readonly number[] };
+  /** A held note's loop, for samples made to loop: where each sample's starts, and where it jumps back to that. */
+  loop?: { startSeconds: readonly number[]; endSeconds: readonly number[] };
   /** A plucked note dies away by itself: it is never held longer than its sample. */
   diesAway?: true;
   gain: number;
@@ -75,32 +75,53 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   "electric-bass": shortBank("electric-bass", 24, 64, 2.35, 4800, { attack: .006 }),
   "electric-guitar": shortBank("electric-guitar", 36, 84, 1.3, 7200, { attack: .006 }),
   timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
-  // A recorded clarinet (fixtures/build_clarinet_samples.py).
+  // A recorded clarinet, every semitone (fixtures/build_tinysol_samples.py).
   "clarinet-recorded": {
     url: "/audio/instruments/clarinet-recorded.wav",
-    midiNotes: [50, 53, 58, 62, 65, 70, 74, 77, 82, 86, 89],
-    strideSeconds: 5,
-    soundSeconds: 4,
+    midiNotes: notes(50, 91, 1),
+    strideSeconds: 3.7,
+    soundSeconds: 3.5,
     loop: {
-      startSeconds: 1,
-      endSeconds: [2.72290, 3.46857, 3.68576, 2.67868, 3.60626, 3.30200, 3.16762, 3.44712, 3.32449, 2.95306, 3.48467],
+      startSeconds: [
+        1.64, 1.84, 1.84, 1.84, 1.84, 1.84, 1.80, 1.84, 1.84, 1.84,
+        1.24, 1.76, 1.80, 1.84, 1.16, 1.84, 1.84, 1.80, 1.24, 1.00,
+        1.84, 1.52, 1.16, 1.32, 1.84, 1.84, 1.72, 1.84, 1.84, 1.36,
+        1.48, 1.60, 1.84, 1.72, 1.84, 1.84, 1.80, 1.32, 1.64, 1.80,
+        1.76, 1.76,
+      ],
+      endSeconds: [
+        3.40000, 3.39456, 3.41583, 3.40771, 3.39088, 3.41578, 3.35420, 3.41646, 3.40898, 3.41315,
+        3.10014, 3.32014, 3.37084, 3.39156, 2.76952, 3.39891, 3.39288, 3.41420, 2.79039, 2.93415,
+        3.39837, 3.11683, 2.71388, 3.40649, 3.41918, 3.41796, 3.27066, 3.41741, 3.41814, 2.91252,
+        3.03274, 3.38621, 3.39660, 3.35587, 3.41070, 3.41868, 3.41683, 3.13855, 3.35288, 3.39061,
+        3.31329, 3.41782,
+      ],
     },
     gain: 3.25,
     cutoff: 8800,
     attack: .014,
     release: .14,
   },
-  // A recorded solo cello (fixtures/build_cello_samples.py), because it is someone's own part.
+  // A recorded solo cello, every semitone (fixtures/build_tinysol_samples.py), because it is someone's own part.
   cello: {
     url: "/audio/instruments/cello-solo.wav",
-    midiNotes: notes(36, 84, 3),
-    strideSeconds: 5,
-    soundSeconds: 4,
+    midiNotes: notes(36, 84, 1),
+    strideSeconds: 3.7,
+    soundSeconds: 3.5,
     loop: {
-      startSeconds: 1,
+      startSeconds: [
+        1.36, 1.80, 1.28, 1.08, 1.48, 1.60, 1.20, 1.08, 1.44, 1.56,
+        1.56, 1.60, 1.24, 1.80, 1.32, 1.72, 1.36, 1.36, 1.56, 1.48,
+        1.64, 1.84, 1.24, 1.40, 1.68, 1.24, 1.08, 1.80, 1.48, 1.80,
+        1.08, 1.32, 1.16, 1.08, 1.00, 1.24, 1.32, 1.28, 1.16, 1.36,
+        1.04, 1.32, 1.04, 1.04, 1.40, 1.12, 1.24, 1.00, 1.40,
+      ],
       endSeconds: [
-        2.63601, 2.67166, 2.60063, 2.68127, 3.11841, 2.92163, 3.28707, 3.29914, 2.84621,
-        3.20794, 2.95728, 2.60943, 2.68372, 3.27061, 3.04236, 2.95143, 2.64576,
+        2.93497, 3.40213, 3.37737, 2.73896, 3.40961, 3.35179, 2.86503, 3.22299, 3.14413, 3.26413,
+        3.35465, 3.23029, 2.90658, 3.39610, 2.94803, 3.41764, 2.96816, 2.96508, 3.25351, 3.34463,
+        3.33528, 3.41129, 3.40612, 3.14857, 3.27823, 2.90485, 3.06358, 3.37719, 3.09651, 3.40925,
+        3.06998, 3.36168, 2.89937, 3.20694, 2.91896, 3.17968, 3.08830, 2.83882, 2.90390, 3.01497,
+        2.91156, 3.25252, 2.68104, 3.11624, 3.33315, 3.22544, 2.81546, 2.90122, 3.07810,
       ],
     },
     gain: 2.25,
@@ -108,7 +129,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
     attack: .012,
     release: .16,
   },
-  // The same cello, plucked (fixtures/build_cello_pizz_samples.py).
+  // Another cello, plucked (fixtures/build_cello_pizz_samples.py).
   "cello-pizz": {
     url: "/audio/instruments/cello-pizz.wav",
     midiNotes: notes(36, 72, 3),
@@ -802,7 +823,7 @@ export class PracticeAudioEngine {
     if (!definition.diesAway && duration > usableDuration - .08) {
       source.loop = true;
       if (definition.loop) {
-        source.loopStart = sampleOffset + definition.loop.startSeconds;
+        source.loopStart = sampleOffset + definition.loop.startSeconds[sampleIndex];
         source.loopEnd = sampleOffset + definition.loop.endSeconds[sampleIndex];
       } else {
         // Loop an integer number of fundamental cycles from the stable portion

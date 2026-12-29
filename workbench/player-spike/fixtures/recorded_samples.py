@@ -1,35 +1,24 @@
-#!/usr/bin/env python3
-"""Build site/public/audio/instruments/cello-solo.wav from a recorded solo cello.
+"""How the recorded samples of site/public/audio/instruments are tuned, evened and looped.
 
-Source: Karoryfer x bigcat cello (CC0-1.0), played by Kamila Borowiak,
-https://github.com/sfzinstruments/karoryfer-bigcat.cello, the Samples/sus/*_mf_*.wav files.
-
-    python build_cello_samples.py <folder with those files> <output.wav>
-
-Needs numpy, scipy, mosqito and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, equally
-loud to the ear, starting as the bow speaks, with a cross-faded loop.  The loop ends it prints belong in the cello bank in
-site/app/audioEngine.ts; tests/audio-lifecycle.test.mjs checks them against the file.
+build_tinysol_samples.py makes the held notes with it and build_cello_pizz_samples.py the plucked ones.
+Needs numpy and ffmpeg.
 """
 
 import math
 import subprocess
-import sys
-import wave
 from pathlib import Path
 
 import numpy as np
 
-from loudness import even_beginning, even_out
-
 SOURCE_RATE = 44100
 RATE = 22050
-STRIDE = 5.0
 SOUND = 4.0
 LOOP_START = 1.0
 LOOP_END = (2.6, 3.3)
 CROSSFADE = .25
-LEVEL_DB = -23.0  # until even_out() has listened
-TARGET = 85.5  # phon
+HARMONICS = (1, 2)
+TUNED = (.8, 3)  # the seconds whose mean pitch is made right
+LEVEL_DB = -23.0  # until loudness.even_out() has listened
 STEPS = {"C": 0, "Eb": 3, "Gb": 6, "A": 9}
 
 
@@ -53,10 +42,10 @@ def band(samples: np.ndarray, low: float, high: float) -> np.ndarray:
 
 
 def cents_off(samples: np.ndarray, frequency: float) -> float:
-    """The held note's mean pitch against the frequency, from its first two harmonics."""
-    held = samples[int(.8 * SOURCE_RATE):int(3 * SOURCE_RATE)]
+    """The held note's mean pitch against the frequency, from its strongest low harmonics."""
+    held = samples[int(TUNED[0] * SOURCE_RATE):int(TUNED[1] * SOURCE_RATE)]
     result = []
-    for harmonic in (1, 2):
+    for harmonic in HARMONICS:
         centre = frequency * harmonic
         signal = band(held, centre / 2 ** (80 / 1200), centre * 2 ** (80 / 1200))
         speed = np.gradient(np.unwrap(np.angle(signal))) * SOURCE_RATE / 2 / math.pi
@@ -98,16 +87,16 @@ def prepare(path: Path, midi: int) -> np.ndarray:
     return samples * 10 ** (LEVEL_DB / 20) / rms(samples[RATE:int(2.6 * RATE)])
 
 
-def close_loop(samples: np.ndarray) -> tuple[np.ndarray, float, float]:
+def close_loop(samples: np.ndarray, start: float = LOOP_START) -> tuple[np.ndarray, float, float]:
     """Cross-fade the end of the loop into what precedes its start; returns (samples, loop end, match)."""
-    first, fade = int(LOOP_START * RATE), int(CROSSFADE * RATE)
+    first, fade = round(start * RATE), int(CROSSFADE * RATE)
     lead = samples[first - fade:first]
     span = samples[int(LOOP_END[0] * RATE) - fade:min(int(LOOP_END[1] * RATE), len(samples) - fade)]
     energy = correlate(span ** 2, np.ones(fade)) * float(np.sum(lead ** 2))
     matches = correlate(span, lead) / np.sqrt(energy)
     end = int(LOOP_END[0] * RATE) + int(np.argmax(matches))
     match = float(np.max(matches))
-    position = np.linspace(0, 1, fade, endpoint=False)
+    position = .5 - .5 * np.cos(np.pi * np.linspace(0, 1, fade, endpoint=False))
     # Constant power whatever the match is.
     fade_in, fade_out = position, 1 - position
     gain = 1 / np.sqrt(fade_in ** 2 + fade_out ** 2 + 2 * match * fade_in * fade_out)
@@ -116,41 +105,3 @@ def close_loop(samples: np.ndarray) -> tuple[np.ndarray, float, float]:
     # Past the loop end the note goes on as it did after the loop start.
     rest = samples[first:first + int(SOUND * RATE) - end]
     return np.concatenate([looped[:end], rest]), end / RATE, match
-
-
-def main() -> None:
-    folder, output = Path(sys.argv[1]), Path(sys.argv[2])
-    notes, ends = {}, []
-    for midi in range(36, 85, 3):
-        octave = midi // 12 - 2
-        name = next(step for step, semitone in STEPS.items() if semitone == midi % 12)
-        # Down bow or up bow: the one that speaks faster, unless its loop matches much worse.
-        candidates = []
-        for bow in "dg":
-            note = prepare(folder / f"{name}{octave}_mf_{bow}.wav", midi)
-            if len(note) < LOOP_END[0] * RATE + CROSSFADE * RATE:
-                continue
-            looped, end, match = close_loop(note)
-            early = 20 * math.log10(rms(looped[:int(.125 * RATE)])) - LEVEL_DB
-            candidates.append((early - 40 * max(.95 - match, 0), bow, looped, end, match, early))
-        _, bow, looped, end, match, early = max(candidates, key=lambda item: item[0])
-        fade = int(.05 * RATE)
-        looped[-fade:] *= np.linspace(1, 0, fade)
-        looped = even_beginning(looped, RATE, midi, cutoff=9000)
-        notes[midi] = np.pad(looped, (0, int(STRIDE * RATE) - len(looped)))
-        ends.append(end)
-        print(f"MIDI {midi}: {name}{octave} bow {bow}, first .125 s {early:.1f} dB, loop end {end:.5f}, match {match:.3f}")
-    gains = even_out(notes, RATE, TARGET, lowest=36, highest=86, cutoff=9000)
-    print("dB:", ", ".join(f"{midi} {gain:+.1f}" for midi, gain in gains.items()))
-    audio = np.concatenate([note * 10 ** (gains[midi] / 20) for midi, note in notes.items()])
-    print(f"peak {np.abs(audio).max():.2f}, {len(audio) / RATE:.0f} s")
-    print("loop ends:", ", ".join(f"{end:.5f}" for end in ends))
-    with wave.open(str(output), "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(RATE)
-        file.writeframes((np.clip(audio, -1, 1) * 32767).round().astype("<i2").tobytes())
-
-
-if __name__ == "__main__":
-    main()

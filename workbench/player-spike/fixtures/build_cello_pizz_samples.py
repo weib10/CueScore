@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from build_cello_samples import RATE, SOURCE_RATE, STEPS, band, read, rms
+from recorded_samples import RATE, SOURCE_RATE, STEPS, band, read, rms
 from loudness import even_out
 
 STRIDE = 3.0

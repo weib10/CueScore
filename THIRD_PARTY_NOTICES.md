@@ -100,22 +100,22 @@ retain the copyright and permission notice in
 
 ## Karoryfer x bigcat cello samples
 
-`site/public/audio/instruments/cello-solo.wav` (bowed) and `cello-pizz.wav`
-(plucked) are built from the solo cello recordings of Karoryfer x bigcat cello
-by Karoryfer Lecolds and bigcat instruments, played by Kamila Borowiak:
+`site/public/audio/instruments/cello-pizz.wav` (plucked) is built from the solo
+cello recordings of Karoryfer x bigcat cello by Karoryfer Lecolds and bigcat
+instruments, played by Kamila Borowiak:
 <https://github.com/sfzinstruments/karoryfer-bigcat.cello>. The library is
-dedicated to the public domain under CC0 1.0. The recordings were tuned,
-levelled and, when bowed, looped by
-`workbench/player-spike/fixtures/build_cello_samples.py` and
-`build_cello_pizz_samples.py`.
+dedicated to the public domain under CC0 1.0. The recordings were tuned and
+levelled by `workbench/player-spike/fixtures/build_cello_pizz_samples.py`.
 
-## VSCO 2 Community Edition clarinet samples
+## TinySOL clarinet and cello samples
 
-`site/public/audio/instruments/clarinet-recorded.wav` is built from the clarinet
-recordings of VSCO 2 Community Edition by Versilian Studios:
-<https://github.com/sgossner/VSCO-2-CE>. The library is dedicated to the public
-domain under CC0 1.0. The recordings were tuned, levelled and looped by
-`workbench/player-spike/fixtures/build_clarinet_samples.py`.
+`site/public/audio/instruments/clarinet-recorded.wav` and `cello-solo.wav` are
+built from TinySOL 6.0 by Carmine-Emanuele Cella, Daniele Ghisi, Vincent
+Lostanlen, Fabien Lévy, Joshua Fineberg and Yan Maresz, recorded at Ircam:
+<https://zenodo.org/record/3685367>. License: Creative Commons Attribution 4.0
+International, <https://creativecommons.org/licenses/by/4.0/>. Changes were made:
+the recordings were cut, tuned, resampled, levelled and looped by
+`workbench/player-spike/fixtures/build_tinysol_samples.py`.
 
 ## JavaScript dependencies
 
