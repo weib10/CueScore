@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
+import { phon } from "./loudness.mjs";
 import { linkPlayerParts } from "./playerParts.mjs";
 
 const audioEngineSourceUrl = new URL("../app/audioEngine.ts", import.meta.url);
@@ -834,11 +835,21 @@ test("Safari interrupted state resumes in place and closed state rebuilds AudioC
   audio.disposeSharedAudioEngine();
 });
 
+/** No note may stand out, least of all from the one beside it. */
+function assertEquallyLoud(loudness, lowest) {
+  const steps = loudness.slice(1).map((value, index) => Math.abs(value - loudness[index]));
+  const step = Math.max(...steps);
+  const at = lowest + steps.indexOf(step);
+  assert.ok(step < 2.5, `MIDI ${at} and ${at + 1} are ${step.toFixed(1)} phon apart`);
+  const range = Math.max(...loudness) - Math.min(...loudness);
+  assert.ok(range < 5, `the loudest and the softest note are ${range.toFixed(1)} phon apart`);
+}
+
 for (const { name, file, part, lowest, highest } of [
   // From the open C string to a little above the highest sample.
   { name: "cello", file: "cello-solo", part: { midiProgram: 43, instrumentFamily: "strings" }, lowest: 36, highest: 88 },
   { name: "recorded clarinet", file: "clarinet-recorded", part: { midiProgram: 72, instrumentFamily: "woodwind" }, lowest: 48, highest: 93 },
-]) test(`${name} notes: short ones are heard, all are even and in tune, and a held one loops without a seam`, async () => {
+]) test(`${name} notes: short ones are heard, all are equally loud to the ear and in tune, and a held one loops without a seam`, async () => {
   const wav = await readFile(new URL(`../public/audio/instruments/${file}.wav`, import.meta.url));
   const sampleRate = wav.readUInt32LE(24);
   const dataStart = wav.indexOf("data") + 8;
@@ -888,13 +899,13 @@ for (const { name, file, part, lowest, highest } of [
     return harness.contexts[0].bufferSources[before];
   };
 
-  const levels = [];
+  const beginnings = [];
+  const loudness = [];
   for (let midi = lowest; midi <= highest; midi += 1) {
     const short = await play(midi, .125);
     const sampleStart = short.startOffset;
     assert.equal(short.loop, false);
     const heldLevel = level(read(sampleStart + 1, 1.5));
-    levels.push(heldLevel);
     const difference = level(read(short.startOffset, .125)) - heldLevel;
     assert.ok(difference > -3, `MIDI ${midi}: a .125 s note starts ${difference.toFixed(1)} dB from the held level`);
 
@@ -902,6 +913,10 @@ for (const { name, file, part, lowest, highest } of [
     const rate = held.playbackRate.value;
     const cents = centsFrom(read(sampleStart + .5, 2), 440 * 2 ** ((midi - 69) / 12) / rate);
     assert.ok(Math.abs(cents) < 6, `MIDI ${midi} sounds ${cents.toFixed(1)} cents off`);
+    // Most notes are over in half a second, so how a note begins counts as much as how it is held.
+    beginnings.push(phon(read(sampleStart + .03, 8192 / sampleRate), sampleRate, rate));
+    const parts = [1, 1.35, 1.7, 2.05].map((from) => phon(read(sampleStart + from, 8192 / sampleRate), sampleRate, rate));
+    loudness.push(parts.reduce((sum, value) => sum + value, 0) / parts.length);
 
     assert.equal(held.loop, true);
     assert.equal(held.startOffset, short.startOffset);
@@ -910,8 +925,8 @@ for (const { name, file, part, lowest, highest } of [
     const seam = similarity(read(held.loopStart - .02, .04), read(held.loopEnd - .02, .04));
     assert.ok(seam > .98, `MIDI ${midi}: the loop's two ends match only ${seam.toFixed(2)}`);
   }
-  const spread = Math.max(...levels) - Math.min(...levels);
-  assert.ok(spread < 2, `held notes are within ${spread.toFixed(1)} dB of each other`);
+  assertEquallyLoud(beginnings, lowest);
+  assertEquallyLoud(loudness, lowest);
   audio.disposeSharedAudioEngine();
 });
 
@@ -1063,7 +1078,7 @@ test("switching while playing goes on from where the music is, with the other so
   audio.disposeSharedAudioEngine();
 });
 
-test("plucked cello notes: in tune, even, and they die away instead of being held", async () => {
+test("plucked cello notes: in tune, equally loud to the ear, and they die away instead of being held", async () => {
   const wav = await readFile(new URL("../public/audio/instruments/cello-pizz.wav", import.meta.url));
   const sampleRate = wav.readUInt32LE(24);
   const dataStart = wav.indexOf("data") + 8;
@@ -1098,7 +1113,7 @@ test("plucked cello notes: in tune, even, and they die away instead of being hel
     return harness.contexts[0].bufferSources[before];
   };
 
-  const levels = [];
+  const loudness = [];
   for (let midi = 36; midi <= 81; midi += 1) {
     const held = await play(noteOf(midi, 12, { plucked: true }));
     assert.equal(held.loop, false, `MIDI ${midi}: a plucked note is never held`);
@@ -1106,7 +1121,7 @@ test("plucked cello notes: in tune, even, and they die away instead of being hel
     // It must end inside its own slot: the next one is another note.
     assert.ok(held.stopTime - held.startTime < 3 / rate, `MIDI ${midi} stops before the next sample`);
     const [pluck, ringing] = [read(held.startOffset, .2), read(held.startOffset + .05, .5)];
-    levels.push(level(pluck));
+    loudness.push(phon(read(held.startOffset, 2048 / sampleRate), sampleRate, rate));
     assert.ok(level(read(held.startOffset, .03)) > level(pluck) - 6, `MIDI ${midi} starts with the pluck`);
     assert.ok(level(read(held.startOffset + 2.79, .2)) < -70, `MIDI ${midi} has died away`);
     const frequency = 440 * 2 ** ((midi - 69) / 12) / rate;
@@ -1116,8 +1131,7 @@ test("plucked cello notes: in tune, even, and they die away instead of being hel
       assert.ok(inTune > off, `MIDI ${midi} is nearer to its own pitch than to one ${cents} cents away`);
     }
   }
-  const spread = Math.max(...levels) - Math.min(...levels);
-  assert.ok(spread < 2, `plucked notes are within ${spread.toFixed(1)} dB of each other`);
+  assertEquallyLoud(loudness, 36);
 
   const urls = harness.fetchCalls.map((call) => call.url);
   assert.deepEqual(urls, ["/audio/instruments/cello-pizz.wav"], "only plucked notes: the bowed samples are not loaded");

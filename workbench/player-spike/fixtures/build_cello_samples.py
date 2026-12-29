@@ -6,8 +6,8 @@ https://github.com/sfzinstruments/karoryfer-bigcat.cello, the Samples/sus/*_mf_*
 
     python build_cello_samples.py <folder with those files> <output.wav>
 
-Needs numpy and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, at one level, starting as
-the bow speaks, with a cross-faded loop.  The loop ends it prints belong in the cello bank in
+Needs numpy, scipy, mosqito and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, equally
+loud to the ear, starting as the bow speaks, with a cross-faded loop.  The loop ends it prints belong in the cello bank in
 site/app/audioEngine.ts; tests/audio-lifecycle.test.mjs checks them against the file.
 """
 
@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from loudness import even_beginning, even_out
+
 SOURCE_RATE = 44100
 RATE = 22050
 STRIDE = 5.0
@@ -26,7 +28,8 @@ SOUND = 4.0
 LOOP_START = 1.0
 LOOP_END = (2.6, 3.3)
 CROSSFADE = .25
-LEVEL_DB = -23.0
+LEVEL_DB = -23.0  # until even_out() has listened
+TARGET = 85.5  # phon
 STEPS = {"C": 0, "Eb": 3, "Gb": 6, "A": 9}
 
 
@@ -117,7 +120,7 @@ def close_loop(samples: np.ndarray) -> tuple[np.ndarray, float, float]:
 
 def main() -> None:
     folder, output = Path(sys.argv[1]), Path(sys.argv[2])
-    slots, ends = [], []
+    notes, ends = {}, []
     for midi in range(36, 85, 3):
         octave = midi // 12 - 2
         name = next(step for step, semitone in STEPS.items() if semitone == midi % 12)
@@ -133,10 +136,13 @@ def main() -> None:
         _, bow, looped, end, match, early = max(candidates, key=lambda item: item[0])
         fade = int(.05 * RATE)
         looped[-fade:] *= np.linspace(1, 0, fade)
-        slots.append(np.pad(looped, (0, int(STRIDE * RATE) - len(looped))))
+        looped = even_beginning(looped, RATE, midi, cutoff=9000)
+        notes[midi] = np.pad(looped, (0, int(STRIDE * RATE) - len(looped)))
         ends.append(end)
         print(f"MIDI {midi}: {name}{octave} bow {bow}, first .125 s {early:.1f} dB, loop end {end:.5f}, match {match:.3f}")
-    audio = np.concatenate(slots)
+    gains = even_out(notes, RATE, TARGET, lowest=36, highest=86, cutoff=9000)
+    print("dB:", ", ".join(f"{midi} {gain:+.1f}" for midi, gain in gains.items()))
+    audio = np.concatenate([note * 10 ** (gains[midi] / 20) for midi, note in notes.items()])
     print(f"peak {np.abs(audio).max():.2f}, {len(audio) / RATE:.0f} s")
     print("loop ends:", ", ".join(f"{end:.5f}" for end in ends))
     with wave.open(str(output), "wb") as file:

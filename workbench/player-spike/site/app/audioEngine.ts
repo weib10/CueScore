@@ -83,7 +83,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
     soundSeconds: 4,
     loop: {
       startSeconds: 1,
-      endSeconds: [2.72290, 3.46857, 3.68576, 3.33941, 2.93859, 3.30200, 3.16762, 3.44712, 3.32449, 2.95306, 3.48467],
+      endSeconds: [2.72290, 3.46857, 3.68576, 2.67868, 3.60626, 3.30200, 3.16762, 3.44712, 3.32449, 2.95306, 3.48467],
     },
     gain: 3.25,
     cutoff: 8800,

@@ -6,8 +6,8 @@ https://github.com/sfzinstruments/karoryfer-bigcat.cello, the Samples/pizzcato/*
 
     python build_cello_pizz_samples.py <folder with those files> <output.wav>
 
-Needs numpy and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, at one level, starting with
-the pluck and dying away as it was recorded, so there is no loop.  Each was recorded four times; the
+Needs numpy, scipy, mosqito and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, equally
+loud to the ear, starting with the pluck and dying away as it was recorded, so there is no loop.  Each was recorded four times; the
 one that rings longest is used.
 """
 
@@ -19,13 +19,15 @@ from pathlib import Path
 import numpy as np
 
 from build_cello_samples import RATE, SOURCE_RATE, STEPS, band, read, rms
+from loudness import even_out
 
 STRIDE = 3.0
 SOUND = 2.8
 FADE = .4
-# Of the first LOUD seconds.
+# Of the first LOUD seconds, until even_out() has listened.
 LEVEL_DB = -21.0
 LOUD = .2
+TARGET = 81.0  # phon
 
 
 def cents_off(samples: np.ndarray, frequency: float) -> float:
@@ -61,16 +63,18 @@ def prepare(samples: np.ndarray, midi: int) -> tuple[np.ndarray, float]:
 
 def main() -> None:
     folder, output = Path(sys.argv[1]), Path(sys.argv[2])
-    slots = []
+    notes = {}
     for midi in range(36, 73, 3):
         name = next(step for step, semitone in STEPS.items() if semitone == midi % 12) + str(midi // 12 - 2)
         takes = {take: read(folder / f"{name}_{take}.wav") for take in range(1, 5)}
         take = max(takes, key=lambda number: ring(takes[number]))
         note, cents = prepare(takes[take], midi)
-        slots.append(np.pad(note, (0, int(STRIDE * RATE) - len(note))))
+        notes[midi] = np.pad(note, (0, int(STRIDE * RATE) - len(note)))
         print(f"MIDI {midi}: {name} take {take}, was {cents:+.1f} cents, {len(note) / RATE:.1f} s, "
               f"{ring(takes[take]):.1f} dB after .5 s, peak {np.abs(note).max():.2f}")
-    audio = np.concatenate(slots)
+    gains = even_out(notes, RATE, TARGET, lowest=36, highest=76, cutoff=9000, plucked=True)
+    print("dB:", ", ".join(f"{midi} {gain:+.1f}" for midi, gain in gains.items()))
+    audio = np.concatenate([note * 10 ** (gains[midi] / 20) for midi, note in notes.items()])
     print(f"peak {np.abs(audio).max():.2f}, {len(audio) / RATE:.0f} s")
     with wave.open(str(output), "wb") as file:
         file.setnchannels(1)
