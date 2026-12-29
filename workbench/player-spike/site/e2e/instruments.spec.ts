@@ -59,28 +59,31 @@ test("the library's bar stays one row on a small iPad held upright, and in the P
     await route.fulfill({ response, json: { ...await response.json(), pairingCode } });
   });
   const header = page.locator("header.library-header");
-  const expectOneRow = async (width: number, height: number, items: number) => {
+  const expectOneRow = async (width: number, height: number) => {
     await page.setViewportSize({ width, height });
     await openLibrary(page);
     const middles = await page.locator(".library-header > .instrument-switch, .library-actions > *").evaluateAll((elements) => elements
       .map((element) => element.getBoundingClientRect())
       .filter((box) => box.height > 0)
       .map((box) => Math.round(box.top + box.height / 2)));
-    expect(middles.length, "the switch, the pairing code on the PC, help, YouTube, import and theme").toBe(items);
+    expect(middles.length, "the switch, import and more").toBe(3);
     expect(Math.max(...middles) - Math.min(...middles), `one row at ${width}px, pairing code ${pairingCode}`).toBeLessThanOrEqual(2);
-    if (!isTouchProject(testInfo)) return;
-    const buttons = ["Clarinet 3", "大提琴", "？ 使用說明", "YouTube 清單", "＋ 新增樂譜"].map((name) => ({ name, locator: header.getByRole("button", { name, exact: true }) }));
-    expect(await controlProblems(page, [...buttons, { name: "深色模式", locator: header.getByRole("switch", { name: "深色模式" }) }]), `at ${width}px`).toEqual([]);
+    const buttons = ["Clarinet 3", "大提琴", "＋ 新增樂譜", "更多"].map((name) => ({ name, locator: header.getByRole("button", { name, exact: true }) }));
+    if (isTouchProject(testInfo)) expect(await controlProblems(page, buttons), 'header at ' + width).toEqual([]);
+    await header.getByRole("button", { name: "更多", exact: true }).click();
+    const code = header.locator(".more-menu-panel .pairing-code");
+    if (pairingCode) await expect(code).toHaveText("iPad 配對碼808080");
+    else await expect(code).toHaveCount(0);
+    await page.keyboard.press("Escape");
   };
-  await expectOneRow(744, 1133, 5);
-  await expectOneRow(768, 1024, 5);
-  await expectOneRow(820, 1180, 5);
+  await expectOneRow(744, 1133);
+  await expectOneRow(768, 1024);
+  await expectOneRow(820, 1180);
 
   pairingCode = "808080";
   // 727: a 744px window less Windows' 17px scrollbar, which these browsers do not draw. 919: just under where the brand mark fits.
   for (const width of [727, 744, 768, 815, 861, 901, 919, 961]) {
-    await expectOneRow(width, 900, 6);
-    await expect(header.locator(".library-actions > .pairing-code")).toHaveText("iPad 配對碼808080");
+    await expectOneRow(width, 900);
   }
 });
 

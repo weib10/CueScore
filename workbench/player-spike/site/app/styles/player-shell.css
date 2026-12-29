@@ -63,8 +63,15 @@
 
 .score-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--sand); border-right: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); }
 
-.score-toolbar { min-height: 67px; padding: 12px 19px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.score-toolbar { min-height: 58px; padding: 6px 19px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .score-toolbar > div:first-child { display: grid; gap: 3px; min-width: 0; }
+.pager-host:empty { display: none; }
+.pager-host .page-turn-bar { margin: 0; gap: 6px; white-space: nowrap; }
+.pager-host .page-turn-bar button { background: transparent; border-color: transparent; color: var(--teal-dark); font-size: 14px; }
+.pager-host .page-turn-label { font-size: 15px; color: var(--ink); }
+.score-toolbar > .pager-host { margin-inline: auto; }
+.score-toolbar:has(.pager-host:not(:empty)):not(:has(.dev-boxes-toggle)) > :is(div:first-child, .score-toolbar-controls) { flex: 1 1 0; min-width: max-content; }
+.score-toolbar:has(.pager-host:not(:empty)) > .score-toolbar-controls { justify-content: flex-end; }
 .score-toolbar strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .score-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .eyebrow { color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .12em; }

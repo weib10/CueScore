@@ -409,6 +409,8 @@ export function LibraryApp() {
   const [showYouTubeSource, setShowYouTubeSource] = useState(false);
   const [importing, setImporting] = useState(false);
   const [readingPdf, setReadingPdf] = useState(false);
+  const pdfInspection = useRef(0);
+  const [pdfName, setPdfName] = useState("");
   const [sourcePageCount, setSourcePageCount] = useState<number | null>(null);
   const [pageStart, setPageStart] = useState("1");
   const [pageEnd, setPageEnd] = useState("");
@@ -531,6 +533,7 @@ export function LibraryApp() {
   }, []);
 
   const openManageFolders = useCallback(() => {
+    setMoreMenuOpen(false);
     setEditingFolderId(null);
     setConfirmingFolderId(null);
     setFolderDialogError("");
@@ -563,6 +566,8 @@ export function LibraryApp() {
 
   const closeImportModal = useCallback(() => {
     setShowImport(false);
+    pdfInspection.current++;
+    setPdfName("");
     setSourcePageCount(null);
     setPageStart("1");
     setPageEnd("");
@@ -1091,6 +1096,8 @@ export function LibraryApp() {
   };
 
   const inspectPartPdf = async (file: File | undefined) => {
+    const inspection = ++pdfInspection.current;
+    setPdfName(file?.name ?? "");
     setSourcePageCount(null); setPageStart("1"); setPageEnd(""); setImportError("");
     if (!file) return;
     setReadingPdf(true);
@@ -1099,15 +1106,23 @@ export function LibraryApp() {
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
       const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
       const document = await loadingTask.promise;
+      // The picker may have been closed and reopened while this document was loading.
+      if (inspection !== pdfInspection.current) {
+        await loadingTask.destroy();
+        return;
+      }
       setSourcePageCount(document.numPages);
       // Small part PDFs normally use every page.  Large books require an
       // explicit end page so a 100+ page bundle cannot start by accident.
       setPageEnd(document.numPages > 20 ? "" : String(document.numPages));
       await loadingTask.destroy();
     } catch {
-      setImportError("無法讀取這份 PDF 的頁數，請重新選擇檔案");
+      if (inspection === pdfInspection.current) {
+        setSourcePageCount(null);
+        setImportError("無法讀取這份 PDF 的頁數，請重新選擇檔案");
+      }
     } finally {
-      setReadingPdf(false);
+      if (inspection === pdfInspection.current) setReadingPdf(false);
     }
   };
 
@@ -1459,6 +1474,7 @@ export function LibraryApp() {
         moreMenuRef={moreMenuRef}
         moreMenuButtonRef={moreMenuButtonRef}
         onToggleMoreMenu={() => setMoreMenuOpen(!moreMenuOpen)}
+        onManageFolders={layoutMode === "mobile" ? openManageFolders : undefined}
         onShowHelp={showHelpDialog}
         onOpenYouTube={openYouTubeFromHeader}
         onOpenImport={openImportModal}
@@ -1479,8 +1495,8 @@ export function LibraryApp() {
 
         {libraryLoaded && pairingRequired && <form className="pairing-panel" onSubmit={(event) => void pairDevice(event)}>
           <span className="eyebrow">第一次連接</span>
-          <h2>配對這台 iPad</h2>
-          <p>回到 PC 的曲庫畫面，輸入右上角顯示的六位數配對碼。Safari 配對一次後會記住。</p>
+          <h2>配對這台裝置</h2>
+          <p>在 PC 曲庫右上角打開「更多」，將裡面的六位數配對碼填在這裡。</p>
           <label htmlFor="cuescore-pairing-code">
             <span>六位數配對碼</span>
             <input
@@ -1503,7 +1519,7 @@ export function LibraryApp() {
             folders={folderList}
             counts={folderSongCounts}
             selection={folderSelection}
-            canWrite={canWrite}
+            canWrite={canWrite && layoutMode !== "mobile"}
             busy={anyTaskRunning}
             scrollRef={folderScrollRef}
             onSelect={selectFolder}
@@ -1522,7 +1538,7 @@ export function LibraryApp() {
             onPracticeFilter={setPracticeFilter}
             view={view}
             onView={chooseView}
-            onManageFolders={folderList.length === 0 && canWrite ? openManageFolders : undefined}
+            onManageFolders={layoutMode !== "mobile" && folderList.length === 0 && canWrite ? openManageFolders : undefined}
             busy={anyTaskRunning}
           />
         )}
@@ -1604,6 +1620,7 @@ export function LibraryApp() {
         <LibraryImportDialog
           instrument={instrument}
           importing={importing}
+          pdfName={pdfName}
           readingPdf={readingPdf}
           sourcePageCount={sourcePageCount}
           pageStart={pageStart}

@@ -1,8 +1,7 @@
 .bar-controls,
 .score-header,
 .drawer-head,
-.drawer-message,
-.more-menu { display: none; }
+.drawer-message { display: none; }
 .drawer-panel { display: contents; }
 .drawer-panel[data-panel="status"],
 .drawer-panel[data-panel="metronome"] { display: none; }
@@ -113,6 +112,11 @@
   display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; position: relative;
   padding: 6px max(12px, env(safe-area-inset-right)) 2px max(12px, env(safe-area-inset-left));
 }
+.practice-app[data-layout="tablet"] .score-header:has(.pager-host:not(:empty)) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
+}
+.score-header .pager-host { grid-column: 2; }
+.score-header .score-menu { justify-self: end; }
 .score-header-back, .score-header-title { display: none; }
 .score-menu { position: relative; flex: none; }
 .score-menu-button {
@@ -195,7 +199,7 @@
   flex: 1 1 0; min-width: 0; min-height: 48px; padding: 0 4px; border: 1px solid transparent; border-radius: 12px;
   background: transparent; color: var(--ink); font-size: 13px; font-weight: 800; white-space: nowrap;
 }
-.drawer-tabs button[aria-selected="true"] { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
+.drawer-tabs button[aria-selected="true"] { border-radius: 0; box-shadow: inset 0 -3px var(--teal); color: var(--teal-dark); }
 .drawer-close { flex: none; display: none; width: 48px; min-height: 48px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font-size: 18px; }
 
 .practice-app:not([data-layout="desktop"]) .drawer-panel { display: grid; gap: 12px; align-content: start; padding-top: 12px; }
@@ -204,6 +208,17 @@
 }
 .practice-app:not([data-layout="desktop"]) .drawer-message { display: block; }
 .practice-app:not([data-layout="desktop"]) .loop-card { display: none; }
+/* Put the mixer before the playback details in the drawer. Keep full-height touch targets. */
+.practice-app:not([data-layout="desktop"]) .mix-card {
+  border: 0; box-shadow: none; background: transparent; padding: 0 6px;
+}
+.mix-card .report-button { margin: 0; }
+.practice-app:not([data-layout="desktop"]) .mix-card .section-heading { align-items: center; margin: 0 0 4px; }
+.practice-app:not([data-layout="desktop"]) .mix-card .slider-row { gap: 0; margin: 0; }
+.practice-app:not([data-layout="desktop"]) .mix-card .slider-head label { font-size: 16px; }
+.practice-app:not([data-layout="desktop"]) .mix-card .slider-head output { font-weight: 700; font-size: 14px; }
+.practice-app:not([data-layout="desktop"]) .mix-card .toggle-row { margin-top: 6px; font-size: 14px; }
+.practice-app:not([data-layout="desktop"]) .mix-card .auto-lead-status { margin: 0; }
 .practice-app:not([data-layout="desktop"]) .local-transport-card .transport { justify-content: flex-start; }
 .practice-app:not([data-layout="desktop"]) .local-transport-card .transport button:not(:first-child) { display: none; }
 .practice-app:not([data-layout="desktop"]) .independent-metronome { position: static; width: auto; max-height: none; margin: 0; }
@@ -280,8 +295,6 @@
   padding-top: max(13px, env(safe-area-inset-top));
   padding-right: max(24px, env(safe-area-inset-right)); padding-left: max(24px, env(safe-area-inset-left));
 }
-/* A small iPad held upright (744 or 768px), or a PC window up to 960px (only the PC's bar also has the pairing code):
-   the 聲部 switch takes the brand mark's room, so the bar stays one row. */
 @media (max-width: 960px) {
   .library-app:not([data-layout="mobile"]) .library-header {
     gap: 10px;
@@ -290,21 +303,9 @@
   .library-app:not([data-layout="mobile"]) .library-header .brand-mark { display: none; }
   .library-app:not([data-layout="mobile"]) .library-actions { gap: 6px; }
 }
-/* With the pairing code there is room for one row in a 744px window (less its scrollbar) only with narrower side padding. */
-@media (max-width: 860px) {
-  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) { gap: 8px; padding-right: 12px; padding-left: 12px; }
-  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) .library-actions { gap: 4px; }
-  .library-app:not([data-layout="mobile"]) .library-header:has(.pairing-code) :is(button, .pairing-code) { padding-right: 6px; padding-left: 6px; }
-  .library-app:not([data-layout="mobile"]) .library-header .pairing-code { min-width: 0; }
-  .library-app:not([data-layout="mobile"]) .library-header .pairing-code strong { letter-spacing: .06em; }
-}
 .library-app:not([data-layout="desktop"]) .app-footer { padding-bottom: max(7px, env(safe-area-inset-bottom)); }
 
-.library-app[data-layout="mobile"] .app-footer,
-.library-app[data-layout="mobile"] .library-actions > .help-button,
-.library-app[data-layout="mobile"] .library-actions > .pairing-code,
-.library-app[data-layout="mobile"] .library-actions > .quiet-button,
-.library-app[data-layout="mobile"] .library-actions > .theme-switch { display: none; }
+.library-app[data-layout="mobile"] .app-footer { display: none; }
 .library-app[data-layout="mobile"] .library-header { min-height: 66px; padding: max(9px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left)); flex-wrap: wrap; position: relative; z-index: 20; }
 .library-app[data-layout="mobile"] .brand-mark { width: 42px; height: 42px; border-radius: 14px; }
 .library-app:not([data-layout="desktop"]) .instrument-switch button { min-height: 44px; }
@@ -323,10 +324,13 @@
 .library-app[data-layout="mobile"] .help-modal { padding: 18px; }
 .library-app[data-layout="mobile"] .help-actions { align-items: stretch; flex-direction: column; }
 .library-app[data-layout="mobile"] .help-actions .primary-button { width: 100%; }
-.library-app[data-layout="mobile"] .more-menu { display: block; position: relative; }
-.more-menu-button { padding: 0; font-size: 20px; font-weight: 900; line-height: 1; }
+.more-menu { position: relative; }
+.more-menu-button span { font-size: 14px; }
+.library-app[data-layout="mobile"] .more-menu-button span { display: none; }
+.library-app[data-layout="mobile"] .more-menu-button { padding: 0; font-size: 20px; font-weight: 900; line-height: 1; }
 .more-menu-panel {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: min(250px, calc(100vw - 24px));
+  max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain;
   display: grid; padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper);
   box-shadow: 0 14px 34px rgba(18, 45, 42, .3);
 }

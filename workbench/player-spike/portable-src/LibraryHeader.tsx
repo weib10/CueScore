@@ -15,7 +15,7 @@ type LibraryHeaderProps = {
   moreMenuRef: RefObject<HTMLDivElement | null>;
   moreMenuButtonRef: RefObject<HTMLButtonElement | null>;
   onToggleMoreMenu: () => void;
-  /** These three, and the instrument switch, also close the ⋯ menu. */
+  onManageFolders?: () => void;
   onShowHelp: () => void;
   onOpenYouTube: () => void;
   onOpenImport: () => void;
@@ -42,12 +42,7 @@ function instrumentSwitch({ instrument, onInstrumentChange, busy }: Pick<Library
   );
 }
 
-/**
- * The library's top bar: name, the instrument switch, pairing code, help, YouTube list, import and
- * theme. The phone layout folds the instrument switch, the pairing code, help, the YouTube list and
- * the theme into the ⋯ menu, and names the instrument after the app's name instead; the CSS shows
- * one or the other. Holds no state.
- */
+/** Shared menu on all layouts. The instrument switch moves inside it only on phones. */
 export function LibraryHeader({
   instrument,
   onInstrumentChange,
@@ -61,18 +56,14 @@ export function LibraryHeader({
   onShowHelp,
   onOpenYouTube,
   onOpenImport,
+  onManageFolders,
 }: LibraryHeaderProps) {
   return (
     <header className="library-header">
       <BrandTitle heading="我的曲庫" detail={INSTRUMENTS[instrument].label} />
       {instrumentSwitch({ instrument, onInstrumentChange, busy }, "is-in-header")}
       <div className="library-actions">
-        {pairingCode && <div className="pairing-code"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
-        <button className="help-button" onClick={onShowHelp}>？ 使用說明</button>
-        {canWrite && <button className="quiet-button" disabled={busy} onClick={onOpenYouTube}>YouTube 清單</button>}
         {canWrite && <button className="primary-button" disabled={busy} onClick={onOpenImport}>＋ 新增樂譜</button>}
-        <ThemeSwitch />
-        {/* The phone layout folds the instrument switch, the pairing code, help, the YouTube list and the theme into this disclosure; CSS shows one or the other. */}
         <div className="more-menu" ref={moreMenuRef}>
           <button
             type="button"
@@ -82,11 +73,12 @@ export function LibraryHeader({
             aria-expanded={moreMenuOpen}
             aria-controls="cuescore-more-menu"
             onClick={onToggleMoreMenu}
-          >⋯</button>
+          ><span>更多 </span>⋯</button>
           {moreMenuOpen && (
             <div className="more-menu-panel" id="cuescore-more-menu" role="group" aria-label="更多選項">
               {instrumentSwitch({ instrument, onInstrumentChange, busy }, "is-in-menu")}
               {pairingCode && <div className="pairing-code is-in-menu"><span>iPad 配對碼</span><strong>{pairingCode}</strong></div>}
+              {canWrite && onManageFolders && <button type="button" disabled={busy} onClick={onManageFolders}>管理資料夾</button>}
               <button type="button" onClick={onShowHelp}>？ 使用說明</button>
               {canWrite && <button type="button" disabled={busy} onClick={onOpenYouTube}>YouTube 清單</button>}
               <ThemeSwitch />

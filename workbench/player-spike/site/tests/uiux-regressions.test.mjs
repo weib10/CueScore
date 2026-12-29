@@ -931,6 +931,7 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const pdfMod = await compileTsModule(pdfScoreSourceUrl, "PdfScore.tsx", context, {
@@ -1139,12 +1140,12 @@ test("17. responsive CSS architecture: compact .song-row, <=900px stacking, stic
   assert.match(css, /\.song-row-open\s*\{[^}]*overflow-wrap:\s*anywhere/);
   assert.match(css, /\.song-sheet-head h2\s*\{[^}]*overflow-wrap:\s*anywhere/);
 
-  // 5. Scrollable .help-modal & .import-modal flex shell + 2-column .help-steps on >=640px
+  // 5. Scrollable .help-modal & .import-modal flex shell + expandable questions
   assert.match(css, /\.help-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
   assert.match(css, /\.help-modal\s*\{[^}]*overflow:\s*hidden/);
   assert.match(css, /\.help-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
   assert.match(css, /\.help-steps\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/);
-  assert.match(css, /@media\s*\(min-width:\s*640px\)\s*\{[^}]*\.help-steps\s*\{[^}]*repeat\(2,/);
+  assert.match(css, /\.help-steps summary\s*\{[^}]*min-height:\s*48px/);
   assert.match(css, /\.import-modal\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/);
   assert.match(css, /\.import-modal\s*\{[^}]*max-height:\s*min\(860px,\s*calc\(100dvh - 32px\)\)/);
 });
@@ -1224,7 +1225,7 @@ test("20. song rows: the title is a stretched tap area, the chip keeps one width
   }
   assert.ok(sheet.lastIndexOf("刪除曲目") > sheet.lastIndexOf("重新辨識") && sheet.lastIndexOf("刪除曲目") > sheet.lastIndexOf("查看總譜 PDF"), "刪除曲目 is the last item");
   assert.match(header, /more-menu-panel[\s\S]*?pairing-code is-in-menu/, "the pairing code is also in the ⋯ menu");
-  assert.match(css, /\.library-app\[data-layout="mobile"\] \.library-actions > \.pairing-code[\s\S]*?\{[^}]*display:\s*none/);
+  assert.equal(header.match(/className="pairing-code/g)?.length, 1, "no duplicate code outside the menu");
 });
 
 test("21. library list: rows rest on their fill with a transparent border, groups have plain headings, and a row without a chip keeps ⋯ in the last column", async () => {
@@ -1249,7 +1250,7 @@ test("21. library list: rows rest on their fill with a transparent border, group
   assert.match(css, /\.song-row-more\s*\{[^}]*grid-column:\s*3/);
   // 管理資料夾 with no folder row: a quiet text button, still 44px on the touch layouts (touch.css's rule for every button).
   assert.match(css, /\.manage-folders-quiet\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent/);
-  // On the phone the search, that button and the view switch share a line; the pills have the next one to themselves.
+  // On the phone the search and the view switch share a line; the pills have the next one to themselves.
   assert.match(css, /\.library-app\[data-layout="mobile"\] \.search-box\s*\{[^}]*flex:\s*1 1 130px/);
   assert.match(css, /\.library-app\[data-layout="mobile"\] \.practice-filter-wrap\s*\{[^}]*flex:\s*0 0 100%/);
 });

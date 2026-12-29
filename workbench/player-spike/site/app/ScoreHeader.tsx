@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from "react";
 import type { DisplayMode } from "./scoreFit";
 
 type ScoreHeaderProps = {
+  pagerRef?: (host: HTMLDivElement | null) => void;
   title: string;
   onBack?: () => void;
   scoreView: "real" | "recognized";
@@ -31,6 +32,7 @@ export function scoreViewSummary(scoreView: "real" | "recognized", hasRecognized
  * has no room for. The desktop hides it (its score toolbar has the same switches). Holds no state.
  */
 export function ScoreHeader({
+  pagerRef,
   title,
   onBack,
   scoreView,
@@ -47,6 +49,7 @@ export function ScoreHeader({
     <div className="score-header">
       {onBack && <button className="back-button score-header-back" type="button" onClick={onBack} aria-label="返回曲庫">‹ 曲庫</button>}
       <h1 className="score-header-title">{title}</h1>
+      {pagerRef && <div className="pager-host" ref={pagerRef} />}
       <div className="score-menu">
         <button
           type="button"

@@ -1,6 +1,6 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
-  expect, expectKnownIssue, horizontalScrollers, isTouchProject, openLibrary, openSong, openSongMenu, songWithPages, test, visiblePlayButton,
+  expect, expectKnownIssue, horizontalScrollers, isTouchProject, openLibrary, openSong, openSongMenu, songWithPages, test, visiblePlayButton, folderManagerButton,
 } from "./fixtures";
 
 // The Phase 2 acceptance bar for the three layouts. Each check is its own test, so
@@ -90,7 +90,7 @@ function folderWrites(page: Page): string[] {
 
 /** Open 管理資料夾 and wait for its list. */
 async function openManageFolders(page: Page) {
-  await page.getByRole("button", { name: "管理資料夾", exact: true }).click();
+  await (await folderManagerButton(page)).click();
   const dialog = page.getByRole("dialog", { name: "我的資料夾" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "改名 合奏 A", exact: true })).toBeVisible();
@@ -162,8 +162,8 @@ test("only the phone's folder row scrolls sideways; desktop and iPad wrap it", a
       const frame = button.parentElement!.getBoundingClientRect();
       return box.left >= frame.left - 1 && box.right <= frame.right + 1;
     }), { message: "the selected folder is scrolled into view" }).toBe(true);
-    const manage = await page.getByRole("button", { name: "管理資料夾", exact: true }).boundingBox();
-    expect(manage && manage.x >= 0 && manage.x + manage.width <= (page.viewportSize()?.width ?? 0), "管理資料夾 stays on screen").toBe(true);
+    const manage = await page.getByRole("button", { name: "更多", exact: true }).boundingBox();
+    expect(manage && manage.x >= 0 && manage.x + manage.width <= (page.viewportSize()?.width ?? 0), "the folder management entry point stays on screen").toBe(true);
   } else {
     expect(size.scroll, "the folder row wraps instead of scrolling").toBeLessThanOrEqual(size.client);
   }
@@ -183,7 +183,7 @@ test("the library's folder, search and filter controls are not covered by anythi
   const covered = await coveredControls([
     { name: "folder 全部", locator: folders.getByRole("button").first() },
     { name: "the first folder", locator: folders.getByRole("button").nth(1) },
-    { name: "管理資料夾", locator: page.getByRole("button", { name: "管理資料夾", exact: true }) },
+    { name: "管理資料夾", locator: page.getByRole("button", { name: expectedLayout(testInfo) === "mobile" ? "更多" : "管理資料夾", exact: true }) },
     { name: "search", locator: page.getByRole("searchbox", { name: "搜尋曲名" }) },
     ...["全部", "練習中", "待練", "不練了"].map((label, index) => ({ name: `pill ${label}`, locator: pills.getByRole("button").nth(index) })),
     { name: "a row's title button", locator: page.locator(".song-row-open").first() },

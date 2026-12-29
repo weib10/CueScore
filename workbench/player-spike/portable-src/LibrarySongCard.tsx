@@ -29,7 +29,10 @@ export const songMenuButtonId = (songId: string) => `cuescore-song-menu-${songId
 /** "Suite - II. Song" and "Suite (2nd Part)" in two: on a card the piece is large and its movement or part small. */
 function splitTitle(title: string): [piece: string, rest: string | null] {
   const [, piece, movement, part] = /^(.+?)(?: - (.+)| (\(.+\)))$/.exec(title) ?? [];
-  return piece ? [piece, movement ?? part] : [title, null];
+  if (piece) return [piece, movement ?? part];
+  // Only split an unambiguous trailing part. Keep the full title for search and the accessible name.
+  const match = /^(.+?)[-_]((?:B[b♭][-_])?Clarinet[-_]\d+|Cello)$/i.exec(title);
+  return match ? [match[1], match[2].replace(/[-_]/g, " ")] : [title, null];
 }
 
 type LibrarySongCardProps = {

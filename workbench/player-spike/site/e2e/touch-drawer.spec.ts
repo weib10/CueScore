@@ -91,6 +91,8 @@ test("each drawer tab shows its own controls", async ({ page }, testInfo) => {
   const panel = (name: string) => page.getByRole("tabpanel", { name, exact: true });
 
   await openDrawerTab(page, "混音");
+  await expect(panel("混音").locator(".mix-card .report-button")).toBeInViewport();
+  await expect(panel("混音").getByRole("slider", { name: "Clarinet 3 音量" })).toBeInViewport();
   await expect(panel("混音").getByRole("slider", { name: "樂譜播放位置" })).toBeVisible();
   await expect(panel("混音").getByRole("button", { name: "回到開頭" })).toBeVisible();
   await expect(panel("混音").getByRole("slider", { name: "樂譜 BPM" })).toBeVisible();
@@ -171,24 +173,20 @@ test("the desktop keeps its side panel and shows no drawer controls", async ({ p
   expect(Math.round(asideBox!.width)).toBe(390);
 });
 
-test("the phone library folds the 聲部 switch, the pairing code, help, the YouTube list and the theme into a ⋯ menu", async ({ page }, testInfo) => {
+test("the library menu holds pairing, help, YouTube and theme on all sizes, and instruments on phones", async ({ page }, testInfo) => {
   await openLibrary(page);
   const header = page.locator("header.library-header");
   const more = header.getByRole("button", { name: "更多", exact: true });
   // The host PC (this test's 127.0.0.1) is shown the code; it is read from the server, not from the page.
   const pairingCode = ((await (await page.request.get("/api/songs")).json()) as { pairingCode?: string | null }).pairingCode ?? null;
-  if (!testInfo.project.name.endsWith("-phone")) {
-    // Desktop and iPad show the buttons themselves, the pairing code with them.
-    await expect(more).toBeHidden();
-    if (pairingCode) await expect(header.locator(".library-actions > .pairing-code")).toContainText(pairingCode);
-    for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
-    await expect(header.getByRole("switch", { name: /深色模式/ })).toBeVisible();
+  const phone = testInfo.project.name.endsWith("-phone");
+  if (phone) {
+    await expect(header.getByRole("group", { name: "聲部", exact: true })).toHaveCount(0);
+    await expect(header.locator(".brand-detail")).toHaveText(" · Clarinet 3");
+  } else {
     await expect(header.getByRole("group", { name: "聲部", exact: true })).toBeVisible();
-    await expect(header.locator(".brand-detail"), "the switch names the instrument").toBeHidden();
-    return;
+    await expect(header.locator(".brand-detail")).toBeHidden();
   }
-  await expect(header.getByRole("group", { name: "聲部", exact: true })).toHaveCount(0);
-  await expect(header.locator(".brand-detail"), "the phone names the instrument after the app's name").toHaveText(" · Clarinet 3");
   for (const name of ["？ 使用說明", "YouTube 清單"]) await expect(header.getByRole("button", { name, exact: true })).toBeHidden();
   await expect(header.locator(".library-actions > .pairing-code"), "the header itself shows no code on the phone").toBeHidden();
   await expect(more).toHaveAttribute("aria-expanded", "false");
@@ -200,7 +198,7 @@ test("the phone library folds the 聲部 switch, the pairing code, help, the You
   await expect(menu.getByRole("button", { name: "？ 使用說明", exact: true })).toBeVisible();
   await expect(menu.getByRole("button", { name: "YouTube 清單", exact: true })).toBeVisible();
   await expect(menu.getByRole("switch", { name: /深色模式/ })).toBeVisible();
-  await expect(menu.getByRole("group", { name: "聲部", exact: true }).getByRole("button", { name: "Clarinet 3", exact: true })).toHaveAttribute("aria-pressed", "true");
+  if (phone) await expect(menu.getByRole("group", { name: "聲部", exact: true }).getByRole("button", { name: "Clarinet 3", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(more).toBeFocused();
@@ -215,8 +213,14 @@ test("the phone library folds the 聲部 switch, the pairing code, help, the You
   await more.click();
   await menu.getByRole("button", { name: "？ 使用說明", exact: true }).click();
   await expect(menu).toHaveCount(0);
-  const help = page.getByRole("dialog", { name: "怎麼使用" });
+  const help = page.getByRole("dialog", { name: "練習指南" });
   await expect(help).toBeVisible();
+  const loop = help.locator("details").filter({ hasText: "如何反覆練一段" });
+  await expect(loop.locator("p")).toBeHidden();
+  await loop.locator("summary").press("Enter");
+  await expect(loop.locator("p")).toBeVisible();
+  await loop.locator("summary").click();
+  await expect(loop.locator("p")).toBeHidden();
   await expect(help.getByRole("link", { name: "授權" })).toBeVisible();
   await expect(help.getByRole("link", { name: "原始碼" })).toBeVisible();
 });

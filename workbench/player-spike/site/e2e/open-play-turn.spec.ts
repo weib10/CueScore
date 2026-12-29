@@ -89,6 +89,9 @@ test("next page shows page 2", async ({ page }, testInfo) => {
   await openSong(page, song);
   const pager = page.getByRole("navigation", { name: "分頁切換" });
   await expect(pager).toContainText(`第 1 / ${song.pages} 頁`);
+  const phone = testInfo.project.name.endsWith("-phone");
+  await expect(page.locator(".pager-host .page-turn-bar")).toHaveCount(phone ? 0 : 1);
+  await expect(pager.getByRole("button", { name: "上一頁" })).toBeDisabled();
   await pager.getByRole("button", { name: "下一頁" }).click();
   await expect(pager).toContainText(`第 2 / ${song.pages} 頁`);
   await expectPageImageLoaded(page, 2);

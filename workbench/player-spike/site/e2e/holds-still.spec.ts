@@ -1,7 +1,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import {
   expect, expectHoldsStill, expectKnownIssue, isTouchProject, openDrawerTab, openLibrary, openSong, rewriteSongsResponse, songWithPages, test,
-  type HoldsStillOptions,
+  type HoldsStillOptions, folderManagerButton,
 } from "./fixtures";
 
 // "Hold still": a state change must not move or resize a control the user is about to tap. One snapshot of
@@ -366,10 +366,13 @@ test("the library holds still while the 管理資料夾 dialog opens and closes"
   const open = page.getByRole("button", { name: "管理資料夾", exact: true });
   // Start scrolled down the way a finger leaves the page (the button just inside the top of the screen), so a
   // dialog that resets or shifts the scroll position moves every row and is caught, not only a page at the top.
-  await open.evaluate((button) => window.scrollTo(0, button.getBoundingClientRect().top + window.scrollY - 8));
+  const anchor = testInfo.project.name.endsWith("-phone") ? page.locator(".more-menu-button") : open;
+  await anchor.evaluate((button) => window.scrollTo(0, button.getBoundingClientRect().top + window.scrollY - 8));
   expect(await page.evaluate(() => window.scrollY), "the library is scrolled before the dialog opens").toBeGreaterThan(0);
   const dialog = page.getByRole("dialog", { name: "我的資料夾" });
-  await tap(library, open, {
+  // Compare the entire transition. The phone's intermediate menu closes when its item is chosen.
+  await expectHoldsStill(library, async () => (await folderManagerButton(page)).click(), {
+    target: anchor,
     message: "opening 管理資料夾",
     until: () => expect(dialog).toBeVisible(),
   });

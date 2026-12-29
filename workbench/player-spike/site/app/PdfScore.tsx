@@ -2,6 +2,7 @@
 /* Rasterized local scans are the intentional stable iPad path, so this renders plain <img> elements. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { createRenderLedger, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { DevBoxLayer } from "./measureBoxes";
@@ -19,6 +20,7 @@ type PdfScoreProps = {
   displayMode: "page" | "continuous";
   onMeasureClick: (measureId: string) => void;
   pageNumber?: number;
+  pagerHost?: HTMLDivElement | null;
   onPageCount?: (count: number) => void;
   /** Percent (75, 100, 125, 150). CSS sizes the page boxes; here it re-centres the current bar and sizes PDF canvases for the zoomed box. */
   zoom?: number;
@@ -66,15 +68,17 @@ function DevBoxOverlay({ layers, pageIndex }: { layers?: DevBoxLayer[]; pageInde
 }
 
 function PageTurnBar({
+  host,
   activePageIndex,
   totalPages,
   onSelectPage,
 }: {
+  host?: HTMLDivElement | null;
   activePageIndex: number;
   totalPages: number;
   onSelectPage: (pageIndex: number) => void;
 }) {
-  return (
+  const bar = (
     <div className="page-turn-bar" role="navigation" aria-label="分頁切換">
       <button
         type="button"
@@ -91,6 +95,8 @@ function PageTurnBar({
       >下一頁</button>
     </div>
   );
+  // Keep manual turns and preloading owned by the score, even when the controls share the toolbar.
+  return host ? createPortal(bar, host) : bar;
 }
 
 function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[] }) {
@@ -267,6 +273,7 @@ function RasterScore({ pageUrls, ...props }: PdfScoreProps & { pageUrls: string[
       {props.pageNumber === undefined && props.displayMode === "page" && pageUrls.length > 1 && (
         <PageTurnBar
           activePageIndex={activePageIndex}
+          host={props.pagerHost}
           totalPages={pageUrls.length}
           onSelectPage={(nextPage) => {
             setPageOverride({ forMeasurePage: measurePageIndex, page: nextPage });
@@ -537,6 +544,7 @@ function PdfDocumentScore(props: PdfScoreProps) {
       {props.pageNumber === undefined && props.displayMode === "page" && document.numPages > 1 && (
         <PageTurnBar
           activePageIndex={activePageIndex}
+          host={props.pagerHost}
           totalPages={document.numPages}
           onSelectPage={(nextPage) => setPageOverride({ forMeasurePage: measurePageIndex, page: nextPage })}
         />

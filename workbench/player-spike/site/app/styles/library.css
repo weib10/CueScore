@@ -13,12 +13,16 @@
   --dark-archived-surface: #191e24;
 }
 :root[data-theme="dark"] .library-app .segmented button.active {
-  background: #3b4c52; color: #d1f3ec; box-shadow: inset 0 0 0 1px #b8fff41f, 0 1px 4px #0003;
+  background: var(--dark-selected); color: var(--dark-accent-text); box-shadow: none;
 }
 :root[data-theme="dark"] .library-app input::placeholder { color: #a3adb7; opacity: 1; }
 
 .library-app { min-height: 100vh; display: flex; flex-direction: column; background: linear-gradient(145deg, var(--dark-background, #edf3ef) 0%, var(--dark-background, #f7f3e8) 100%); }
-.library-header { min-height: 78px; padding: 13px 24px; display: flex; align-items: center; gap: 14px; background: var(--dark-panel, rgba(255, 254, 251, .96)); border-bottom: 1px solid var(--dark-border, rgba(24, 52, 61, .12)); box-shadow: 0 3px 18px rgba(39, 67, 62, .06); }
+.library-header { min-height: 78px; padding: 13px max(18px, (100% - 1180px) / 2); display: flex; align-items: center; gap: 14px; position: relative; z-index: 20; }
+.library-header .primary-button { box-shadow: none; }
+.library-app :is(.instrument-switch, .view-switch) { background: transparent; }
+.library-app :is(.instrument-switch, .view-switch) button { font-size: 14px; }
+.library-app :is(.instrument-switch, .view-switch) button.active { background: var(--mint); box-shadow: none; }
 /* The 聲部 switch: each instrument has a library of its own. The ⋯ menu's copy and the name after the app's are the phone's (touch.css). */
 .instrument-switch { flex-shrink: 0; }
 .instrument-switch button { white-space: nowrap; }
@@ -29,7 +33,6 @@
 .pairing-code { display: grid; justify-items: center; min-width: 96px; padding: 5px 10px; border: 1px solid var(--dark-border, #a9c9c2); border-radius: 12px; background: var(--dark-info-surface, #edf7f3); }
 .pairing-code span { color: var(--muted); font-size: 12px; font-weight: 750; }
 .pairing-code strong { color: var(--teal-dark); font-size: 18px; letter-spacing: .13em; font-variant-numeric: tabular-nums; }
-.help-button { min-height: 40px; flex-shrink: 0; white-space: nowrap; border: 1px solid var(--dark-border, #a9c9c2); background: var(--dark-info-surface, #edf7f3); color: var(--teal-dark); border-radius: 12px; padding: 9px 12px; font-size: 13px; font-weight: 800; }
 .library-content { width: min(1180px, calc(100% - 34px)); margin: 0 auto; padding: 22px 0 36px; flex: 1; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 16px; padding: 12px 15px; border: 1px solid var(--dark-selected-border, #a8d4c8); border-radius: 13px; background: var(--dark-info-surface, #e8f6f1); color: var(--dark-accent-text, #275f56); font-size: 13px; }
 .notice.error { border-color: var(--dark-error-border, #efc1b7); background: var(--dark-error-surface, #fff0ed); color: var(--dark-error-text, #934032); }
@@ -42,16 +45,14 @@
 .pairing-panel .primary-button { justify-self: stretch; }
 .practice-filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .practice-filter-pill {
-  min-height: 40px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px;
-  border: 1px solid var(--line); border-radius: 999px; background: var(--dark-panel, rgba(255, 254, 251, .92));
-  color: var(--ink); font-size: 13px; font-weight: 750;
+  min-height: 44px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 9px;
+  border: 0; background: transparent; color: var(--ink); font-size: 14px; font-weight: 750;
 }
-.practice-filter-pill b {
-  min-width: 20px; padding: 1px 6px; border-radius: 999px;
-  background: var(--dark-control, #e6ece8); color: var(--muted); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+.practice-filter-pill b { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.practice-filter-pill.active { box-shadow: inset 0 -3px var(--teal); color: var(--teal-dark); }
+@media (hover: hover) {
+  .practice-filter-pill:hover { color: var(--teal-dark); background: var(--mint); }
 }
-.practice-filter-pill.active { border-color: var(--teal); background: var(--mint); color: var(--teal-dark); }
-.practice-filter-pill.active b { background: var(--teal); color: var(--on-accent); }
 /* The song list: one compact row per song (a stretched title button opens it, the chip tells the practice status, ⋯ opens the sheet). */
 .song-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 14px; }
 .song-grid > .empty-card { grid-column: 1 / -1; }

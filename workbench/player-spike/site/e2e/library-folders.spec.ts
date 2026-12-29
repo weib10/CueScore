@@ -3,7 +3,7 @@ import {
   listedTitles,
   expect, expectKnownIssue, fixtureFolder, folderButton, horizontalScrollers, isTouchProject, openArchivedSection, openLibrary, openSongMenu,
   practicePill, rewriteSongsResponse, scratchSong, serverSong, songCard, songMenuButton, songSection, songWithPages, statusChip, test,
-  type FixtureSong,
+  type FixtureSong, folderManagerButton,
 } from "./fixtures";
 
 // The folder row, the search and BUG-4, in every project. Nothing here changes folders.json:
@@ -203,7 +203,7 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   expect(titles.indexOf(song.title), "sorted after the practicing etude").toBeGreaterThan(titles.indexOf(etude.title));
 });
 
-test("with no folders there is no folder row, and 管理資料夾 sits at the right end of the filter row", async ({ page }, testInfo) => {
+test("with no folders there is no folder row, and 管理資料夾 remains available through the menu or filter row", async ({ page }, testInfo) => {
   // The library as it is without folders: the real songs, an empty folders object (nothing is written).
   await rewriteSongsResponse(page, (body) => { body.folders = { schemaVersion: 1, folders: [], assignments: {} }; });
   await openLibrary(page);
@@ -214,7 +214,7 @@ test("with no folders there is no folder row, and 管理資料夾 sits at the ri
   await expect(page.locator(".filter-label")).toHaveCount(0);
   await expect(page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true })).toBeVisible();
 
-  const manage = page.locator(".filter-row").getByRole("button", { name: "管理資料夾", exact: true });
+  const manage = await folderManagerButton(page);
   await expect(manage).toBeVisible();
   await expect(page.getByRole("button", { name: "管理資料夾", exact: true }), "the only one").toHaveCount(1);
   const style = await manage.evaluate((element) => {
@@ -229,8 +229,8 @@ test("with no folders there is no folder row, and 管理資料夾 sits at the ri
   const pills = (await page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).boundingBox())!;
   const search = (await page.getByRole("searchbox", { name: "搜尋曲名" }).boundingBox())!;
   if (testInfo.project.name.endsWith("-phone")) {
-    // The phone: the search and the button share a line, the pills take the next.
-    expect(Math.abs(box.y + box.height / 2 - (search.y + search.height / 2)), "on the search's line").toBeLessThanOrEqual(8);
+    await expect(page.locator(".more-menu-panel")).toBeVisible();
+    await expect(page.locator(".filter-row .manage-folders-quiet")).toHaveCount(0);
     expect(pills.y, "the pills below").toBeGreaterThan(search.y + search.height - 1);
   } else {
     expect(box.x, "right of the pills").toBeGreaterThanOrEqual(pills.x + pills.width - 1);

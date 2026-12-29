@@ -1481,3 +1481,20 @@ test("這小節怪怪的 is not offered where the device may not write to the li
   const player = await renderForReports({ canManageLibrary: false });
   assert.equal(player.button(), null);
 });
+
+test("automatic lead details are developer-only, including the ensemble fallback", async () => {
+  for (const gain of [1, 1.38]) {
+    const data = {
+      ...soloScore,
+      song: { ...soloScore.song, hasBackground: true },
+      backgroundEvents: [{ startBeat: 0, durationBeats: 1, ensembleGain: gain, partName: "Flute" }],
+    };
+    for (const devMode of [false, true]) {
+      const { tree } = await renderPracticePlayer({ data, devMode });
+      const status = findElement(tree, (node) => node.props?.className === "auto-lead-status");
+      if (devMode) assert.equal(findElement(status, (node) => node.type === "b").props.children, gain > 1 ? "Flute" : "此段為合奏");
+      else assert.equal(status, null);
+      assert.equal(data.backgroundEvents[0].ensembleGain, gain);
+    }
+  }
+});

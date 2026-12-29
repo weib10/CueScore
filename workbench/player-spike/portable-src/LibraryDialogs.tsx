@@ -32,6 +32,7 @@ type LibraryImportDialogProps = {
   /** The instrument whose library is showing: the new song is that instrument's. */
   instrument: InstrumentId;
   importing: boolean;
+  pdfName: string;
   readingPdf: boolean;
   sourcePageCount: number | null;
   pageStart: string;
@@ -52,6 +53,7 @@ type LibraryImportDialogProps = {
 export function LibraryImportDialog({
   instrument,
   importing,
+  pdfName,
   readingPdf,
   sourcePageCount,
   pageStart,
@@ -69,16 +71,20 @@ export function LibraryImportDialog({
   return (
     <LibraryModalBackdrop sheet onDismiss={importing ? undefined : onClose}>
       <form className="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" onSubmit={onSubmit}>
-        <div><span className="eyebrow">新增曲目</span><h2 id="import-title">{withPart("匯入{part}樂譜", instrument)}</h2><p>{withPart("{part}會留在這台 PC 辨識；YouTube 只保存連結。", instrument)}</p></div>
-        <label htmlFor="cuescore-import-title"><span>曲名（可不填）</span><input id="cuescore-import-title" name="title" type="text" placeholder="會自動使用 PDF 檔名" /></label>
-        <label className="file-field" htmlFor="cuescore-import-part"><span>{withPart("{part}分部譜 PDF", instrument)} <b>必要</b></span><input id="cuescore-import-part" name="part" type="file" accept="application/pdf,.pdf" required onChange={(event) => onPickPdf(event.currentTarget.files?.[0])} /></label>
-        <div className="page-range-fields">
+        <div><span className="eyebrow">新增曲目</span><h2 id="import-title">{withPart("匯入{part}樂譜", instrument)}</h2><p>樂譜留在這台 PC 上辨識。</p></div>
+        <label className="file-field" htmlFor="cuescore-import-part">
+          <strong>{pdfName ? "重新選擇 PDF" : "＋　選擇分部譜 PDF"}</strong>
+          <span>{pdfName || "選好檔案後，就能指定辨識頁數"}</span>
+          <input id="cuescore-import-part" aria-label={withPart("{part}分部譜 PDF", instrument)} name="part" type="file" accept="application/pdf,.pdf" required disabled={readingPdf || importing} onChange={(event) => onPickPdf(event.currentTarget.files?.[0])} />
+        </label>
+        <div className="page-range-fields" hidden={!sourcePageCount}>
           <label htmlFor="cuescore-import-page-start"><span>起始頁</span><input id="cuescore-import-page-start" name="pageStart" type="number" inputMode="numeric" min="1" max={sourcePageCount ?? undefined} value={pageStart} disabled={!sourcePageCount} required onChange={(event) => onPageStart(event.target.value)} /></label>
           <label htmlFor="cuescore-import-page-end"><span>結束頁</span><input id="cuescore-import-page-end" name="pageEnd" type="number" inputMode="numeric" min={pageStart || "1"} max={sourcePageCount ?? undefined} value={pageEnd} disabled={!sourcePageCount} required onChange={(event) => onPageEnd(event.target.value)} /></label>
         </div>
         {readingPdf && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在讀取 PDF 頁數…</p>}
         {importing && <p className="import-note loading"><span className="busy-spinner" aria-hidden="true" />正在複製 PDF 並開始辨識，請稍等…</p>}
         {sourcePageCount && <p className={`import-note ${sourcePageCount > 20 ? "range-warning" : ""}`}>這份 PDF 共 {sourcePageCount} 頁；只會保存並辨識上面選擇的範圍。{sourcePageCount > 20 ? ` ${withPart("頁數很多，請手動輸入{part}的結束頁。", instrument)}` : ""}</p>}
+        <label htmlFor="cuescore-import-title"><span>曲名（可不填）</span><input id="cuescore-import-title" name="title" type="text" placeholder="會自動使用 PDF 檔名" /></label>
         {folders.length > 0 && (
           <label htmlFor="cuescore-import-folder">
             <span>放進資料夾</span>
@@ -90,8 +96,11 @@ export function LibraryImportDialog({
           </label>
         )}
         {folders.length > 0 && <p className="import-note">{folderId ? `新曲目會放進「${folders.find((folder) => folder.id === folderId)?.name ?? "未分類"}」；可以改。` : "新曲目不放進任何資料夾（未分類）；可以改。"}</p>}
-        <label htmlFor="cuescore-import-youtube-url"><span>YouTube 影片或播放清單 <small>可稍後設定</small></span><input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
-        <p className="import-note">{withPart("這裡先放{part} PDF；曲目建立後，可在曲目的「⋯」選單用「加入總譜」匯入 .musicxml、.xml 或 .mxl，和{part}同時播放。", instrument)}</p>
+        <details className="import-video">
+          <summary>加上 YouTube 伴奏連結（選填）</summary>
+          <label htmlFor="cuescore-import-youtube-url">影片或播放清單網址<input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
+        </details>
+        <p className="import-note">需要樂團伴奏？加入後，在曲目的「⋯」選單匯入總譜。</p>
         {importError && <div className="notice error" role="alert">{importError}</div>}
         <div className="modal-actions"><button type="button" className="quiet-button" disabled={importing} onClick={onClose}>取消</button><button className="primary-button" disabled={importing || readingPdf || !sourcePageCount || !pageStart || !pageEnd}>{importing ? "正在加入…" : "加入並辨識"}</button></div>
       </form>
@@ -131,16 +140,18 @@ export function LibraryHelpDialog({ serverPort, ipadAccessUrl, onClose }: Librar
   return (
     <LibraryModalBackdrop onDismiss={onClose}>
       <section className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
-        <div className="help-heading"><div><span className="eyebrow">使用指南</span><h2 id="help-title">怎麼使用</h2></div><button aria-label="關閉使用說明" onClick={onClose}>×</button></div>
-        <ol className="help-steps">
-          <li><b>選聲部與歌</b><span>曲庫上方的「Clarinet 3｜大提琴」切換聲部（手機在「⋯」選單裡），每個聲部有自己的曲目和資料夾。在曲庫點曲名看譜；搜尋框旁可切換「清單」或「卡片」。可用上方篩選，和曲目「⋯」選單裡的練習狀態標記「練習中／待練／不練了」。</span></li>
-          <li><b>資料夾與搜尋</b><span>上方「資料夾」一列只看某一組歌；「管理資料夾」可以建立、改名、排順序或刪除（刪掉資料夾不會刪歌）。用曲目「⋯」選單裡的「放進資料夾」把歌放進去，搜尋框打曲名就能找。</span></li>
-          <li><b>總譜同播</b><span>在曲目的「⋯」選單點「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）。曲目要刪除也在這個選單的最後一項。</span></li>
-          <li><b>配對 YouTube</b><span>在樂譜裡搜尋正確影片，點「配對到這份樂譜」；其他曲目不會出現在播放清單。</span></li>
-          <li><b>獨立控制</b><span>YouTube 和樂譜各有自己的播放鍵、時間軸與速度，可同時播放。</span></li>
-          <li><b>看到轉圈圈</b><span>表示還在載入，等一下就好，不用重複點。按鈕會自己暫時停用。</span></li>
-        </ol>
-        <div className="help-notes"><p><b>載入中：</b>剛開啟樂譜時會先載入樂器聲音。這時按 ▶ 也沒關係，準備好就會自動開始播放。</p><p><b>網路：</b>YouTube 伴奏需要網路；PDF 與辨識結果仍留在 PC。</p><p><b>iPad：</b>同 Wi-Fi 使用 PC 顯示的區網網址，第一次需輸入配對碼。兩台裝置連上 Tailscale 後，改用 PC 的 Tailscale IP 或完整 MagicDNS 名稱加上 :{serverPort}；驗證通過即可免配對。{ipadAccessUrl && <> <a href={ipadAccessUrl}>{ipadAccessUrl}</a></>}</p><p><b>開源：</b>CueScore 以 AGPL-3.0-only 提供、不附任何擔保；你可查看授權與下載這一版的完整原始碼。</p></div>
+        <div className="help-heading"><div><span className="eyebrow">CueScore</span><h2 id="help-title">練習指南</h2></div><button aria-label="關閉使用說明" onClick={onClose}>×</button></div>
+        <div className="help-steps">
+          <details><summary>怎麼找到要練的曲子？</summary><p>先選 Clarinet 3 或大提琴，手機在右上角「⋯」切換。輸入曲名，或依練習狀態篩選。搜尋框旁可切換清單和卡片。點曲名開譜，在曲目的「⋯」改練習狀態或刪除曲目。</p></details>
+          <details><summary>如何反覆練一段？</summary><p>點起始小節，按 A。再點最後一小節，按 B。按播放就會反覆練這一段。要取消，按循環旁的「清除」或 ×。</p></details>
+          <details><summary>怎麼調速度和伴奏音量？</summary><p>平板和手機按 BPM 數字旁的 − 或 ＋ 調速，打開「控制」的「混音」調音量。電腦用右側欄的樂譜速度與混音滑桿。聽到問題可按「這小節怪怪的」。</p></details>
+          <details><summary>怎麼整理資料夾？</summary><p>按「管理資料夾」來建立、改名、排序或刪除，手機從右上角「⋯」進入。在曲目的「⋯」選單可把歌放進一個資料夾。刪除資料夾不會刪歌。</p></details>
+          <details><summary>怎麼加入總譜？</summary><p>先新增分部譜 PDF，再從曲目的「⋯」選「加入總譜」，匯入 MusicXML（.musicxml、.xml 或 .mxl）就能一起播放。</p></details>
+          <details><summary>怎麼配對 YouTube 影片？</summary><p>在曲庫右上角「更多」（手機為「⋯」）打開「YouTube 清單」加入連結。開啟樂譜，在 YouTube 伴奏搜尋影片，按「配對到這份樂譜」。影片與樂譜各自控制播放、時間和速度。</p></details>
+          <details><summary>一直在載入怎麼辦？</summary><p>剛開譜時需要載入樂器聲音。按一次播放，準備好就會開始，不必重複按。使用 YouTube 伴奏時也請確認網路連線。</p></details>
+          <details><summary>如何連接 iPad？</summary><p>同一個 Wi-Fi 下，在 iPad 開啟 PC 的區網網址。{ipadAccessUrl && <> <a href={ipadAccessUrl}>{ipadAccessUrl}</a> </>}第一次連線，輸入 PC 曲庫右上角「更多」裡的六位數配對碼。兩台裝置都連上 Tailscale 時，可用 PC 的 Tailscale IP 或完整 MagicDNS 名稱加上 :{serverPort}，驗證通過即可免配對。</p></details>
+          <details><summary>網路、檔案與開源授權</summary><p>PDF 與辨識結果保留在 PC。YouTube 需要網路，只保存連結與配對。CueScore 以 AGPL-3.0-only 提供，不附任何擔保。下方可查閱授權與下載這一版的完整原始碼。</p></details>
+        </div>
         <div className="help-actions"><div><a href="/使用說明.txt" target="_blank" rel="noreferrer">完整說明</a> · <a href="/LICENSE.txt" target="_blank" rel="noreferrer">授權</a> · <a href="/cuescore-source.tar.gz" download>原始碼</a></div><button className="primary-button" onClick={onClose}>我知道了</button></div>
       </section>
     </LibraryModalBackdrop>

@@ -4,6 +4,7 @@ type ScoreView = "real" | "recognized";
 type DisplayMode = "page" | "continuous";
 
 type ScoreToolbarProps = {
+  pagerRef?: (host: HTMLDivElement | null) => void;
   subtitle: string;
   /** The title while the recognized score shows. */
   recognizedSubtitle: string;
@@ -26,6 +27,7 @@ type ScoreToolbarProps = {
 
 /** The bar above the score: which score is showing, the metronome, total score, score source and measure boxes (developer mode only) and page mode. Holds no state. */
 export function ScoreToolbar({
+  pagerRef,
   subtitle,
   recognizedSubtitle,
   scoreView,
@@ -46,9 +48,10 @@ export function ScoreToolbar({
   return (
     <div className="score-toolbar">
       <div>
-        <span className="eyebrow">{scoreView === "recognized" && hasRecognizedScore ? "辨識樂譜草稿" : "原始分部譜"}</span>
+        {onMeasureBoxesChange && <span className="eyebrow">{scoreView === "recognized" && hasRecognizedScore ? "辨識樂譜草稿" : "原始分部譜"}</span>}
         <strong>{scoreView === "recognized" && hasRecognizedScore ? recognizedSubtitle : subtitle}</strong>
       </div>
+      {pagerRef && <div className="pager-host" ref={pagerRef} />}
       <div className="score-toolbar-controls">
         <button type="button" className="quiet-button metronome-trigger" ref={metronomeButtonRef}
           aria-expanded={metronomeOpen} aria-controls={metronomeOpen ? metronomeId : undefined}

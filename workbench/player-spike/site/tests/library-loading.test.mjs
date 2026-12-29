@@ -294,9 +294,10 @@ test("library help displays the iPad address without using a loopback link", asy
       handleRequest: async () => jsonResponse({ songs: [], canWrite: true, ipadUrl }),
     });
     await settled();
-    const helpButton = findElement(library.rerender(), (node) => node.props?.className === "help-button");
+    findElement(library.rerender(), (node) => node.props?.["aria-label"] === "更多").props.onClick();
+    const helpButton = findElement(library.rerender(), (node) => node.props?.children === "？ 使用說明");
     helpButton.props.onClick();
-    const notes = findElement(library.rerender(), (node) => node.props?.className === "help-notes");
+    const notes = findElement(library.rerender(), (node) => node.props?.className === "help-steps");
     const link = findElement(notes, (node) => node.type === "a");
     assert.equal(link?.props.href ?? null, expected, origin);
   }
@@ -2018,7 +2019,7 @@ test("instruments: the switch shows one instrument's songs and folders, and new 
   tree = library.rerender();
   const dialog = findElement(tree, (node) => node.type === "form" && node.props.className === "import-modal");
   assert.ok(findByText(dialog, "匯入大提琴樂譜"));
-  assert.ok(findByText(dialog, "大提琴分部譜 PDF"));
+  assert.ok(findElement(dialog, (node) => node.props?.["aria-label"] === "大提琴分部譜 PDF"));
   const importFolders = findElement(dialog, (node) => node.type === "select" && node.props.id === "cuescore-import-folder");
   assert.deepEqual(findElements(importFolders, (node) => node.type === "option").map((node) => node.props.children), ["未分類", "弦樂"]);
   await dialog.props.onSubmit({ preventDefault() {}, currentTarget: dialog });

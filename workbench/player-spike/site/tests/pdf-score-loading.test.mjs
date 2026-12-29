@@ -41,6 +41,7 @@ async function mountPdfScore({ querySelector } = {}) {
   const modules = new Map([
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
+    ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");

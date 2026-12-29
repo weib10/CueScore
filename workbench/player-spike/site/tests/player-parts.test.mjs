@@ -20,7 +20,7 @@ test("PracticePlayer imports every split piece it renders", async () => {
   const player = await readFile(new URL("../app/PracticePlayer.tsx", import.meta.url), "utf8");
   for (const file of playerPartFiles.filter((name) => name.endsWith(".tsx"))) {
     const name = file.replace(/\.tsx$/, "");
-    assert.match(player, new RegExp(`import \\{ ${name} \\} from "\\./${name}";`), `${name} import`);
+    assert.match(player, new RegExp(`import \\{ ${name}(?:, \\w+)* \\} from "\\./${name}";`), `${name} import`);
     assert.match(player, new RegExp(`<${name}\\b`), `${name} rendered`);
   }
 });

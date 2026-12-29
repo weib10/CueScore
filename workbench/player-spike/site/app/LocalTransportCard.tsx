@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { MeasureReport } from "./apiClient";
 import { formatSeconds } from "./formatTime";
 import { measuresText } from "./heardMeasures";
@@ -25,7 +26,7 @@ type LocalTransportCardProps = {
   onNextMeasure: () => void;
   onTogglePlay: () => Promise<void>;
   /** Left out where the device may not write to the library: then there is no button. */
-  onReport?: () => void;
+  reportButton?: ReactNode;
   reportPress: ReportPress | null;
 };
 
@@ -48,6 +49,21 @@ function statusLine({ reportPress, audioLoading, pendingPlay, audioReady }: Pick
   return audioReady ? ["is-ready", "樂譜聲音已啟動"] : ["", "聲音已準備好，按 ▶ 開始"];
 }
 
+export function ReportButton({ onReport, reportPress }: { onReport: () => void; reportPress: ReportPress | null }) {
+  return (
+    <button
+      type="button"
+      className={`quiet-button report-button${reportPress ? ` is-${reportPress.state}` : ""}`}
+      onClick={(event) => {
+        // After a click or a tap the space bar is for playing again, not for a second report.
+        if (event.detail > 0) event.currentTarget.blur();
+        onReport();
+      }}
+      aria-busy={reportPress?.state === "sending"}
+    >{reportPress?.state === "kept" ? "✓ 記下了" : reportPress?.state === "lost" ? "沒記到，再按" : "這小節怪怪的"}</button>
+  );
+}
+
 /** Score playback: current measure, time, position slider, the transport buttons and 「這小節怪怪的」. Holds no state. */
 export function LocalTransportCard({
   idPrefix,
@@ -64,23 +80,14 @@ export function LocalTransportCard({
   onPreviousMeasure,
   onNextMeasure,
   onTogglePlay,
-  onReport,
+  reportButton,
   reportPress,
 }: LocalTransportCardProps) {
   const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady });
   return (
     <section className="now-card local-transport-card">
       <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
-      {onReport && <button
-        type="button"
-        className={`quiet-button report-button${reportPress ? ` is-${reportPress.state}` : ""}`}
-        onClick={(event) => {
-          // After a click or a tap the space bar is for playing again, not for a second report.
-          if (event.detail > 0) event.currentTarget.blur();
-          onReport();
-        }}
-        aria-busy={reportPress?.state === "sending"}
-      >{reportPress?.state === "kept" ? "✓ 記下了" : reportPress?.state === "lost" ? "沒記到，再按" : "這小節怪怪的"}</button>}
+      {reportButton}
       <div className="time-readout">
         <ElapsedTime playhead={playhead} secondsAt={secondsAt} />
         <span>/ {formatSeconds(secondsAt(totalBeats))}</span>

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
   listedTitles,
-  expect, fixtureFolders, folderButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, test,
+  expect, fixtureFolders, folderButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, test, folderManagerButton,
 } from "./fixtures";
 
 // The whole folder flow against the real server: create, a refused duplicate, rename, reorder,
@@ -41,7 +41,7 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
   let folderId = "";
 
   await test.step("create a folder; a duplicate name is refused", async () => {
-    await page.getByRole("button", { name: "管理資料夾", exact: true }).click();
+    await (await folderManagerButton(page)).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole("textbox", { name: "新資料夾名稱" }).fill(name);
     await dialog.getByRole("button", { name: "＋ 建立", exact: true }).click();
@@ -139,7 +139,7 @@ test("folders: create, rename, reorder, assign, filter, search, import into, del
   });
 
   await test.step("delete it: asked once, the song goes back to 未分類 and stays", async () => {
-    await page.getByRole("button", { name: "管理資料夾", exact: true }).click();
+    await (await folderManagerButton(page)).click();
     await dialog.getByRole("button", { name: `刪除 ${renamed}`, exact: true }).click();
     await expect(dialog.locator(".manage-folder-warning")).toHaveText(`刪除「${renamed}」？裡面 1 首歌會回到「未分類」，歌不會被刪掉。`);
     await dialog.getByRole("button", { name: "刪除資料夾", exact: true }).click();

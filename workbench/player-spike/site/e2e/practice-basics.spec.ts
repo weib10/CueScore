@@ -328,7 +328,15 @@ test("an import sends the pages that were chosen", async ({ page }) => {
   await openLibrary(page);
   await page.getByRole("button", { name: "＋ 新增樂譜" }).first().click();
   const dialog = page.getByRole("dialog", { name: "匯入 Clarinet 3 樂譜" });
+  await expect(dialog.getByLabel("起始頁")).toBeHidden();
+  await expect(dialog.getByRole("button", { name: "加入並辨識" })).toBeDisabled();
+  const url = dialog.locator('input[name="youtubeUrl"]');
+  await expect(url).toBeHidden();
+  await dialog.locator("summary").click();
+  await expect(url).toBeVisible();
   await dialog.getByLabel(/Clarinet 3 分部譜 PDF/).setInputFiles({ name: "three-pages.pdf", mimeType: "application/pdf", buffer: await pdf.body() });
+  await expect(dialog.locator(".file-field")).toContainText("three-pages.pdf");
+  await expect(dialog.getByLabel("結束頁")).toBeVisible();
   await expect(dialog.getByLabel("結束頁")).toHaveValue("3");
   await dialog.getByLabel("起始頁").fill("2");
   await dialog.getByLabel("結束頁").fill("2");

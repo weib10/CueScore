@@ -14,7 +14,7 @@ import { createHeardMeasures } from "./heardMeasures";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { INSTRUMENTS, type InstrumentId } from "./instruments";
-import { LocalTransportCard } from "./LocalTransportCard";
+import { LocalTransportCard, ReportButton } from "./LocalTransportCard";
 import type { ReportPress } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
 import { measureBoxes, printedNumbers, type DevBoxLayer } from "./measureBoxes";
@@ -371,6 +371,7 @@ export function PracticePlayer({
   const [unbindingVideo, setUnbindingVideo] = useState(false);
   const [youtubeOpenOverride, setYoutubeOpenOverride] = useState<boolean | null>(null);
   const [showPairingForm, setShowPairingForm] = useState(false);
+  const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
   const [pdfPageCount, setPdfPageCount] = useState(0);
   // The iPad and phone control drawer (the desktop side panel, restyled): open or closed, and its tab.
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -454,6 +455,7 @@ export function PracticePlayer({
     return rectStartIndex === rectEndIndex ? evalBeatCurve(currentRect?.beatCurve, linear) : linear;
   };
   const automaticLead = useMemo(() => {
+    if (!devMode) return undefined;
     const emphasized = backgroundEvents.filter((event) => (
       (event.ensembleGain ?? 1) > 1.01
       && event.startBeat < currentOccurrence.endBeat
@@ -462,7 +464,7 @@ export function PracticePlayer({
     return emphasized.find((event) => event.startBeat >= currentOccurrence.startBeat)?.partName
       ?? emphasized[emphasized.length - 1]?.partName
       ?? null;
-  }, [backgroundEvents, currentOccurrence]);
+  }, [backgroundEvents, currentOccurrence, devMode]);
 
   const saveSettings = useCallback((next?: Partial<{
     speed: number; playbackBpm: number; partVolume: number; backgroundVolume: number;
@@ -1271,8 +1273,30 @@ export function PracticePlayer({
     if (measureId) onMeasureClick(measureId);
   };
 
-  // Every piece below is a stateless component: the state lives here, and the element
-  // tree has the same shape whatever the screen size, so nothing remounts on a resize.
+  const reportButton = canManageLibrary && onReport
+    ? <ReportButton reportPress={reportPress} onReport={() => void reportMeasures()} />
+    : undefined;
+
+  // Keep focus order aligned with the controls in both layouts. The mixer is stateless.
+  const mixer = (
+    <MixCard
+      idPrefix={idPrefix}
+      instrument={instrument.id}
+      partVolume={partVolume}
+      backgroundVolume={backgroundVolume}
+      hasBackground={song.hasBackground}
+      automaticLead={automaticLead}
+      reportButton={touchLayout ? reportButton : undefined}
+      metronomeOn={metronomeOn}
+      onPartVolumeChange={changePartVolume}
+      onBackgroundVolumeChange={changeBackgroundVolume}
+      onTogglePartMute={togglePartMute}
+      onToggleBackgroundMute={toggleBackgroundMute}
+      onToggleMetronome={toggleScoreMetronome}
+      recordedClarinet={clarinetVoice === "recorded"}
+      onToggleRecordedClarinet={() => void toggleRecordedClarinet()}
+    />
+  );
   return (
     <main
       className="practice-app"
@@ -1319,7 +1343,10 @@ export function PracticePlayer({
           onToggleDrawer={() => {
             setOpenPopover(null);
             if (drawerOpen) closeDrawer();
-            else setDrawerOpen(true);
+            else {
+              if (drawerTab === "mix" && drawerRef.current) drawerRef.current.scrollTop = 0;
+              setDrawerOpen(true);
+            }
           }}
         />
       </PlayerTopBar>
@@ -1329,6 +1356,7 @@ export function PracticePlayer({
       <section className="workspace">
         <div className="score-panel">
           <ScoreHeader
+            pagerRef={layoutMode === "tablet" ? setPagerHost : undefined}
             title={song.title}
             onBack={onBack}
             scoreView={scoreView}
@@ -1356,7 +1384,8 @@ export function PracticePlayer({
             )}
           </ScoreHeader>
           <ScoreToolbar
-            subtitle={song.subtitle}
+            pagerRef={layoutMode === "desktop" ? setPagerHost : undefined}
+            subtitle={devMode ? song.subtitle : instrument.subtitle}
             recognizedSubtitle={recognizedSubtitle}
             scoreView={scoreView}
             hasRecognizedScore={hasRecognizedScore}
@@ -1406,6 +1435,7 @@ export function PracticePlayer({
                 displayMode={displayMode}
                 zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
+                pagerHost={pagerHost}
                 onPageCount={setPdfPageCount}
                 devBoxes={devBoxLayers}
               />
@@ -1448,6 +1478,7 @@ export function PracticePlayer({
           <DrawerTabs idPrefix={idPrefix} activeTab={drawerTab} onSelectTab={selectDrawerTab} onClose={closeDrawer} />
 
           <div className="drawer-panel" data-panel="mix" {...drawerPanelProps("mix")}>
+          {touchLayout && mixer}
           <LocalTransportCard
             idPrefix={idPrefix}
             partLabel={instrument.label}
@@ -1463,7 +1494,7 @@ export function PracticePlayer({
             onPreviousMeasure={stepPrevMeasure}
             onNextMeasure={stepNextMeasure}
             onTogglePlay={toggleLocalPlayback}
-            onReport={canManageLibrary && onReport ? () => void reportMeasures() : undefined}
+            reportButton={touchLayout ? undefined : reportButton}
             reportPress={reportPress}
           />
 
@@ -1473,22 +1504,7 @@ export function PracticePlayer({
 
           <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} maximumBpm={maximumPlaybackBpm(song.bpm)} songTempo={songTempo} onChangeBpm={changeBpm} />
 
-          <MixCard
-            idPrefix={idPrefix}
-            instrument={instrument.id}
-            partVolume={partVolume}
-            backgroundVolume={backgroundVolume}
-            hasBackground={song.hasBackground}
-            automaticLead={automaticLead}
-            metronomeOn={metronomeOn}
-            onPartVolumeChange={changePartVolume}
-            onBackgroundVolumeChange={changeBackgroundVolume}
-            onTogglePartMute={togglePartMute}
-            onToggleBackgroundMute={toggleBackgroundMute}
-            onToggleMetronome={toggleScoreMetronome}
-            recordedClarinet={clarinetVoice === "recorded"}
-            onToggleRecordedClarinet={() => void toggleRecordedClarinet()}
-          />
+          {!touchLayout && mixer}
           </div>
 
           <LoopCard

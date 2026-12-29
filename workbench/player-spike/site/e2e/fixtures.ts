@@ -65,7 +65,7 @@ export function instrumentButton(page: Page, label: string) {
 /** Run `step` with the 聲部 switch in view: the phone folds it into the ⋯ menu, which is opened for it (and closed after, if still open). */
 async function withInstrumentSwitch(page: Page, step: () => Promise<void>): Promise<void> {
   const more = page.locator("header.library-header").getByRole("button", { name: "更多", exact: true });
-  const folded = await more.isVisible();
+  const folded = !await page.locator(".instrument-switch.is-in-header").isVisible();
   if (folded) {
     await more.click();
     await expect(more).toHaveAttribute("aria-expanded", "true");
@@ -184,6 +184,14 @@ export function songCard(page: Page, song: FixtureSong) {
 export function listedTitles(page: Page): Promise<string[]> {
   return page.locator("article.song-card .song-row-open").evaluateAll((buttons) => (
     buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "")));
+}
+
+/** Phones keep folder management in the header menu, even before the first folder exists. */
+export async function folderManagerButton(page: Page) {
+  if (await page.locator('.library-app[data-layout="mobile"]').count()) {
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+  }
+  return page.getByRole("button", { name: "管理資料夾", exact: true });
 }
 
 /** The row's ⋯ button (its label names the song; the header's ⋯ is called 更多). */

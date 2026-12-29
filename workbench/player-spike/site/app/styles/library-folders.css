@@ -161,12 +161,12 @@
 :root[data-theme="dark"] .library-toast i { color: #157f80; }
 
 /* iPad and phone: 16px text in fields, so iOS does not zoom the page when one is focused. */
-.library-app:not([data-layout="desktop"]) :is(.search-box input, .song-sheet select, .manage-folders-modal input, .import-modal select) { font-size: 16px; }
+.library-app:not([data-layout="desktop"]) :is(.search-box input, .song-sheet select, .manage-folders-modal input, .import-modal select, .import-modal input) { font-size: 16px; }
 .library-app:not([data-layout="desktop"]) .search-clear { right: 0; width: 44px; }
 /* The import dialog's file picker (left out of touch.css's 44px rule, which skips file inputs). */
 .library-app:not([data-layout="desktop"]) .import-modal input[type="file"] { min-height: 44px; }
 
-/* Phone: one row of folders that scrolls sideways (管理資料夾 stays put beside it), search on its own line. */
+/* Phone: one row of folders that scrolls sideways. Management lives in the header menu. */
 .library-app[data-layout="mobile"] .filter-label { display: none; }
 .library-app[data-layout="mobile"] .folder-bar { gap: 8px; margin-bottom: 10px; }
 .library-app[data-layout="mobile"] .folder-scroll {
@@ -175,7 +175,6 @@
 }
 .library-app[data-layout="mobile"] .folder-scroll::-webkit-scrollbar { display: none; }
 .library-app[data-layout="mobile"] .folder-chip { flex: none; scroll-snap-align: start; }
-.library-app[data-layout="mobile"] .manage-folders-button { margin-top: 2px; }
 .library-app[data-layout="mobile"] .folder-scroll[data-fade-end="true"] {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent);
@@ -188,19 +187,16 @@
   -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
   mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 30px), transparent);
 }
-/* The search and the switch on one line, with 管理資料夾 between them when it is here; the pills on the next. */
+/* The search and the switch on one line, with the filters on the next. */
 .library-app[data-layout="mobile"] .filter-row { gap: 10px 8px; margin-bottom: 16px; }
 .library-app[data-layout="mobile"] .search-box { flex: 1 1 130px; max-width: none; }
 .library-app[data-layout="mobile"] .filter-row-end { display: contents; }
 .library-app[data-layout="mobile"] .view-switch { order: 2; margin: 0; }
-.library-app[data-layout="mobile"] .manage-folders-quiet { order: 1; }
 .library-app[data-layout="mobile"] .practice-filter-wrap { order: 3; flex: 0 0 100%; }
-/* While searching, the words need its room more. The switch, at the end, stays where it is. */
-.library-app[data-layout="mobile"] .filter-row:has(.search-box :focus, .search-clear) .manage-folders-quiet { display: none; }
 .library-app[data-layout="mobile"] .practice-filter-bar { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 6px; }
 /* 9px at the sides, less on the narrowest phones: the labels never break. */
-.library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px clamp(4px, 6.25vw - 16px, 9px); gap: 5px; justify-content: center; white-space: nowrap; }
-.library-app[data-layout="mobile"] .practice-filter-pill b { min-width: 18px; padding: 1px 5px; }
+.library-app[data-layout="mobile"] .practice-filter-pill { padding: 8px clamp(1px, 6.25vw - 18px, 8px); gap: 5px; justify-content: center; white-space: nowrap; }
+.library-app[data-layout="mobile"] .practice-filter-pill b { min-width: 14px; }
 
 /* Phone: the folder and import dialogs rise from the bottom edge, like the player's drawer. */
 .library-app[data-layout="mobile"] .modal-backdrop.is-sheet { place-items: end stretch; padding: 0; }

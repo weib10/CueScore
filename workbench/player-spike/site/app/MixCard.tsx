@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { INSTRUMENTS, withPart, type InstrumentId } from "./instruments";
 
 type MixCardProps = {
@@ -7,7 +8,9 @@ type MixCardProps = {
   partVolume: number;
   backgroundVolume: number;
   hasBackground?: boolean;
-  automaticLead: string | null;
+  /** Undefined outside developer mode, null for an ensemble passage. */
+  automaticLead?: string | null;
+  reportButton?: ReactNode;
   metronomeOn: boolean;
   /** Whether clarinets play with the recorded voice. */
   recordedClarinet: boolean;
@@ -27,6 +30,7 @@ export function MixCard({
   backgroundVolume,
   hasBackground,
   automaticLead,
+  reportButton,
   metronomeOn,
   recordedClarinet,
   onPartVolumeChange,
@@ -37,8 +41,8 @@ export function MixCard({
   onToggleRecordedClarinet,
 }: MixCardProps) {
   return (
-    <section className="control-card">
-      <div className="section-heading"><span>樂譜混音</span><small>播放中可調整</small></div>
+    <section className="control-card mix-card">
+      <div className="section-heading"><span>樂譜混音</span>{reportButton ?? <small>播放中可調整</small>}</div>
       <div className="slider-row">
         <div className="slider-head">
           <label htmlFor={`${idPrefix}-part-volume`}><b className="track-dot part" />{INSTRUMENTS[instrument].label}</label>
@@ -89,7 +93,7 @@ export function MixCard({
               onChange={(event) => onBackgroundVolumeChange(Number(event.target.value))}
             />
           </div>
-          <div className="auto-lead-status"><span>自動突出旋律</span><b>{automaticLead ?? "此段為合奏"}</b></div>
+          {automaticLead !== undefined && <div className="auto-lead-status"><span>自動突出旋律</span><b>{automaticLead ?? "此段為合奏"}</b></div>}
         </>
       ) : <div className="track-unavailable">此曲尚未匯入樂團總譜</div>}
       <button type="button" className={`toggle-row${metronomeOn ? " is-on" : ""}`} onClick={onToggleMetronome} aria-pressed={metronomeOn}><span>跟譜打拍</span><b>{metronomeOn ? "開" : "關"}</b></button>
