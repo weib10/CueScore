@@ -56,7 +56,8 @@ class ReadTheDrawnPartTests(unittest.TestCase):
         return server.load_manifest(self.song)
 
     def test_legacy_positions_are_read_only_and_require_matching_boxes(self) -> None:
-        path = self.song / "measure-map.json"
+        # Match the library handler, which resolves Windows short paths before lookup.
+        path = (self.song / "measure-map.json").resolve()
         bars = [dict(pageIndex=0, sequenceIndex=i, rect={"x": i / 2}) for i in range(2)]
         saved = dict(source="pdf-vector-v1", pages=[0], measures=bars)
         path.write_text(json.dumps(saved), encoding="utf-8")
