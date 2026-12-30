@@ -143,6 +143,37 @@ test("next page shows page 2", async ({ page }, testInfo) => {
   }
 });
 
+test("a narrow desktop window keeps the score toolbar on one row while pages are turned", async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), "the score toolbar is the desktop layout's");
+  const song = songWithPages(3);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await chooseWholePage(page, song);
+  await openSong(page, song);
+  const toolbar = page.locator(".score-toolbar");
+  const pill = page.locator(".page-turn-pill");
+  const rowTops = () => toolbar.evaluate((bar) => {
+    const middles = Array.from(bar.children).filter((part) => part.checkVisibility()).map((part) => {
+      const box = part.getBoundingClientRect();
+      return Math.round(box.top + box.height / 2);
+    });
+    return Math.max(...middles) - Math.min(...middles);
+  });
+  await expect(pill).toBeVisible();
+  expect(await rowTops(), "the title, page pill and controls share one row").toBeLessThanOrEqual(2);
+  const before = await pill.boundingBox();
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
+  await expect(page.locator(".page-return-button")).toBeVisible();
+  expect(await rowTops(), "still one row with the return button").toBeLessThanOrEqual(2);
+  const after = await pill.boundingBox();
+  expect(Math.abs(after!.x - before!.x), "the page pill must not shift").toBeLessThanOrEqual(1);
+  const switchTo = page.getByRole("button", { name: "連續", exact: true });
+  const switchBefore = await switchTo.boundingBox();
+  await switchTo.click();
+  await expect(switchTo).toHaveAttribute("aria-pressed", "true");
+  const switchAfter = await switchTo.boundingBox();
+  expect(Math.abs(switchAfter!.y - switchBefore!.y), "changing the mode must not move its switch").toBeLessThanOrEqual(1);
+});
+
 test("player has no horizontal overflow", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "player-no-horizontal-overflow");
   await openSong(page, songWithPages(3));
