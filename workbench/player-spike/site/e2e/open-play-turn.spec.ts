@@ -122,7 +122,10 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
     await route.fulfill({ response, json: map });
   });
   await openSong(page, song);
-  const cursor = page.locator(".measure-hotspot.is-current .note-cursor");
+  const current = page.locator(".measure-hotspot.is-current");
+  await expect(current).toHaveCSS("border-top-width", "0px");
+  await expect(current).toHaveCSS("box-shadow", "none");
+  const cursor = current.locator(".note-cursor");
   const line = cursor.locator(".playhead-line");
   const head = cursor.locator("svg");
   await expect(head).toBeVisible();
