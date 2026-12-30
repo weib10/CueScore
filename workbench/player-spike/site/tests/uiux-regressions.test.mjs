@@ -381,6 +381,33 @@ test("4b. the frames of one measure draw only what shows the playhead; the playe
   assert.match(text("now-copy"), /第 2 小節/);
 });
 
+test("the cursor groups simultaneous heads at local onsets and clears them on rests", async () => {
+  const head = { x: .2, y: .3, width: .06, height: .1, path: "M0 0L1 0L1 1Z" };
+  const noteStops = [
+    { beat: 0, x: .2, heads: [head, { ...head, y: .6 }] },
+    { beat: 1.5, x: .45, heads: [] },
+    { beat: 2, x: .6, heads: [{ ...head, x: .6 }] },
+  ];
+  const data = {
+    ...twoBarScore,
+    measureRects: [twoBarScore.measureRects[0], { ...twoBarScore.measureRects[1], noteStops }],
+  };
+  const rendered = await mountPracticePlayer({ data });
+  const seek = (beat) => {
+    findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置")
+      .props.onChange({ target: { value: String(beat) } });
+    const cursor = findElement(rendered.rerender(), (node) => node.type?.name === "FakePdfScore").props.playheadLine;
+    const line = findElement(cursor, (node) => node.props?.className === "playhead-line");
+    return [line.props.style.left, findElements(cursor, (node) => node.type === "path").length];
+  };
+  assert.deepEqual(seek(2), ["50%", 0], "old map still sweeps");
+  assert.deepEqual(seek(4), ["20%", 2]);
+  assert.deepEqual(seek(5.49), ["20%", 2], "holds until the rest");
+  assert.deepEqual(seek(5.5), ["45%", 0]);
+  assert.deepEqual(seek(6), ["60%", 1]);
+  assert.deepEqual(seek(4), ["20%", 2], "jumping back selects both heads again");
+});
+
 test("5. multi-tempo clock calculation honors song.tempoMap", async () => {
   const multiTempo = {
     ...twoBarScore,

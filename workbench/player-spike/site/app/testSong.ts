@@ -62,6 +62,12 @@ export type MeasureRect = {
   rect: { x: number; y: number; width: number; height: number };
   /** Piecewise-linear `[beatFraction, xFraction]` engraving-law playhead curve inside a single printed measure. */
   beatCurve?: Array<[number, number]>;
+  /** Played quarter offsets, unit-bar coordinates, and unit-square glyph outlines. */
+  noteStops?: Array<{
+    beat: number;
+    x: number;
+    heads: Array<{ x: number; y: number; width: number; height: number; path: string }>;
+  }>;
 };
 
 const writtenMelody: Array<Array<[number, number]>> = [

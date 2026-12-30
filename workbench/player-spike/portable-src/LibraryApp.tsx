@@ -717,7 +717,7 @@ export function LibraryApp() {
     const [xmlResponse, mapResponse, bgResponse] = await Promise.all([
       fetchSongAsset(musicXmlUrl, options?.signal),
       measureMapUrl
-        ? fetchSongAsset(measureMapUrl, options?.signal).catch(() => null)
+        ? fetchSongAsset(measureMapUrl, options?.signal, true).catch(() => null)
         : Promise.resolve(null),
       totalMusicXmlUrl
         ? fetchSongAsset(totalMusicXmlUrl, options?.signal).catch(() => null)

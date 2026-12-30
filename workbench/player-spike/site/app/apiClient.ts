@@ -195,6 +195,7 @@ export const postYouTube = <T>(action: string, payload: Record<string, unknown>)
  * the caller can read headers and the body itself.  Deliberately not async:
  * the caller receives fetch's own promise.
  */
-export function fetchSongAsset(url: string, signal?: AbortSignal): Promise<Response> {
+export function fetchSongAsset(url: string, signal?: AbortSignal, noteGeometry = false): Promise<Response> {
+  if (noteGeometry) return fetch(url, { cache: "no-cache", signal, headers: { "X-CueScore-Note-Geometry": "1" } });
   return fetch(url, signal ? { cache: "no-cache", signal } : { cache: "no-cache" });
 }

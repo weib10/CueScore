@@ -263,6 +263,7 @@ type Ornament = { sign: string; up: number; down: number };
 type PlayedOrnament = Ornament & { until?: number };
 
 type ParsedMeasure = TempoBar & {
+  noteStops?: MeasureRect["noteStops"];
   sequenceIndex: number;
   printedNumber: number;
   printedLabel: string;
@@ -749,10 +750,41 @@ function markChord(chord: ParsedNote[], marks: Set<string>): void {
   }
 }
 
+type PrintedStops = NonNullable<OmrMeasureMap["measures"][number]["noteStops"]>;
+type WrittenHead = Pick<PrintedStops[number]["heads"][number], "voice" | "pitch" | "alter" | "duration">;
+
+/** Compare the written notes before repeats, transposition, ties and swing change playback. */
+function matchingStops(stops: PrintedStops, written: Map<number, WrittenHead[]>, duration: number) {
+  if (!Array.isArray(stops) || !stops.length || stops.length !== written.size) return;
+  let lastX = -1;
+  let lastBeat = -1;
+  const unit = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
+  for (const stop of stops) {
+    if (!stop) return;
+    const { beat, x, heads } = stop;
+    if (!unit(x) || x <= lastX || !Number.isFinite(beat) || beat < 0 || beat >= duration || beat <= lastBeat) return;
+    const notes = written.get(Math.round(beat * 1e6));
+    if (!notes || !Array.isArray(heads) || notes.length !== heads.length) return;
+    const unmatched = notes.slice();
+    for (const h of heads) {
+      if (!h || !unit(h.x) || !Number.isFinite(h.y) || !unit(h.width) || !unit(h.height) || !h.width || !h.height
+        || typeof h.path !== "string" || !/^M[MLZ0-9. ,+-]+Z$/.test(h.path)) return;
+      const i = unmatched.findIndex((n) => h.pitch === n.pitch && h.voice === n.voice && h.alter === n.alter
+        && Math.abs(h.duration - n.duration) < 1e-5);
+      if (i < 0) return;
+      unmatched.splice(i, 1);
+    }
+    lastX = x;
+    lastBeat = beat;
+  }
+  return stops;
+}
+
 function parsePart(
   part: Element,
   info: ScorePartInfo,
   forcedTranspose?: number,
+  map?: OmrMeasureMap,
 ): ParsedPart {
   let divisions = 1;
   let nominalMeasureDuration = 4;
@@ -864,6 +896,8 @@ function parsePart(
     /** The alterations written so far in this bar, by staff, letter and octave: they hold for an ornament's neighbour. */
     const barAlters = new Map<string, number>();
     const slotQuarterByOnset = new Map<number, number>();
+    const stops = map?.measures[sequenceIndex]?.noteStops;
+    const written = stops ? new Map<number, WrittenHead[]>() : undefined;
     const onsetMetaByKey = new Map<number, MeasureOnset>();
     const graceCountByKey = new Map<number, number>();
     const midHeaderPadByKey = new Map<number, number>();
@@ -1270,6 +1304,14 @@ function parsePart(
       }
       const voice = voiceEl?.textContent?.trim() || "1";
       const staff = staffEl?.textContent?.trim() || "1";
+      if (written && !grace && !printObjectNo) {
+        const group = written.get(slotKey) ?? [];
+        if (pitchEl) group.push({
+          pitch: childText(pitchEl, "step") + childText(pitchEl, "octave"),
+          voice, duration, alter: finiteNumber(childText(pitchEl, "alter"), 0),
+        });
+        written.set(slotKey, group);
+      }
       const slurPrefix = `${voice}:${staff}:`;
       if (!grace && !chord) closeGraces(slurPrefix);
       const slurredBefore = hasActiveSlur(activeSlurs, slurPrefix);
@@ -1458,6 +1500,7 @@ function parsePart(
       trailingMidHeaderPad,
     });
     measures.push({
+      ...(stops && written ? { noteStops: matchingStops(stops, written, duration) } : {}),
       sequenceIndex,
       printedNumber,
       printedLabel,
@@ -1524,7 +1567,7 @@ function parsePart(
   return { info, measures, loudness };
 }
 
-function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
+function parseScore(xmlText: string, forcedTranspose?: number, map?: OmrMeasureMap): ParsedScore {
   const xml = parseXml(xmlText);
   const root = xml.documentElement;
   const infos = scorePartInfo(xml);
@@ -1543,7 +1586,7 @@ function parseScore(xmlText: string, forcedTranspose?: number): ParsedScore {
       name: `聲部 ${index + 1}`,
       instrumentFamily: "other",
     };
-    parts.push(parsePart(child, infos.get(id) ?? fallback, forcedTranspose));
+    parts.push(parsePart(child, infos.get(id) ?? fallback, forcedTranspose, index === 0 ? map : undefined));
   }
   return {
     parts,
@@ -1649,6 +1692,7 @@ export function attachMeasureIdentities(
       }
       if (oneRectPerMeasure && current && isSameMappedRect(current, source)) {
         current.printedMeasureIds.push(measure.printedMeasureId);
+        delete current.noteStops;
         current.beatCurve = undefined;
         continue;
       }
@@ -1658,6 +1702,7 @@ export function attachMeasureIdentities(
         printedNumber: measure.printedNumber,
         pageIndex: source.pageIndex,
         rect: source.rect,
+        ...(oneRectPerMeasure && measure.noteStops ? { noteStops: measure.noteStops } : {}),
         ...(measure.beatCurve ? { beatCurve: measure.beatCurve } : {}),
       };
       groups.push(current);
@@ -1981,6 +2026,7 @@ function swungMeasure(measure: ParsedMeasure, missing: number): ParsedMeasure {
     notes: swungNotes(measure.notes, missing),
     holds: measure.holds.map(({ offset, duration }) => ({ offset: played(offset), duration: played(offset + duration) - played(offset) })),
     pauses: measure.pauses.map(played),
+    noteStops: measure.noteStops?.map((stop) => ({ ...stop, beat: played(stop.beat) })),
     beatCurve: measure.beatCurve?.map(([beat, x]) => [played(beat * measure.duration) / measure.duration, x]),
   };
 }
@@ -2015,7 +2061,8 @@ export function songDataFromMusicXml(
   const normalizedManifest = normalizeSongManifest(manifest);
   const instrument = INSTRUMENTS[normalizedManifest.instrument];
   // The part transposes by its instrument (Clarinet 3 is always in B♭), even when OMR labels it as "Voice".
-  const partScore = parseScore(xmlText, instrument.transposeSemitones);
+  const map = options.measureMap;
+  const partScore = parseScore(xmlText, instrument.transposeSemitones, map?.source === "pdf-vector-v1" ? map : undefined);
   const ownPart = partScore.parts[0];
   if (!ownPart?.measures.length) throw new Error(withPart("MusicXML 裡找不到{part}聲部或小節", instrument.id));
   // Whatever the OMR named it, the part is played by its instrument: the GM program picks its samples.

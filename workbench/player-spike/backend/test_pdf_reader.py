@@ -55,6 +55,24 @@ class ReadTheDrawnPartTests(unittest.TestCase):
         server.process_song(self.song, job)
         return server.load_manifest(self.song)
 
+    def test_legacy_positions_are_read_only_and_require_matching_boxes(self) -> None:
+        path = self.song / "measure-map.json"
+        bars = [dict(pageIndex=0, sequenceIndex=i, rect={"x": i / 2}) for i in range(2)]
+        saved = dict(source="pdf-vector-v1", pages=[0], measures=bars)
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        fresh = dict(saved, measures=[dict(bar, noteStops=[{"beat": 0}]) for bar in bars])
+        fresh["measures"][1]["rect"] = {"x": 0.6}
+        self.script.write_text(READS.replace('{"source": "pdf-vector-v1"}', json.dumps(fresh)), encoding="utf-8")
+        result = server.map_with_note_geometry(path)
+        self.assertEqual(result["measures"][0]["noteStops"], [{"beat": 0}])
+        self.assertNotIn("noteStops", result["measures"][1])
+        self.assertEqual(json.loads(path.read_bytes()), saved)
+        self.assertFalse((self.song / "part.musicxml").exists())
+        self.script.write_text("raise SystemExit(1)", encoding="utf-8")
+        self.assertEqual(server.map_with_note_geometry(path), result)
+        (self.song / "clarinet3-original.pdf").write_bytes(b"changed")
+        self.assertIsNone(server.map_with_note_geometry(path))
+
     def test_a_drawn_part_needs_no_recognizer(self) -> None:
         with mock.patch.object(server, "HOMR", self.dir / "not-installed.exe"):
             manifest = self.process(READS)

@@ -51,11 +51,21 @@ SURE, LIKELY = 0.60, 0.45
 MUSIC_NAMES = r"Leland|Bravura|Petaluma|Gonville|Gootville|Emmentaler|MScore|Feta|Chaconne|Opus|Leonardo|Maestro|Petrucci|Sonata|Engraver|Finale"
 
 
+def head_path(contours, box) -> str:
+    """Keep all contours, including the holes of open noteheads."""
+    left, bottom, right, top = box
+    if right <= left or top <= bottom:
+        return ""
+    return "".join("M" + "L".join(f"{(x-left)/(right-left):.4f} {(top-y)/(top-bottom):.4f}" for x, y in ring) + "Z"
+                   for ring in contours if len(ring) >= 3)
+
+
 class Namer:
     """Names the glyphs of the fonts in one PDF."""
 
     def __init__(self, doc):
         self.doc, self.fonts, self.known = doc, {}, {}
+        self.paths: dict[tuple[int, int, int], str] = {}
         self.used: dict[str, set] = {}  # font name without the subset letters: the glyphs the document uses from it
         self.music: dict[str, bool] = {}
         self.likenesses: dict[tuple, tuple[str, float]] = {}
@@ -138,6 +148,8 @@ class Namer:
                 (name, score), sure = in_brackets(ems), True
             elif not sure and is_bracket(ems):
                 name, score, sure = "bracket", 1.0, True
+            if sure and name.startswith("head."):
+                self.paths[key] = head_path(contours, box)
             self.known[key] = (name if sure else "", score, box)
         return self.known[key]
 
@@ -157,7 +169,8 @@ def read_page(page, namer: Namer) -> Page:
                 if box is None:
                     continue
                 s = span["size"]
-                out.signs.append(Sign(sign, x, y, s, (x + box[0] * s, y - box[3] * s, x + box[2] * s, y - box[1] * s), score, base, code))
+                out.signs.append(Sign(sign, x, y, s, (x + box[0] * s, y - box[3] * s, x + box[2] * s, y - box[1] * s), score, base, code,
+                                      head_path=namer.paths.get((fonts[name], gid, code), "")))
         else:
             for code, gid, (x, y), b in span["chars"]:
                 glyphs[x, y] = (fonts.get(name), gid)
@@ -474,7 +487,8 @@ def outline_signs(page, out: Page) -> None:
             continue
         x, y = locate(name, (r.x0, -r.y1, r.x1, -r.y0))
         size = 4 * ss * (h / 1.1 if name.startswith("head.") else 1)
-        out.signs.append(Sign(name, r.x0 if name.startswith("head.") else x, (r.y0 + r.y1) / 2 if name.startswith("head.") else -y, size, tuple(r), score, "outline", 0))
+        out.signs.append(Sign(name, r.x0 if name.startswith("head.") else x, (r.y0 + r.y1) / 2 if name.startswith("head.") else -y, size, tuple(r), score, "outline", 0,
+                              head_path=head_path(ems, (0, 0, r.width / ss, r.height / ss)) if name.startswith("head.") else ""))
         gone.append(tuple(r))
     # the holes of a sharp or a natural are shapes of their own to the page reader
     out.shapes = [s for s in out.shapes if not any(g[0] - 0.2 <= s.box[0] and s.box[2] <= g[2] + 0.2 and g[1] - 0.2 <= s.box[1] and s.box[3] <= g[3] + 0.2 for g in gone)]

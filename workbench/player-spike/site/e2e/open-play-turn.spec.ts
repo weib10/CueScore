@@ -103,3 +103,65 @@ test("player has no horizontal overflow", async ({ page }, testInfo) => {
   await openSong(page, songWithPages(3));
   expect(await horizontalScrollers(page)).toEqual([]);
 });
+
+test("vector PDF holds the line at each head, remembers color and falls back on old bars", async ({ page }, testInfo) => {
+  const song = songWithPages(3);
+  // Geometry and written pitches of the first bar drawn in make_e2e_library.py.
+  await page.route(`**/library/${song.id}/measure-map.json`, async (route) => {
+    const response = await route.fetch();
+    const map = await response.json();
+    map.source = "pdf-vector-v1";
+    map.noteGeometryVersion = 1;
+    map.measures[0].noteStops = ["D4", "E4", "F4", "G4"].map((pitch, beat) => {
+      const x = (25 + beat * (190 - 40) / 4) / 190;
+      return { beat, x, heads: [{
+        pitch, voice: "1", duration: 1, alter: 0, x, y: (30 + 14 * (beat + 1)) / 116,
+        width: 14 / 190, height: 10 / 116, path: "M0 .5L.15 .15L.5 0L.85 .15L1 .5L.85 .85L.5 1L.15 .85Z",
+      }] };
+    });
+    await route.fulfill({ response, json: map });
+  });
+  await openSong(page, song);
+  const cursor = page.locator(".measure-hotspot.is-current .note-cursor");
+  const line = cursor.locator(".playhead-line");
+  const head = cursor.locator("svg");
+  await expect(head).toBeVisible();
+  await expect(head.locator("path")).toHaveAttribute("fill-rule", "evenodd");
+  await expect(line).not.toHaveCSS("mask-image", "none");
+  const center = async () => line.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return box.left + box.width / 2;
+  });
+  const origin = await center();
+  const noteX = await page.getByRole("img", { name: "樂譜第 1 頁", exact: true }).evaluate((image) => {
+    const box = image.getBoundingClientRect();
+    return box.left + box.width * (70 + 25) / 900;
+  });
+  expect(Math.abs(origin - noteX)).toBeLessThan(1);
+  const touch = isTouchProject(testInfo);
+  const openSettings = async () => {
+    if (touch) await page.locator(".score-menu-button").click();
+  };
+  const color = page.getByRole("switch", { name: "音符變色" });
+  await openSettings();
+  await expect(color).toBeChecked();
+  await color.click();
+  await expect(head).toHaveCount(0);
+  await expect(line).toBeVisible();
+  await openSong(page, song);
+  await openSettings();
+  await expect(color).not.toBeChecked();
+  await color.click();
+  await expect(head).toBeVisible();
+  if (touch) await page.getByRole("dialog", { name: "譜面設定" }).getByText("完成").click();
+  else {
+    const timeline = page.locator(".timeline-slider");
+    await timeline.fill("0.98");
+    expect(await center()).toBeCloseTo(origin, 1);
+    await timeline.fill("1");
+    expect(await center()).toBeGreaterThan(origin + 1);
+    await timeline.fill("4");
+    await expect(cursor).toHaveCount(0);
+    await expect(page.locator(".measure-hotspot.is-current .playhead-line")).toBeVisible();
+  }
+});

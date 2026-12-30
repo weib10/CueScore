@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PRACTICE_STATUS_OPTIONS, practiceStatusLabel, type PracticeStatus } from "./practiceStatus";
 import type { DisplayMode } from "./scoreFit";
 import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
@@ -24,6 +25,7 @@ type PracticeScorePanelProps = {
   onShowTotalScore: () => void;
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
+  colorSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -51,6 +53,7 @@ export function PracticeScorePanel({
   onShowTotalScore,
   onScoreViewChange,
   onDisplayModeChange,
+  colorSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: PracticeScorePanelProps) {
@@ -130,6 +133,7 @@ export function PracticeScorePanel({
       )}
       <section className="control-card">
         <div className="section-heading"><span>外觀</span></div>
+        {colorSwitch}
         <ThemeSwitch />
       </section>
     </>

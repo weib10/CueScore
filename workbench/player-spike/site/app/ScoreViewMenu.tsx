@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { DisplayMode } from "./scoreFit";
 import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
 
@@ -12,6 +13,7 @@ type ScoreViewMenuProps = {
   onZoomChange: (zoom: ScoreZoom) => void;
   /** Closes the menu: 完成 and Escape give the focus back to the 譜面 button, a tap beside the menu does not. */
   onClose: (refocus: boolean) => void;
+  colorSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -32,6 +34,7 @@ export function ScoreViewMenu({
   onDisplayModeChange,
   onZoomChange,
   onClose,
+  colorSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreViewMenuProps) {
@@ -66,6 +69,12 @@ export function ScoreViewMenu({
                 ))}
               </div>
             </div>
+            {colorSwitch && (
+              <div className="popover-row">
+                <span className="popover-label">播放</span>
+                {colorSwitch}
+              </div>
+            )}
             {onMeasureBoxesChange && (
               <div className="popover-row">
                 <span className="popover-label">開發</span>

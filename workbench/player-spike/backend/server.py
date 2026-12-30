@@ -5188,6 +5188,41 @@ def pdf_reader_python() -> Path | None:
     return python if python.is_file() else None
 
 
+# A small process-local cache for parts imported before the reader saved glyph geometry.
+# Never replace the library file: backup, score editing and raw GET must agree byte for byte.
+_GEOMETRY_READER = threading.BoundedSemaphore(1)
+
+
+@functools.lru_cache(maxsize=24)
+def _read_note_geometry(python: Path, pdf: Path, identity: tuple[int, int]) -> dict:
+    with _GEOMETRY_READER, tempfile.TemporaryDirectory(prefix="note-geometry-") as folder:
+        subprocess.run([str(python), "-B", "-X", "utf8", str(PDF_READER_SCRIPT), str(pdf), folder, "--map-only"],
+                       capture_output=True, check=True, timeout=MAX_PDF_READER_SECONDS)
+        return json.loads((Path(folder) / "measure-map.json").read_bytes())
+
+
+def map_with_note_geometry(path: Path) -> dict | None:
+    """Only add positions where the freshly read page and saved bar still agree."""
+    try:
+        saved = json.loads(path.read_bytes())
+        if saved.get("source") != "pdf-vector-v1" or saved.get("noteGeometryVersion"):
+            return None
+        python = pdf_reader_python()
+        pdf = path.with_name("clarinet3-original.pdf")
+        if not python or pdf.resolve().parent != path.parent or not pdf.is_file():
+            return None
+        stat = pdf.stat()
+        fresh = _read_note_geometry(python, pdf, (stat.st_mtime_ns, stat.st_size))
+        if saved["pages"] != fresh["pages"] or len(saved["measures"]) != len(fresh["measures"]):
+            return None
+        for before, after in zip(saved["measures"], fresh["measures"]):
+            if all(before[key] == after[key] for key in ("sequenceIndex", "pageIndex", "rect")) and after.get("noteStops"):
+                before["noteStops"] = after["noteStops"]
+        return saved
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+        return None
+
+
 def replace_together(made: dict[Path, Path], spare: Path) -> None:
     """Put every new file in its place, or leave all the old ones: notes and measure boxes belong together."""
     replaced: list[tuple[Path, Path]] = []
@@ -6330,6 +6365,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         if any(len(parts) > 1 and not is_song_folder_name(parts[0]) for parts in (relative.parts, resolved_parts)):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        if (len(resolved_parts) == 2 and target.name == "measure-map.json"
+                and self._get_header("X-CueScore-Note-Geometry") == "1"):
+            enriched = map_with_note_geometry(target)
+            if enriched is not None:
+                self.json_response(enriched, headers={"Vary": "X-CueScore-Note-Geometry"})
+                return
         mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         self._serve_file(
             target,

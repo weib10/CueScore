@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 
 type ScoreView = "real" | "recognized";
 type DisplayMode = "page" | "continuous";
@@ -20,6 +20,7 @@ type ScoreToolbarProps = {
   onShowTotalScore: () => void;
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
+  colorSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -42,6 +43,7 @@ export function ScoreToolbar({
   onShowTotalScore,
   onScoreViewChange,
   onDisplayModeChange,
+  colorSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreToolbarProps) {
@@ -57,6 +59,7 @@ export function ScoreToolbar({
           aria-expanded={metronomeOpen} aria-controls={metronomeOpen ? metronomeId : undefined}
           onClick={onToggleMetronome}>獨立節拍器</button>
         {totalPdfUrl && <button type="button" className="quiet-button" onClick={onShowTotalScore}>查看總譜 PDF</button>}
+        {colorSwitch}
         {hasRecognizedScore && (
           <div className="segmented" role="group" aria-label="樂譜來源切換">
             <button

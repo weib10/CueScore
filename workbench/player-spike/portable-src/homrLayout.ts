@@ -4,6 +4,14 @@ export type OmrMeasureMap = {
   pages: Array<{ pageIndex: number; width: number; height: number }>;
   measures: Array<{
     pageIndex: number;
+    noteStops?: Array<{
+      beat: number;
+      x: number;
+      heads: Array<{
+        pitch: string; voice: string; alter: number; duration: number;
+        x: number; y: number; width: number; height: number; path: string;
+      }>;
+    }>;
     sequenceIndex: number;
     rect: { x: number; y: number; width: number; height: number };
   }>;

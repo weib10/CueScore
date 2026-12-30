@@ -624,6 +624,24 @@ class ImportTest(Reading):
         self.assertEqual((boxes["source"], len(boxes["measures"]), len(root.findall("part/measure"))), ("pdf-vector-v1", 4, 4))
         self.assertEqual(json.loads((song / "clarinet3-reader.log").read_text(encoding="utf-8")), {"kind": "vector", "bars": 4, "doubtful": [], "issues": []})
 
+    def test_stops_use_the_actual_glyph_contours_and_keep_rests(self) -> None:
+        from vector_read.boxes import measure_map
+        score = self.read(self.tune())
+        bars = measure_map(score)["measures"]
+        stops = bars[0]["noteStops"]
+        self.assertEqual([s["beat"] for s in stops], [0, 1, 2, 3])
+        self.assertEqual(stops[2]["heads"], [])
+        head = stops[0]["heads"][0]
+        self.assertEqual(head["path"].count("M"), 1)
+        self.assertEqual(bars[1]["noteStops"][-1]["heads"][0]["path"].count("M"), 2)
+        page = score.pages[0]
+        rect = bars[0]["rect"]
+        sign = score.bars[0].events[0].heads[0].sign
+        self.assertAlmostEqual((rect["x"] + rect["width"] * head["x"]) * page.width, sign.cx)
+        self.assertAlmostEqual((rect["y"] + rect["height"] * head["y"]) * page.height, sign.cy)
+        score.bars[0].issues.append("ambiguous")
+        self.assertNotIn("noteStops", measure_map(score)["measures"][0])
+
     def test_letters_xml_cannot_hold_are_left_out(self) -> None:
         s = self.tune()
         score = self.read(s)

@@ -173,6 +173,11 @@ const maximumPlaybackBpm = (songBpm: number): number => Math.max(240, Math.ceil(
 const emptyLibrary = emptyYouTubeLibrary();
 const noSongIds: ReadonlySet<string> = new Set();
 const metronomeSoundKey = "independent-metronome-sound";
+const colorHeadsKey = "cuescore:color-noteheads";
+function readColorHeads(): boolean {
+  try { return localStorage.getItem(colorHeadsKey) !== "off"; } catch { return true; }
+}
+
 /** localStorage key for the clarinet sound chosen on this device, for every song. */
 const clarinetVoiceKey = "clarinet-voice";
 
@@ -337,6 +342,7 @@ export function PracticePlayer({
   // Which popover of the iPad and phone layouts is open: the 譜面 menu or the bar's tempo panel; one at a time.
   const [openPopover, setOpenPopover] = useState<"score" | "tempo" | null>(null);
   const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
+  const [colorHeads, setColorHeads] = useState(readColorHeads);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
   // Developer mode: draw every measure rectangle on the original score.
   const [devBoxesOn, setDevBoxesOn] = useState(false);
@@ -441,6 +447,15 @@ export function PracticePlayer({
     devCompare && devBoxesOn ? compareBoxLayers(devCompare.after, devCompare.before, devCompare.boxChanges, devCompareView) : undefined
   ), [devBoxesOn, devCompare, devCompareView]);
   const measureBoxesProps = devMode ? { measureBoxes: devBoxesOn, onMeasureBoxesChange: setDevBoxesOn } : {};
+  const colorSwitch = !recognizedShown && measureRects.some((measure) => measure.noteStops?.length) ? (
+    <button type="button" role="switch" className="theme-switch" aria-checked={colorHeads}
+      onClick={() => {
+        setColorHeads(!colorHeads);
+        try { localStorage.setItem(colorHeadsKey, colorHeads ? "off" : "on"); } catch { /* Keep this session's choice. */ }
+      }}>
+      音符變色<span className="theme-switch-track" aria-hidden="true" />
+    </button>
+  ) : null;
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const currentRect = measureRects.find((measure) => (
@@ -1379,6 +1394,7 @@ export function PracticePlayer({
                 onDisplayModeChange={changeDisplayMode}
                 onZoomChange={changeScoreZoom}
                 onClose={closePopover}
+                colorSwitch={colorSwitch}
                 {...measureBoxesProps}
               />
             )}
@@ -1399,6 +1415,7 @@ export function PracticePlayer({
             onShowTotalScore={() => setShowTotalScore(true)}
             onScoreViewChange={setScoreView}
             onDisplayModeChange={changeDisplayMode}
+            colorSwitch={colorSwitch}
             {...measureBoxesProps}
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
@@ -1431,7 +1448,11 @@ export function PracticePlayer({
                 pageUrls={song.pageUrls}
                 measures={measureRects}
                 currentMeasureId={currentOccurrence.printedMeasureId}
-                playheadLine={<PlayheadLine playhead={playhead} progressAt={measureProgressAt} />}
+                playheadLine={(
+                  <PlayheadLine playhead={playhead} progressAt={measureProgressAt}
+                    noteStops={rectStartIndex === rectEndIndex ? currentRect?.noteStops : undefined}
+                    startBeat={rectStartBeat} colorHeads={colorHeads} />
+                )}
                 displayMode={displayMode}
                 zoom={scoreZoom}
                 onMeasureClick={onMeasureClick}
@@ -1590,6 +1611,7 @@ export function PracticePlayer({
               onShowTotalScore={() => setShowTotalScore(true)}
               onScoreViewChange={setScoreView}
               onDisplayModeChange={changeDisplayMode}
+              colorSwitch={colorSwitch}
               {...measureBoxesProps}
             />
           </div>

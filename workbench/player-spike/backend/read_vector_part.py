@@ -24,10 +24,12 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--title", default="")
     parser.add_argument("--part-name", default="")
+    parser.add_argument("--map-only", action="store_true")
     args = parser.parse_args()
     score = read(args.pdf)
     if score.kind == "vector":
-        Writer(score).write(args.folder / "part.musicxml", args.title, args.part_name)
+        if not args.map_only:
+            Writer(score).write(args.folder / "part.musicxml", args.title, args.part_name)
         (args.folder / "measure-map.json").write_text(json.dumps(measure_map(score)), encoding="utf-8")
     print(json.dumps({
         "kind": score.kind,

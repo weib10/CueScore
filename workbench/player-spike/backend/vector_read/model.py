@@ -29,6 +29,7 @@ class Sign:
     font: str
     code: int
     used: str = ""
+    head_path: str = ""  # SVG in a unit square, y down, even-odd fill
 
     @property
     def cx(self) -> float:

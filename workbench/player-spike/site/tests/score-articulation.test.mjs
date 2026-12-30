@@ -14,6 +14,22 @@ const bar = time(4, 4);
 const eighths = (count) => note("C", 2).repeat(count);
 const again = '<barline location="right"><repeat direction="backward"/></barline>';
 
+test("PDF positions match written chords regardless of order, skip graces and reject edited notes", () => {
+  const head = (pitch) => ({ pitch, voice: "1", alter: 0, duration: 1, x: .2, y: .5, width: .1, height: .1, path: "M0 0L1 0L1 1Z" });
+  const noteStops = [{ beat: 0, x: .2, heads: [head("E4"), head("C4")] }, { beat: 1, x: .7, heads: [] }];
+  const measureMap = { source: "pdf-vector-v1", measures: [{ sequenceIndex: 0, pageIndex: 0,
+    rect: { x: 0, y: 0, width: 1, height: 1 }, noteStops }] };
+  const positions = (pitch) => perform([bar + note("D", 0, "<grace/>") + note(pitch, 4) + note("E", 4, "<chord/>") + rest(12)],
+    { measureMap }).measureRects[0].noteStops;
+  assert.deepEqual(positions("C"), noteStops);
+  assert.equal(positions("G"), undefined);
+  noteStops[1].x = .1;
+  assert.equal(positions("C"), undefined);
+  noteStops[1].x = .7;
+  noteStops[0].heads[0].voice = "2";
+  assert.equal(positions("C"), undefined);
+});
+
 const lengths = (data) => data.partEvents.map(({ durationBeats }) => near(durationBeats));
 const starts = (events) => events.map(({ startBeat }) => near(startBeat));
 
