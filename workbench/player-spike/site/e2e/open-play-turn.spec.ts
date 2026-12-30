@@ -125,6 +125,7 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
   const current = page.locator(".measure-hotspot.is-current");
   await expect(current).toHaveCSS("border-top-width", "0px");
   await expect(current).toHaveCSS("box-shadow", "none");
+  const tint = await current.evaluate((el) => getComputedStyle(el).backgroundColor);
   const cursor = current.locator(".note-cursor");
   const line = cursor.locator(".playhead-line");
   const head = cursor.locator("svg");
@@ -166,6 +167,9 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
     expect(await center()).toBeGreaterThan(origin + 1);
     await timeline.fill("4");
     await expect(cursor).toHaveCount(0);
+    await expect(current).toHaveCSS("border-top-width", "0px");
+    await expect(current).toHaveCSS("box-shadow", "none");
+    await expect(current).toHaveCSS("background-color", tint);
     await expect(page.locator(".measure-hotspot.is-current .playhead-line")).toBeVisible();
   }
 });
