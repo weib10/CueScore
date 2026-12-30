@@ -6,6 +6,8 @@ export type ShortcutAction =
   | "togglePlay"
   | "prevMeasure"
   | "nextMeasure"
+  | "prevPage"
+  | "nextPage"
   | "restart"
   | "setA"
   | "setB"
@@ -35,13 +37,15 @@ export type ShortcutContext = {
   helpOpen: boolean;
   /** The independent metronome is open: keys typed inside it are its own. */
   metronomeVisible: boolean;
+  /** Whole-page or continuous mode: ArrowUp/ArrowDown only turn pages in whole-page mode. */
+  displayMode?: "page" | "continuous";
 };
 
 export type KeyDecision = { type: "escape" } | { type: "action"; action: ShortcutAction } | null;
 
 /** Held keys repeat; these would flicker or fire over and over, so only the first press counts. */
 const singlePress: ReadonlySet<ShortcutAction> = new Set([
-  "restart", "setA", "setB", "clearLoop", "bpmReset", "toggleBeat", "toggleColumn", "showHelp",
+  "prevPage", "nextPage", "restart", "setA", "setB", "clearLoop", "bpmReset", "toggleBeat", "toggleColumn", "showHelp",
 ]);
 
 /** Which action a key press stands for, ignoring every guard; null for any other key. */
@@ -51,6 +55,10 @@ export function shortcutForKey(event: ShortcutKeyEvent): ShortcutAction | null {
   if (code === "Space" || key === " ") return "togglePlay";
   if (code === "ArrowLeft" || key === "ArrowLeft") return "prevMeasure";
   if (code === "ArrowRight" || key === "ArrowRight") return "nextMeasure";
+  if (code === "PageUp" || key === "PageUp") return "prevPage";
+  if (code === "PageDown" || key === "PageDown") return "nextPage";
+  if (code === "ArrowUp" || key === "ArrowUp") return "prevPage";
+  if (code === "ArrowDown" || key === "ArrowDown") return "nextPage";
   if (key === "Home") return "restart";
   if (key === "-" || code === "NumpadSubtract") return "bpmDown";
   // "+" is Shift+= and the numpad plus; "=" is the unshifted key.
@@ -103,6 +111,8 @@ export function decideKey(event: ShortcutKeyEvent, context: ShortcutContext): Ke
   if (context.metronomeVisible && target?.closest?.(".independent-metronome")) return null;
   if (isTypingTarget(event.target) || buttonKeepsKey(event)) return null;
   if (!action) return null;
+  const isVerticalArrow = event.code === "ArrowUp" || event.key === "ArrowUp" || event.code === "ArrowDown" || event.key === "ArrowDown";
+  if (isVerticalArrow && context.displayMode !== "page") return null;
   if (event.repeat && singlePress.has(action)) return null;
   return { type: "action", action };
 }

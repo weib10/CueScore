@@ -42,6 +42,8 @@ test("every key of the desktop key map has its action", () => {
     [{ key: " ", code: "Space" }, "togglePlay"],
     [{ key: "ArrowLeft", code: "ArrowLeft" }, "prevMeasure"],
     [{ key: "ArrowRight", code: "ArrowRight" }, "nextMeasure"],
+    [{ key: "PageUp", code: "PageUp" }, "prevPage"],
+    [{ key: "PageDown", code: "PageDown" }, "nextPage"],
     [{ key: "Home" }, "restart"],
     [{ key: "a" }, "setA"],
     [{ key: "b" }, "setB"],
@@ -54,6 +56,13 @@ test("every key of the desktop key map has its action", () => {
     [{ key: "?", shiftKey: true }, "showHelp"],
   ]);
   for (const [event, name] of expected) assert.equal(action(press(event.key, event)), name, JSON.stringify(event));
+  // ArrowUp/ArrowDown only turn pages in whole-page mode.
+  assert.equal(action(press("ArrowUp", { code: "ArrowUp" }), { ...free, displayMode: "page" }), "prevPage");
+  assert.equal(action(press("ArrowDown", { code: "ArrowDown" }), { ...free, displayMode: "page" }), "nextPage");
+  assert.equal(action(press("ArrowUp", { code: "ArrowUp" }), { ...free, displayMode: "continuous" }), null);
+  assert.equal(action(press("ArrowDown", { code: "ArrowDown" }), { ...free, displayMode: "continuous" }), null);
+  assert.equal(action(press("PageUp", { code: "PageUp" }), { ...free, displayMode: "continuous" }), "prevPage");
+  assert.equal(action(press("PageDown", { code: "PageDown" }), { ...free, displayMode: "continuous" }), "nextPage");
 });
 
 test("letters work in either case, and + and the numpad keys stand for BPM", () => {
@@ -158,8 +167,11 @@ test("held keys: steps repeat, toggles fire once", () => {
   for (const key of [" ", "ArrowLeft", "ArrowRight", "-", "="]) {
     assert.notEqual(action(press(key, { repeat: true })), null, `${key} repeats`);
   }
-  for (const key of ["a", "b", "c", "m", "\\", "?", "0", "Home"]) {
+  for (const key of ["a", "b", "c", "m", "\\", "?", "0", "Home", "PageUp", "PageDown"]) {
     assert.equal(action(press(key, { repeat: true })), null, `${key} fires once`);
+  }
+  for (const key of ["ArrowUp", "ArrowDown"]) {
+    assert.equal(action(press(key, { repeat: true }), { ...free, displayMode: "page" }), null, `${key} fires once in page mode`);
   }
 });
 
@@ -183,7 +195,7 @@ test("the saved column state defaults to expanded and survives broken storage", 
 test("the help table lists every action of the key map, in the wireframe's words", async () => {
   const source = await readFile(new URL("../app/ShortcutHelp.tsx", import.meta.url), "utf8");
   for (const text of [
-    "空白鍵", "播放／暫停", "上一小節／下一小節", "回開頭", "設起點", "設終點", "清除循環", "BPM 減一／加一",
+    "空白鍵", "播放／暫停", "上一小節／下一小節", "PageUp", "PageDown", "上一頁／下一頁", "回開頭", "設起點", "設終點", "清除循環", "BPM 減一／加一",
     "回原速", "跟譜打拍", "收合右側欄", "快捷鍵說明", "在輸入框打字時不作用",
   ]) assert.ok(source.includes(text), text);
 });

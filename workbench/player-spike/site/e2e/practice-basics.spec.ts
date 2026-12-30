@@ -229,12 +229,12 @@ test("after a page was turned by hand, the score follows the music again at the 
   // The last beat of page 1: eight bars of four.
   await timeline(page).fill("31");
   const pager = page.getByRole("navigation", { name: "分頁切換" });
-  await pager.getByRole("button", { name: "下一頁" }).click();
-  await pager.getByRole("button", { name: "下一頁" }).click();
-  await expect(pager).toContainText("第 3 / 3 頁");
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
+  await expect(pager).toContainText("3 / 3");
   await expectPageImageLoaded(page, 3);
   await startPlaying(page);
-  await expect(pager, "the music has reached page 2").toContainText("第 2 / 3 頁");
+  await expect(pager, "the music has reached page 2").toContainText("2 / 3");
   await expectPageImageLoaded(page, 2);
 });
 
@@ -257,7 +257,7 @@ test("in whole-page mode, crossing to page 2 shows page 2 immediately without a 
 
   await openSong(page, song);
   const pager = page.getByRole("navigation", { name: "分頁切換" });
-  await expect(pager).toContainText("第 1 / 3 頁");
+  await expect(pager).toContainText("1 / 3");
 
   // Page 2 must start preloading in the background while still on page 1.
   await page2Requested;
@@ -280,15 +280,15 @@ test("in whole-page mode, crossing to page 2 shows page 2 immediately without a 
 
   // First crossing to page 2 (bar 9 starts at beat 32).
   await timeline(page).fill("32");
-  await expect(pager).toContainText("第 2 / 3 頁");
+  await expect(pager).toContainText("2 / 3");
   await expectPageImageLoaded(page, 2);
   await expect(barOnScore(page, 9)).toHaveClass(/is-current/);
 
   // Repeat back to page 1 and cross to page 2 a second time.
   await timeline(page).fill("0");
-  await expect(pager).toContainText("第 1 / 3 頁");
+  await expect(pager).toContainText("1 / 3");
   await timeline(page).fill("32");
-  await expect(pager).toContainText("第 2 / 3 頁");
+  await expect(pager).toContainText("2 / 3");
   await expectPageImageLoaded(page, 2);
   await expect(barOnScore(page, 9)).toHaveClass(/is-current/);
 

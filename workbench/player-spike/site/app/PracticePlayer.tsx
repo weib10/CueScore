@@ -25,6 +25,7 @@ import {
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
+import type { PageTurnCommand } from "./pageTurn";
 import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
@@ -378,6 +379,9 @@ export function PracticePlayer({
   const [youtubeOpenOverride, setYoutubeOpenOverride] = useState<boolean | null>(null);
   const [showPairingForm, setShowPairingForm] = useState(false);
   const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
+  const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
+  const [followRevision, setFollowRevision] = useState(0);
+  const [pageTurnCommand, setPageTurnCommand] = useState<PageTurnCommand>(null);
   const [pdfPageCount, setPdfPageCount] = useState(0);
   // The iPad and phone control drawer (the desktop side panel, restyled): open or closed, and its tab.
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -729,6 +733,7 @@ export function PracticePlayer({
     if (!await startEngineAt(playhead.get())) return;
     localPlayingRef.current = true;
     setLocalPlaying(true);
+    setFollowRevision((revision) => revision + 1);
     heard.start(performance.now());
     frameRef.current = requestAnimationFrame(animate);
   }, [animate, heard, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
@@ -744,6 +749,7 @@ export function PracticePlayer({
     const bounded = Math.max(0, Math.min(Math.max(0, song.totalBeats - .001), beat));
     playhead.set(bounded);
     heard.moved();
+    setFollowRevision((revision) => revision + 1);
     if (localPlayingRef.current) {
       void startEngineAt(bounded);
     }
@@ -1219,12 +1225,19 @@ export function PracticePlayer({
     };
   }, [independentVisible, stopIndependentMetronome]);
 
+  const requestPageTurn = (direction: "prev" | "next") => {
+    if (recognizedShown) return;
+    if (displayMode === "page" && knownPageCount <= 1) return;
+    setPageTurnCommand((prev) => ({ seq: (prev?.seq ?? 0) + 1, direction }));
+  };
+
   // The one keydown listener (playerShortcuts.ts has the key map and its guards). The right column
   // and the help are desktop-only, so on the iPad and phone their keys do nothing.
   usePlayerShortcuts({
     blocked: showTotalScore,
     helpOpen: helpVisible,
     metronomeVisible: independentVisible,
+    displayMode,
     onEscape: () => {
       if (popover) closePopover(true);
       else if (helpVisible) setHelpOpen(false);
@@ -1235,6 +1248,8 @@ export function PracticePlayer({
       togglePlay: () => void toggleLocalPlayback(),
       prevMeasure: stepPrevMeasure,
       nextMeasure: stepNextMeasure,
+      prevPage: recognizedShown || (displayMode === "page" && knownPageCount <= 1) ? undefined : () => requestPageTurn("prev"),
+      nextPage: recognizedShown || (displayMode === "page" && knownPageCount <= 1) ? undefined : () => requestPageTurn("next"),
       restart: () => seekToBeat(0),
       setA,
       setB,
@@ -1433,34 +1448,43 @@ export function PracticePlayer({
               onJump={jumpToChange}
             />
           )}
-          <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
-            {recognizedShown && song.musicXml ? (
-              <RecognizedScore
-                musicXml={song.musicXml}
-                timeline={timeline}
-                currentOccurrence={currentOccurrence}
-                playhead={playhead}
-                onMeasureClick={onMeasureClick}
-              />
-            ) : (
-              <PdfScore
-                pdfUrl={song.pdfUrl}
-                pageUrls={song.pageUrls}
-                measures={measureRects}
-                currentMeasureId={currentOccurrence.printedMeasureId}
-                playheadLine={(
-                  <PlayheadLine playhead={playhead} progressAt={measureProgressAt}
-                    noteStops={currentRect?.noteStops}
-                    startBeat={rectStartBeat} colorHeads={colorHeads} />
-                )}
-                displayMode={displayMode}
-                zoom={scoreZoom}
-                onMeasureClick={onMeasureClick}
-                pagerHost={pagerHost}
-                onPageCount={setPdfPageCount}
-                devBoxes={devBoxLayers}
-              />
-            )}
+          <div className="score-stage">
+            <div className="score-viewport" data-score-zoom={zoomAttribute(scoreZoom)}>
+              {recognizedShown && song.musicXml ? (
+                <RecognizedScore
+                  musicXml={song.musicXml}
+                  timeline={timeline}
+                  currentOccurrence={currentOccurrence}
+                  playhead={playhead}
+                  onMeasureClick={onMeasureClick}
+                />
+              ) : (
+                <PdfScore
+                  pdfUrl={song.pdfUrl}
+                  pageUrls={song.pageUrls}
+                  measures={measureRects}
+                  currentMeasureId={currentOccurrence.printedMeasureId}
+                  currentMeasureNumber={currentOccurrence.printedNumber}
+                  playheadLine={(
+                    <PlayheadLine playhead={playhead} progressAt={measureProgressAt}
+                      noteStops={currentRect?.noteStops}
+                      startBeat={rectStartBeat} colorHeads={colorHeads} />
+                  )}
+                  displayMode={displayMode}
+                  zoom={scoreZoom}
+                  onMeasureClick={onMeasureClick}
+                  pagerHost={pagerHost}
+                  overlayHost={overlayHost}
+                  floatingPager={layoutMode === "mobile"}
+                  onPageCount={setPdfPageCount}
+                  devBoxes={devBoxLayers}
+                  isPlaying={localPlaying}
+                  followRevision={followRevision}
+                  pageTurnCommand={pageTurnCommand}
+                />
+              )}
+            </div>
+            <div className="score-overlay-host" ref={setOverlayHost} />
           </div>
           {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
           {devMode && <DevBuildStamp build={devBuild} />}

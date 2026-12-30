@@ -160,6 +160,34 @@
 .practice-app:not([data-layout="desktop"]) .score-viewport {
   padding: 4px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
+.practice-app:not([data-layout="desktop"]) .score-stage:has(.page-side-button) .score-viewport {
+  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+}
+.practice-app:not([data-layout="desktop"]) .page-side-button {
+  width: 44px; height: 60px; border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px rgba(18, 45, 42, .16);
+}
+.practice-app:not([data-layout="desktop"]) .page-side-button.is-prev { left: max(6px, env(safe-area-inset-left)); }
+.practice-app:not([data-layout="desktop"]) .page-side-button.is-next { right: max(6px, env(safe-area-inset-right)); }
+.practice-app:not([data-layout="desktop"]) .page-side-button.is-playing:not(:disabled) { opacity: .35; }
+.practice-app:not([data-layout="desktop"]) .page-side-button.is-playing:not(:disabled):is(:focus-visible, :active) { opacity: 1; }
+@media (hover: hover) {
+  .practice-app:not([data-layout="desktop"]) .page-side-button.is-playing:enabled:hover { opacity: 1; }
+}
+.practice-app:not([data-layout="desktop"]) .page-turn-bar.is-floating {
+  right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+}
+.practice-app:not([data-layout="desktop"]) .follow-return-button {
+  right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+}
+.practice-app:not([data-layout="desktop"]) .page-turn-bar.is-floating .page-turn-pill {
+  background: color-mix(in srgb, var(--paper) 90%, transparent);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  box-shadow: 0 4px 16px rgba(18, 45, 42, .2);
+}
+.practice-app:not([data-layout="desktop"]) .page-jump-item { min-height: 44px; }
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-page { height: 100%; grid-template-rows: auto minmax(0, 1fr); }
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-page .pdf-page-slot { grid-row: 2; container-type: size; }
 

@@ -66,9 +66,9 @@
 .score-toolbar { min-height: 58px; padding: 6px 19px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .score-toolbar > div:first-child { display: grid; gap: 3px; min-width: 0; }
 .pager-host:empty { display: none; }
-.pager-host .page-turn-bar { margin: 0; gap: 6px; white-space: nowrap; }
-.pager-host .page-turn-bar button { background: transparent; border-color: transparent; color: var(--teal-dark); font-size: 14px; }
-.pager-host .page-turn-label { font-size: 15px; color: var(--ink); }
+.pager-host .page-turn-bar { margin: 0; gap: 8px; white-space: nowrap; }
+.pager-host .page-turn-pill { min-height: 36px; padding: 0 14px; font-size: 14px; }
+.pager-host .page-return-button { min-height: 36px; padding: 0 12px; font-size: 13px; }
 .score-toolbar > .pager-host { margin-inline: auto; }
 .score-toolbar:has(.pager-host:not(:empty)):not(:has(.dev-boxes-toggle)) > :is(div:first-child, .score-toolbar-controls) { flex: 1 1 0; min-width: max-content; }
 .score-toolbar:has(.pager-host:not(:empty)) > .score-toolbar-controls { justify-content: flex-end; }

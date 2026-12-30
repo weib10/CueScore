@@ -9,6 +9,7 @@ export type PlayerShortcutOptions = {
   blocked: boolean;
   helpOpen: boolean;
   metronomeVisible: boolean;
+  displayMode?: "page" | "continuous";
 };
 
 /**
@@ -22,8 +23,8 @@ export function usePlayerShortcuts(options: PlayerShortcutOptions): void {
   });
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const { actions, onEscape, blocked, helpOpen, metronomeVisible } = latest.current;
-      const decision = decideKey(event, { blocked, helpOpen, metronomeVisible });
+      const { actions, onEscape, blocked, helpOpen, metronomeVisible, displayMode } = latest.current;
+      const decision = decideKey(event, { blocked, helpOpen, metronomeVisible, displayMode });
       if (!decision) return;
       if (decision.type === "escape") {
         onEscape();

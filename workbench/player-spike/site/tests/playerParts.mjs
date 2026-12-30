@@ -126,3 +126,16 @@ export async function compileScoreZoom(context) {
   await mod.evaluate();
   return mod;
 }
+
+/** pageTurn.ts (it imports nothing at run time) compiled into `context`, for the harnesses that load PdfScore alone. */
+export async function compilePageTurn(context) {
+  const url = appUrl("pageTurn.ts");
+  const javascript = ts.transpileModule(await readFile(url, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "pageTurn.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
+  await mod.link(() => { throw new Error("pageTurn.ts must not import anything at run time"); });
+  await mod.evaluate();
+  return mod;
+}

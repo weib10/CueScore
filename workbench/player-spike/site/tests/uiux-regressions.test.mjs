@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
-import { compileScoreZoom, linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
+import { compilePageTurn, compileScoreZoom, linkPlayerParts, readPlayerSources } from "./playerParts.mjs";
 import { linkLibraryParts, readLibrarySources } from "./libraryParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
@@ -959,6 +959,7 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
+    ["./pageTurn", await compilePageTurn(context)],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const pdfMod = await compileTsModule(pdfScoreSourceUrl, "PdfScore.tsx", context, {
@@ -1024,9 +1025,9 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
     findElement(visiblePage1Slots[0], (node) => typeof node.props?.className === "string" && node.props.className.includes("image-score-page")).props["data-page"],
     1,
   );
-  assert.ok(findByText(pageTree, "第 1 / 2 頁"));
+  assert.ok(findByText(pageTree, "1 / 2"));
 
-  const nextPageBtn = findElement(pageTree, (node) => node.type === "button" && node.props.children === "下一頁");
+  const nextPageBtn = findElement(pageTree, (node) => node.type === "button" && node.props["aria-label"] === "下一頁");
   nextPageBtn.props.onClick();
   const page2Tree = rerender(props);
   const visiblePage2Slots = visibleSlots(page2Tree);

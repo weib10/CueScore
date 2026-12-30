@@ -231,11 +231,11 @@ test("? opens the shortcut help, which lists every key and closes with Esc, 關�
   await expect(help).toBeVisible();
   await expect(help.getByRole("button", { name: /^關閉/ }), "the dialog takes the focus").toBeFocused();
   for (const text of [
-    "空白鍵", "播放／暫停", "上一小節／下一小節", "回開頭", "設起點", "設終點", "清除循環", "BPM 減一／加一",
+    "空白鍵", "播放／暫停", "上一小節／下一小節", "上一頁／下一頁", "上一頁／下一頁（整頁模式）", "回開頭", "設起點", "設終點", "清除循環", "BPM 減一／加一",
     "回原速", "跟譜打拍", "收合右側欄", "快捷鍵說明", "在輸入框打字時不作用",
   ]) await expect(help).toContainText(text);
   expect(await help.locator("dt .kbd").allTextContents()).toEqual([
-    "空白鍵", "←", "→", "Home", "A", "B", "C", "-", "=", "0", "M", "\\", "?",
+    "空白鍵", "←", "→", "PageUp", "PageDown", "↑", "↓", "Home", "A", "B", "C", "-", "=", "0", "M", "\\", "?",
   ]);
 
   // Nothing acts behind it.

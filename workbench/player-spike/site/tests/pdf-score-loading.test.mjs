@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
-import { compileScoreZoom } from "./playerParts.mjs";
+import { compilePageTurn, compileScoreZoom } from "./playerParts.mjs";
 
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
 
@@ -42,6 +42,7 @@ async function mountPdfScore({ querySelector } = {}) {
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
+    ["./pageTurn", await compilePageTurn(context)],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");
@@ -193,12 +194,12 @@ test("3. page mode lazily mounts page 1 only, hides visited pages without unmoun
   assert.equal(visiblePageSlots(p1LoadedTree).length, 1);
   assert.equal(hiddenPageSlots(p1LoadedTree).length, 1, "page 2 preloads in a hidden slot after page 1 loads");
   assert.equal(findElement(p1LoadedTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount while viewing page 1");
-  assert.ok(findByText(p1LoadedTree, "第 1 / 3 頁"));
+  assert.ok(findByText(p1LoadedTree, "1 / 3"));
 
   // Flip to page 2 -> page 1 stays mounted & hidden, page 2 is visible, page 3 still unmounted.
-  findElement(p1LoadedTree, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  findElement(p1LoadedTree, (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick();
   const p2LoadingTree = rerender(props);
-  assert.ok(findByText(p2LoadingTree, "第 2 / 3 頁"));
+  assert.ok(findByText(p2LoadingTree, "2 / 3"));
   assert.equal(pageSlots(p2LoadingTree).length, 2, "only visited/preloaded pages 1 and 2 are mounted (not page 3)");
   assert.equal(findElement(p2LoadingTree, (node) => node.type === "img" && node.props.src === props.pageUrls[2]), null, "page 3 must not mount before page 2 finishes loading");
   assert.equal(visiblePageSlots(p2LoadingTree).length, 1);
@@ -219,7 +220,7 @@ test("3. page mode lazily mounts page 1 only, hides visited pages without unmoun
   assert.equal(findElement(p2LoadedTree, (node) => hasClass(node, "score-loading")), null);
 
   // Flip back to page 1 -> zero loading state, exact same img key & stable ref callback.
-  findElement(p2LoadedTree, (node) => node.type === "button" && node.props.children === "上一頁").props.onClick();
+  findElement(p2LoadedTree, (node) => node.type === "button" && node.props["aria-label"] === "上一頁").props.onClick();
   const backToP1Tree = rerender(props);
   assert.equal(findElement(backToP1Tree, (node) => hasClass(node, "score-loading")), null, "returning to visited page 1 must not re-enter loading");
   const visibleBackP1 = visiblePageSlots(backToP1Tree);
@@ -240,7 +241,7 @@ test("4. page 2 load failure renders .score-error with retry and recovers withou
   const p1Loaded = rerender(props);
 
   // Navigate to page 2 and fail its image load.
-  findElement(p1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  findElement(p1Loaded, (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick();
   const p2Tree = rerender(props);
   const p2Img = findElement(p2Tree, (node) => node.type === "img" && node.props.src === props.pageUrls[1]);
   assert.ok(p2Img);
@@ -302,7 +303,7 @@ test("5. auto scrollIntoView targets only the visible active page and never quer
   assert.equal(scrolledTargets[0].source, "slot-1");
 
   // Flip manually to page 2 while currentMeasureId is still "m1" (which lives on hidden page 1).
-  findElement(t1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  findElement(t1Loaded, (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick();
   const t2Loading = rerender(props);
   fakeSlot1.hidden = true;
   const slot2Ref = visiblePageSlots(t2Loading)[0].props.ref;
@@ -357,7 +358,7 @@ test("6. continuous mode displays all pages visible, resets pageOverride, and pa
   const p1Init = rerender(props);
   findElement(p1Init, (node) => node.type === "img").props.onLoad();
   const p1Loaded = rerender(props);
-  findElement(p1Loaded, (node) => node.type === "button" && node.props.children === "下一頁").props.onClick();
+  findElement(p1Loaded, (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick();
   rerender(props);
 
   // Switch to continuous mode: all 3 pages visible, none hidden, pageOverride cleared.
@@ -430,4 +431,103 @@ test("7. page mode preloads the next page in a hidden slot after current page lo
   const secondVisitP2 = rerender(threePageProps({ currentMeasureId: "m3" }));
   assert.equal(findElement(secondVisitP2, (node) => hasClass(node, "score-loading")), null);
   assert.equal(findElement(visiblePageSlots(secondVisitP2)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 2);
+});
+
+test("8. compact page pill opens quick-jump menu, return button snaps back, and followRevision clears override on same page", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps({ followRevision: 0, isPlaying: true });
+
+  const initial = rerender(props);
+  findElement(initial, (node) => node.type === "img").props.onLoad();
+  const p1 = rerender(props);
+
+  // On the playing page, no return button is shown.
+  assert.equal(findElement(p1, (node) => hasClass(node, "page-return-button")), null);
+  const pill = findElement(p1, (node) => hasClass(node, "page-turn-pill"));
+  assert.equal(pill.props.children, "1 / 3");
+  assert.equal(pill.props["aria-label"], "第 1 / 3 頁，切換頁面");
+
+  // Open quick-jump menu and jump to page 3.
+  pill.props.onClick({ detail: 1 });
+  const menuOpen = rerender(props);
+  const options = findElements(menuOpen, (node) => node.props?.role === "option");
+  assert.equal(options.length, 3);
+  assert.equal(options[0].props["aria-selected"], true);
+  options[2].props.onClick({ detail: 1 });
+  const p3 = rerender(props);
+  assert.equal(findElement(p3, (node) => node.props?.role === "listbox"), null, "menu closes after selection");
+  assert.equal(findElement(visiblePageSlots(p3)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 3);
+
+  // Return button appears while viewing page 3 during playback on page 1.
+  const returnBtn = findElement(p3, (node) => hasClass(node, "page-return-button"));
+  assert.ok(returnBtn);
+  assert.equal(returnBtn.props["aria-label"], "回到播放中（第 1 頁）");
+  returnBtn.props.onClick({ detail: 1 });
+  const backByBtn = rerender(props);
+  assert.equal(findElement(visiblePageSlots(backByBtn)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 1);
+  assert.equal(findElement(backByBtn, (node) => hasClass(node, "page-return-button")), null);
+
+  // Turn manually to page 2, then bump followRevision while staying on page 1 (same measurePageIndex).
+  findElement(backByBtn, (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick();
+  const previewP2 = rerender(props);
+  assert.equal(findElement(visiblePageSlots(previewP2)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 2);
+  const snapped = rerender({ ...props, currentMeasureId: "m2", followRevision: 1 });
+  assert.equal(findElement(snapped, (node) => hasClass(node, "image-score-page")).props["data-page"], 1, "followRevision clears override even within same page");
+  assert.equal(findElement(snapped, (node) => hasClass(node, "page-return-button")), null);
+});
+
+test("9. continuous mode pauses follow on manual scroll/PageDown and resumes on return button or followRevision", async () => {
+  const { rerender } = await mountPdfScore();
+  const scrollCalls = [];
+  const listeners = new Map();
+  const fakeViewport = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientTop: 0,
+    clientLeft: 0,
+    clientHeight: 500,
+    clientWidth: 400,
+    scrollHeight: 2000,
+    scrollWidth: 400,
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 500, width: 400, height: 500 }),
+    scrollTo: (opts) => scrollCalls.push(opts),
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const props = threePageProps({
+    displayMode: "continuous",
+    currentMeasureNumber: 2,
+    followRevision: 0,
+    pageTurnCommand: null,
+  });
+
+  const t0 = rerender({ ...props, displayMode: "page" });
+  const docNode = findElement(t0, (node) => hasClass(node, "pdf-document"));
+  docNode.props.ref.current = { closest: (selector) => (selector === ".score-viewport" ? fakeViewport : null) };
+  // Switching to continuous attaches listeners now that documentRef is populated (like React's commit phase).
+  rerender(props);
+  assert.ok(listeners.has("wheel"), "attaches wheel listener in continuous mode");
+
+  // User wheel scroll pauses auto-follow and shows return button.
+  listeners.get("wheel")();
+  const pausedTree = rerender(props);
+  const returnBtn = findElement(pausedTree, (node) => hasClass(node, "follow-return-button"));
+  assert.ok(returnBtn);
+  assert.equal(returnBtn.props.children, "回到播放中（第 2 小節）");
+
+  // Clicking return clears paused state.
+  returnBtn.props.onClick({ detail: 1 });
+  const resumedTree = rerender(props);
+  assert.equal(findElement(resumedTree, (node) => hasClass(node, "follow-return-button")), null);
+
+  // PageDown command scrolls ~85% of viewport and pauses auto-follow.
+  scrollCalls.length = 0;
+  const afterPageDown = rerender({ ...props, pageTurnCommand: { seq: 1, direction: "next" } });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].top, 425);
+  assert.ok(findElement(afterPageDown, (node) => hasClass(node, "follow-return-button")));
+
+  // Bumping followRevision resumes auto-follow.
+  const resumedBySignal = rerender({ ...props, followRevision: 1, pageTurnCommand: { seq: 1, direction: "next" } });
+  assert.equal(findElement(resumedBySignal, (node) => hasClass(node, "follow-return-button")), null);
 });

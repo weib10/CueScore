@@ -26,7 +26,7 @@ test("opening the three-page song loads page 1", async ({ page }) => {
   // The page turner is whole-page mode's; an iPad held sideways opens in fit width unless whole page is chosen.
   await chooseWholePage(page, song);
   await openSong(page, song);
-  await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText(`第 1 / ${song.pages} 頁`);
+  await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText(`1 / ${song.pages}`);
 });
 
 test("play then pause switches the transport state", async ({ page }, testInfo) => {
@@ -88,12 +88,15 @@ test("next page shows page 2", async ({ page }, testInfo) => {
   await chooseWholePage(page, song);
   await openSong(page, song);
   const pager = page.getByRole("navigation", { name: "分頁切換" });
-  await expect(pager).toContainText(`第 1 / ${song.pages} 頁`);
+  await expect(pager).toContainText(`1 / ${song.pages}`);
   const phone = testInfo.project.name.endsWith("-phone");
   await expect(page.locator(".pager-host .page-turn-bar")).toHaveCount(phone ? 0 : 1);
-  await expect(pager.getByRole("button", { name: "上一頁" })).toBeDisabled();
-  await pager.getByRole("button", { name: "下一頁" }).click();
-  await expect(pager).toContainText(`第 2 / ${song.pages} 頁`);
+  if (phone) {
+    await expect(page.locator(".score-overlay-host .page-turn-bar.is-floating")).toHaveCount(1);
+  }
+  await expect(page.getByRole("button", { name: "上一頁", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
+  await expect(pager).toContainText(`2 / ${song.pages}`);
   await expectPageImageLoaded(page, 2);
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeHidden();
 });

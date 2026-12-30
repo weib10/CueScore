@@ -53,9 +53,8 @@ async function expectCurrentMeasureInView(page: Page, when: string): Promise<voi
 
 /** In whole-page mode: turn to page 3 and make its measure 20 current. */
 async function goToMeasure20(page: Page): Promise<void> {
-  const pager = page.getByRole("navigation", { name: "分頁切換" });
-  await pager.getByRole("button", { name: "下一頁" }).click();
-  await pager.getByRole("button", { name: "下一頁" }).click();
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
+  await page.getByRole("button", { name: "下一頁", exact: true }).click();
   await expectPageImageLoaded(page, 3);
   await page.getByRole("button", { name: "跳到第 20 小節", exact: true }).click();
   await expect(page.locator(".bar-measure")).toHaveText("第 20 小節");
@@ -140,7 +139,7 @@ test.describe("the iPad and phone player", () => {
     await drawerFit.getByRole("button", { name: "整頁", exact: true }).click();
     await page.getByRole("button", { name: "關閉控制抽屜", exact: true }).filter({ visible: true }).click();
     await expect(scoreDocument(page)).toHaveClass(/mode-page/);
-    await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText("第 3 / 3 頁");
+    await expect(page.getByRole("navigation", { name: "分頁切換" })).toContainText("3 / 3");
     await expectCurrentMeasureInView(page, "after switching back to whole page");
     await expect((await openScoreMenu(page)).getByRole("group", { name: "譜面顯示", exact: true }).getByRole("button", { name: "整頁", exact: true }))
       .toHaveAttribute("aria-pressed", "true");

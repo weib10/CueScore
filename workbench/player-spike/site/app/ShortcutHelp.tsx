@@ -6,6 +6,8 @@ import { useEffect, useId, useRef } from "react";
 const shortcutRows: ReadonlyArray<{ keys: readonly string[]; action: string }> = [
   { keys: ["空白鍵"], action: "播放／暫停" },
   { keys: ["←", "→"], action: "上一小節／下一小節" },
+  { keys: ["PageUp", "PageDown"], action: "上一頁／下一頁" },
+  { keys: ["↑", "↓"], action: "上一頁／下一頁（整頁模式）" },
   { keys: ["Home"], action: "回開頭" },
   { keys: ["A"], action: "設起點" },
   { keys: ["B"], action: "設終點" },
