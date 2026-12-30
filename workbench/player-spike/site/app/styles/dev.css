@@ -11,8 +11,7 @@
 /* In the library it stays under dialogs and their backdrops (z-index 50 and up). */
 /* In the player it sits in the score area's corner, clear of the touch layouts' bottom bar, and under the drawer and its scrim (5 and 6). */
 /* The touch layouts already place the score panel absolutely, with a more specific rule that wins over this one. */
-.score-panel:has(> .dev-build-stamp) { position: relative; }
-.score-panel > .dev-build-stamp { position: absolute; z-index: 4; left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
+.score-stage > .dev-build-stamp { position: absolute; z-index: 4; left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
 
 /*
  * Measure boxes over the original page. The layer is the first thing in the measure layer, takes no taps and

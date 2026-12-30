@@ -160,8 +160,8 @@
 .practice-app:not([data-layout="desktop"]) .score-viewport {
   padding: 4px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
-.practice-app:not([data-layout="desktop"]) .score-stage:has(.page-side-button) .score-viewport {
-  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+.practice-app[data-layout="tablet"] .score-stage:has(.page-side-button) .score-viewport {
+  padding-inline: max(56px, calc(env(safe-area-inset-left) + 50px)) max(56px, calc(env(safe-area-inset-right) + 50px));
 }
 .practice-app:not([data-layout="desktop"]) .page-side-button {
   width: 44px; height: 60px; border-radius: 999px;
@@ -176,16 +176,28 @@
 @media (hover: hover) {
   .practice-app:not([data-layout="desktop"]) .page-side-button.is-playing:enabled:hover { opacity: 1; }
 }
-.practice-app:not([data-layout="desktop"]) .page-turn-bar.is-floating {
-  right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+.practice-app[data-layout="mobile"] .score-footer-host {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+  border-top: 1px solid var(--dark-border, rgba(24, 52, 61, .12));
+  background: var(--dark-panel, rgba(255, 254, 251, .96));
 }
-.practice-app:not([data-layout="desktop"]) .follow-return-button {
-  right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+.practice-app[data-layout="mobile"] .score-footer-host:empty { display: none; }
+.practice-app[data-layout="mobile"] .score-footer-host .page-turn-bar {
+  width: 100%; margin: 0; gap: 6px; flex-wrap: nowrap; justify-content: center;
 }
-.practice-app:not([data-layout="desktop"]) .page-turn-bar.is-floating .page-turn-pill {
-  background: color-mix(in srgb, var(--paper) 90%, transparent);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
-  box-shadow: 0 4px 16px rgba(18, 45, 42, .2);
+.practice-app[data-layout="mobile"] .score-footer-host .page-turn-step {
+  flex: none; width: 44px; min-width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--teal-dark);
+}
+.practice-app[data-layout="mobile"] .score-footer-host .page-turn-pill {
+  min-width: 64px; min-height: 44px; padding: 0 12px; font-size: 14px;
+}
+.practice-app[data-layout="mobile"] .score-footer-host .page-return-button {
+  min-height: 44px; padding: 0 10px; font-size: 12px; gap: 5px; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis;
+}
+.practice-app[data-layout="mobile"] .score-footer-host .follow-return-button {
+  min-height: 44px; max-width: 100%; padding: 0 14px; font-size: 13px; overflow: hidden; text-overflow: ellipsis;
 }
 .practice-app:not([data-layout="desktop"]) .page-jump-item { min-height: 44px; }
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-page { height: 100%; grid-template-rows: auto minmax(0, 1fr); }

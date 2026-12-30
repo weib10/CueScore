@@ -379,6 +379,7 @@ export function PracticePlayer({
   const [youtubeOpenOverride, setYoutubeOpenOverride] = useState<boolean | null>(null);
   const [showPairingForm, setShowPairingForm] = useState(false);
   const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
+  const [mobileFooterHost, setMobileFooterHost] = useState<HTMLDivElement | null>(null);
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [followRevision, setFollowRevision] = useState(0);
   const [pageTurnCommand, setPageTurnCommand] = useState<PageTurnCommand>(null);
@@ -1473,9 +1474,10 @@ export function PracticePlayer({
                   displayMode={displayMode}
                   zoom={scoreZoom}
                   onMeasureClick={onMeasureClick}
-                  pagerHost={pagerHost}
+                  pagerHost={layoutMode === "mobile" ? mobileFooterHost : pagerHost}
                   overlayHost={overlayHost}
-                  floatingPager={layoutMode === "mobile"}
+                  showSideButtons={layoutMode !== "mobile"}
+                  inlinePageButtons={layoutMode === "mobile"}
                   onPageCount={setPdfPageCount}
                   devBoxes={devBoxLayers}
                   isPlaying={localPlaying}
@@ -1485,9 +1487,10 @@ export function PracticePlayer({
               )}
             </div>
             <div className="score-overlay-host" ref={setOverlayHost} />
+            {devMode && <DevBuildStamp build={devBuild} />}
           </div>
+          {layoutMode === "mobile" && <div className="score-footer-host" ref={setMobileFooterHost} />}
           {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
-          {devMode && <DevBuildStamp build={devBuild} />}
         </div>
 
         {/* Bottom sheets (iPad portrait, phone) dim the score behind them; a tap there closes the drawer. */}

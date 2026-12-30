@@ -33,8 +33,10 @@ type PdfScoreProps = {
   pageNumber?: number;
   pagerHost?: HTMLDivElement | null;
   overlayHost?: HTMLDivElement | null;
-  /** On phones the compact page pill floats at the bottom-right corner of the score overlay host. */
-  floatingPager?: boolean;
+  /** Whether to render flanking left/right page buttons in whole-page mode (omitted on phones). */
+  showSideButtons?: boolean;
+  /** Include inline prev/next buttons inside the pager bar (used by the mobile footer bar). */
+  inlinePageButtons?: boolean;
   onPageCount?: (count: number) => void;
   /** Percent (75, 100, 125, 150). CSS sizes the page boxes; here it re-centres the current bar and sizes PDF canvases for the zoomed box. */
   zoom?: number;
@@ -211,7 +213,7 @@ function SidePageButtons({
 
 function PageTurnBar({
   host,
-  floating,
+  inlinePageButtons,
   activePageIndex,
   measurePageIndex,
   totalPages,
@@ -220,7 +222,7 @@ function PageTurnBar({
   onReturnToPlaying,
 }: {
   host?: HTMLDivElement | null;
-  floating?: boolean;
+  inlinePageButtons?: boolean;
   activePageIndex: number;
   measurePageIndex: number;
   totalPages: number;
@@ -251,20 +253,22 @@ function PageTurnBar({
   }, [closeMenu, menuOpen]);
 
   const bar = (
-    <div className={`page-turn-bar${floating ? " is-floating" : ""}`} role="navigation" aria-label="分頁切換">
-      {isViewingOtherPage && (
+    <div className={`page-turn-bar${inlinePageButtons ? " is-footer" : ""}`} role="navigation" aria-label="分頁切換">
+      {inlinePageButtons && (
         <button
           type="button"
-          className={`page-return-button${isPlaying ? " is-playing" : ""}`}
-          aria-label={isPlaying ? `回到播放中（第 ${measurePageIndex + 1} 頁）` : `回到第 ${measurePageIndex + 1} 頁`}
+          className="page-turn-step"
+          aria-label="上一頁"
+          disabled={activePageIndex <= 0}
           onClick={(event) => {
             if (event?.detail > 0) event.currentTarget?.blur?.();
             setMenuOpen(false);
-            onReturnToPlaying();
+            onSelectPage(Math.max(0, activePageIndex - 1));
           }}
         >
-          {isPlaying && <span className="page-return-dot" aria-hidden="true" />}
-          {`回到第 ${measurePageIndex + 1} 頁`}
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
         </button>
       )}
       <div className="page-turn-anchor">
@@ -315,6 +319,38 @@ function PageTurnBar({
           </>
         )}
       </div>
+      {inlinePageButtons && (
+        <button
+          type="button"
+          className="page-turn-step"
+          aria-label="下一頁"
+          disabled={activePageIndex >= totalPages - 1}
+          onClick={(event) => {
+            if (event?.detail > 0) event.currentTarget?.blur?.();
+            setMenuOpen(false);
+            onSelectPage(Math.min(totalPages - 1, activePageIndex + 1));
+          }}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 5l7 7-7 7" />
+          </svg>
+        </button>
+      )}
+      {isViewingOtherPage && (
+        <button
+          type="button"
+          className={`page-return-button${isPlaying ? " is-playing" : ""}`}
+          aria-label={isPlaying ? `回到播放中（第 ${measurePageIndex + 1} 頁）` : `回到第 ${measurePageIndex + 1} 頁`}
+          onClick={(event) => {
+            if (event?.detail > 0) event.currentTarget?.blur?.();
+            setMenuOpen(false);
+            onReturnToPlaying();
+          }}
+        >
+          {isPlaying && <span className="page-return-dot" aria-hidden="true" />}
+          {`回到第 ${measurePageIndex + 1} 頁`}
+        </button>
+      )}
     </div>
   );
   // Keep manual turns and preloading owned by the score, even when the controls share the toolbar.
@@ -812,7 +848,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   ]);
 
   const showPageControls = props.pageNumber === undefined && props.displayMode === "page" && pageUrls.length > 1;
-  const pagerPortalHost = props.floatingPager ? props.overlayHost : props.pagerHost;
+  const showSideButtons = showPageControls && props.showSideButtons !== false;
 
   return (
     <div
@@ -821,29 +857,29 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
       {...swipeHandlers}
     >
       {showPageControls && (
-        <>
-          <PageTurnBar
-            activePageIndex={activePageIndex}
-            measurePageIndex={measurePageIndex}
-            host={pagerPortalHost}
-            floating={props.floatingPager}
-            totalPages={pageUrls.length}
-            isPlaying={props.isPlaying}
-            onSelectPage={selectPage}
-            onReturnToPlaying={returnToPlaying}
-          />
-          <SidePageButtons
-            host={props.overlayHost}
-            activePageIndex={activePageIndex}
-            totalPages={pageUrls.length}
-            isPlaying={props.isPlaying}
-            onSelectPage={selectPage}
-          />
-        </>
+        <PageTurnBar
+          activePageIndex={activePageIndex}
+          measurePageIndex={measurePageIndex}
+          host={props.pagerHost}
+          inlinePageButtons={props.inlinePageButtons}
+          totalPages={pageUrls.length}
+          isPlaying={props.isPlaying}
+          onSelectPage={selectPage}
+          onReturnToPlaying={returnToPlaying}
+        />
+      )}
+      {showSideButtons && (
+        <SidePageButtons
+          host={props.overlayHost}
+          activePageIndex={activePageIndex}
+          totalPages={pageUrls.length}
+          isPlaying={props.isPlaying}
+          onSelectPage={selectPage}
+        />
       )}
       {props.pageNumber === undefined && props.displayMode === "continuous" && followPaused && (
         <FollowReturnButton
-          host={props.overlayHost}
+          host={props.pagerHost}
           measureNumber={props.currentMeasureNumber}
           onReturn={returnToPlaying}
         />
@@ -1185,7 +1221,7 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
       : Array.from({ length: document.numPages }, (_, pageIndex) => pageIndex);
 
   const showPageControls = props.pageNumber === undefined && props.displayMode === "page" && document.numPages > 1;
-  const pagerPortalHost = props.floatingPager ? props.overlayHost : props.pagerHost;
+  const showSideButtons = showPageControls && props.showSideButtons !== false;
 
   return (
     <div
@@ -1194,29 +1230,29 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
       {...swipeHandlers}
     >
       {showPageControls && (
-        <>
-          <PageTurnBar
-            activePageIndex={activePageIndex}
-            measurePageIndex={measurePageIndex}
-            host={pagerPortalHost}
-            floating={props.floatingPager}
-            totalPages={document.numPages}
-            isPlaying={props.isPlaying}
-            onSelectPage={selectPage}
-            onReturnToPlaying={returnToPlaying}
-          />
-          <SidePageButtons
-            host={props.overlayHost}
-            activePageIndex={activePageIndex}
-            totalPages={document.numPages}
-            isPlaying={props.isPlaying}
-            onSelectPage={selectPage}
-          />
-        </>
+        <PageTurnBar
+          activePageIndex={activePageIndex}
+          measurePageIndex={measurePageIndex}
+          host={props.pagerHost}
+          inlinePageButtons={props.inlinePageButtons}
+          totalPages={document.numPages}
+          isPlaying={props.isPlaying}
+          onSelectPage={selectPage}
+          onReturnToPlaying={returnToPlaying}
+        />
+      )}
+      {showSideButtons && (
+        <SidePageButtons
+          host={props.overlayHost}
+          activePageIndex={activePageIndex}
+          totalPages={document.numPages}
+          isPlaying={props.isPlaying}
+          onSelectPage={selectPage}
+        />
       )}
       {props.pageNumber === undefined && props.displayMode === "continuous" && followPaused && (
         <FollowReturnButton
-          host={props.overlayHost}
+          host={props.pagerHost}
           measureNumber={props.currentMeasureNumber}
           onReturn={returnToPlaying}
         />

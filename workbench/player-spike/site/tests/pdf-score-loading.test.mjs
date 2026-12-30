@@ -531,3 +531,22 @@ test("9. continuous mode pauses follow on manual scroll/PageDown and resumes on 
   const resumedBySignal = rerender({ ...props, followRevision: 1, pageTurnCommand: { seq: 1, direction: "next" } });
   assert.equal(findElement(resumedBySignal, (node) => hasClass(node, "follow-return-button")), null);
 });
+
+test("10. mobile footer mode omits side buttons and renders inline prev/next inside .page-turn-bar.is-footer", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps({ showSideButtons: false, inlinePageButtons: true });
+  const initial = rerender(props);
+  findElement(initial, (node) => node.type === "img").props.onLoad();
+  const tree = rerender(props);
+  assert.equal(findElement(tree, (node) => hasClass(node, "page-side-buttons")), null, "omits side buttons on mobile");
+  const bar = findElement(tree, (node) => hasClass(node, "page-turn-bar"));
+  assert.ok(bar && hasClass(bar, "is-footer"), "renders footer pager bar");
+  const prevBtn = findElement(bar, (node) => node.type === "button" && node.props["aria-label"] === "上一頁");
+  const nextBtn = findElement(bar, (node) => node.type === "button" && node.props["aria-label"] === "下一頁");
+  assert.ok(prevBtn && prevBtn.props.disabled === true);
+  assert.ok(nextBtn && prevBtn.props.disabled !== nextBtn.props.disabled);
+  nextBtn.props.onClick({ detail: 1 });
+  const p2 = rerender(props);
+  assert.ok(findByText(p2, "2 / 3"));
+  assert.ok(findElement(p2, (node) => hasClass(node, "page-return-button")));
+});

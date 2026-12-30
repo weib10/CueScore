@@ -92,13 +92,43 @@ test("next page shows page 2", async ({ page }, testInfo) => {
   const phone = testInfo.project.name.endsWith("-phone");
   await expect(page.locator(".pager-host .page-turn-bar")).toHaveCount(phone ? 0 : 1);
   if (phone) {
-    await expect(page.locator(".score-overlay-host .page-turn-bar.is-floating")).toHaveCount(1);
+    await expect(page.locator(".score-footer-host .page-turn-bar.is-footer")).toHaveCount(1);
+    await expect(page.locator(".page-side-button")).toHaveCount(0);
+  } else {
+    await expect(page.locator(".page-side-button")).toHaveCount(2);
   }
+
+  const expectZeroScoreOverlap = async (when: string) => {
+    const overlaps = await page.evaluate(() => {
+      const sheet = Array.from(document.querySelectorAll(".pdf-page"))
+        .find((el) => el.checkVisibility() && !el.classList.contains("is-loading"));
+      if (!sheet) return ["missing visible .pdf-page"];
+      const s = sheet.getBoundingClientRect();
+      const hit: string[] = [];
+      for (const selector of [".page-side-button", ".page-turn-bar", ".page-return-button", ".follow-return-button"]) {
+        for (const el of document.querySelectorAll(selector)) {
+          if (!el.checkVisibility()) continue;
+          const r = el.getBoundingClientRect();
+          const dx = Math.min(r.right, s.right) - Math.max(r.left, s.left);
+          const dy = Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top);
+          if (dx > 0.5 && dy > 0.5) {
+            hit.push(`${selector} (${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.right)},${Math.round(r.bottom)}) overlaps .pdf-page (${Math.round(s.left)},${Math.round(s.top)},${Math.round(s.right)},${Math.round(s.bottom)})`);
+          }
+        }
+      }
+      return hit;
+    });
+    expect(overlaps, `controls must not overlap .pdf-page ${when}`).toEqual([]);
+  };
+
   await expect(page.getByRole("button", { name: "上一頁", exact: true })).toBeDisabled();
+  await expectZeroScoreOverlap("on page 1");
   await page.getByRole("button", { name: "下一頁", exact: true }).click();
   await expect(pager).toContainText(`2 / ${song.pages}`);
   await expectPageImageLoaded(page, 2);
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeHidden();
+  await expect(page.locator(".page-return-button")).toBeVisible();
+  await expectZeroScoreOverlap("on preview page 2 with return button");
 });
 
 test("player has no horizontal overflow", async ({ page }, testInfo) => {

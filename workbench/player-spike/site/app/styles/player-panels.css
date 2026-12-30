@@ -6,7 +6,7 @@
 .score-overlay-host { position: absolute; inset: 0; pointer-events: none; }
 .score-overlay-host > * { pointer-events: auto; }
 .score-overlay-host > .page-side-buttons { pointer-events: none; }
-.score-stage:has(.page-side-button) .score-viewport { padding-inline: 62px; }
+.score-stage:has(.page-side-button) .score-viewport { padding-inline: 64px; }
 .score-viewport { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 4px 22px 18px; scroll-behavior: smooth; --score-page-height: 100cqh; }
 .score-viewport:not([data-score-zoom]) .pdf-document.mode-page { touch-action: pan-y pinch-zoom; }
 .pdf-document, .recognized-score-document { position: relative; width: min(100%, 870px); margin: 0 auto; }
@@ -62,16 +62,19 @@
   .page-side-button:enabled:hover { border-color: var(--teal); background: var(--mint); }
 }
 .follow-return-button {
-  position: absolute; right: 16px; bottom: 16px; z-index: 3;
-  min-height: 44px; padding: 0 16px; border: 1px solid var(--dark-selected-border, var(--teal)); border-radius: 999px;
+  min-height: 36px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 14px; border: 1px solid var(--dark-selected-border, var(--teal)); border-radius: 999px;
   background: var(--mint); color: var(--teal-dark); font-size: 13px; font-weight: 850; white-space: nowrap;
-  box-shadow: 0 6px 20px rgba(18, 45, 42, .2);
+  box-shadow: 0 2px 10px rgba(21, 127, 128, .14);
 }
-.page-turn-bar.is-floating {
-  position: absolute; right: 12px; bottom: 12px; z-index: 3; margin: 0;
+.score-footer-host:empty { display: none; }
+.page-turn-bar.is-footer { margin: 0; }
+.page-turn-bar.is-footer .page-jump-menu {
+  top: auto; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
 }
-.page-turn-bar.is-floating .page-jump-menu {
-  top: auto; bottom: calc(100% + 8px); left: auto; right: 0; transform: none;
+.page-turn-step {
+  flex: none; min-width: 40px; min-height: 40px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--teal-dark);
 }
 .page-turn-label { color: var(--muted); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .pdf-page, .recognized-score-page { position: relative; width: 100%; background: white; box-shadow: 0 7px 28px rgba(31, 50, 47, .14); border-radius: 3px; overflow: hidden; }
