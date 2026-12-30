@@ -1,10 +1,10 @@
 {
-  "version": "20261229T190409Z-windows-native1",
+  "version": "20261230T105317Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
       "source": "windows/server.py",
-      "sha256": "4c0df1788be6c005d4bd54bced98ad9e8addfabff71118d1e1f0458a2b88064f"
+      "sha256": "70a554cff6325cfbcdad7fd6008fdf7a0d9ea3d6011c970d3091f6c5dd22b6ad"
     },
     "run-windows.py": {
       "source": "windows/run-windows.py",
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "7a4cc02ae9e7df6a86085b6c23f449ca933beb76c473bb254009f118dcea0dfc"
+      "sha256": "a87de2b5fe2ef705be362bb60dc3a5a21e49cdc91eb6cbb6218cf6b31639cf45"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
@@ -54,7 +54,7 @@
     },
     "read_vector_part.py": {
       "source": "workbench/player-spike/backend/read_vector_part.py",
-      "sha256": "0905b1bc1918f2ec262a7cc0afaff34280a63aad917c759b2ed77ab818d5e84a"
+      "sha256": "fd69789a06082933fcb8d5898cf1c1d1675fa3a0623535f9cf1875e46d540018"
     },
     "vector_read/__init__.py": {
       "source": "workbench/player-spike/backend/vector_read/__init__.py",
@@ -62,7 +62,7 @@
     },
     "vector_read/boxes.py": {
       "source": "workbench/player-spike/backend/vector_read/boxes.py",
-      "sha256": "8541c710593f62e55234c571880647afda902d5e6709f8a3ab231233dd861e2e"
+      "sha256": "0b12682440024456f551b9d65c47576357922c78378f61792d02bedfa674380e"
     },
     "vector_read/meaning.py": {
       "source": "workbench/player-spike/backend/vector_read/meaning.py",
@@ -70,7 +70,7 @@
     },
     "vector_read/model.py": {
       "source": "workbench/player-spike/backend/vector_read/model.py",
-      "sha256": "104e449857958a73872f35e219cc6c1bce8af6889a26431a4d11fe53ca209120"
+      "sha256": "4d841581c62e6dabf8ff9b2a4e48105503c8a91f34b3e218c74c76f48be2ed32"
     },
     "vector_read/mxl.py": {
       "source": "workbench/player-spike/backend/vector_read/mxl.py",
@@ -78,11 +78,11 @@
     },
     "vector_read/prims.py": {
       "source": "workbench/player-spike/backend/vector_read/prims.py",
-      "sha256": "46176ecc1d07364e1e6b85d2c09cb4a63a6f210f8699e358c08ff3ae4bf98105"
+      "sha256": "375c0a83e0c361f79d40ea7c2a5c8b0265fb6d306cbe298b4e4f63478c6f4524"
     },
     "vector_read/read.py": {
       "source": "workbench/player-spike/backend/vector_read/read.py",
-      "sha256": "e6b00e731f7eb13fbda3e573cde62e9d6822cd59fc5bada461426a3e8b9da287"
+      "sha256": "85dbd377704bf769255abf45b6c8ec0265856feb1625cf8aa51ba6b020407a89"
     },
     "vector_read/shapes.py": {
       "source": "workbench/player-spike/backend/vector_read/shapes.py",
@@ -98,8 +98,8 @@
     }
   },
   "publicAssets": {
-    "public-site/app.css": "9cedb484a622ac34b121e4609f20852b73b3d27833b91914876e9faad7e6409b",
-    "public-site/app.js": "521d77f3c71536ce8fc9e6f645f59b3f62cf5f434fd3b50ea81570be9d709cf1",
+    "public-site/app.css": "b1814a5f306db8560782c9b1d448d00aed6b30158988d24f04e4f7686baafc92",
+    "public-site/app.js": "538730ceea1ba135b54a21dfc4edbe147de249b8016102112de5fc3bbb70deb3",
     "public-site/index.html": "30e0af639256e7db91faf5363bb149fca784e77d64d7b07da03975bef4ca4c60",
     "public-site/LICENSE.txt": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
     "public-site/pdf.worker.min.mjs": "0613f41490dd6aaceed7a93fbbd38c85e6d6aa60474b6588c6e7709cfbe18cb3",
