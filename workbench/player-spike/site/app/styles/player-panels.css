@@ -44,7 +44,8 @@
 .note-cursor .playhead-line {
   top: 0; bottom: 0; width: 2px; transform: translateX(-50%); background: #006cd8; opacity: .58; box-shadow: none;
 }
-.note-cursor svg { position: absolute; display: block; overflow: visible; fill: #df2044; stroke: #df2044; mix-blend-mode: screen; stroke-width: .17; stroke-linejoin: round; }
+/* Cover subpixel differences between the PDF raster and the glyph without painting over the paper. */
+.note-cursor svg { position: absolute; display: block; overflow: visible; fill: #df2044; stroke: #df2044; mix-blend-mode: lighten; stroke-width: .30; stroke-linejoin: round; }
 :root[data-theme="dark"] .note-cursor svg { fill: #b91637; stroke: #b91637; }
 .score-loading, .score-error { min-height: 400px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; background: var(--dark-panel, #fff); color: var(--muted); text-align: center; }
 .score-loading span { width: 32px; height: 32px; border: 3px solid var(--mint); border-top-color: var(--teal); border-radius: 50%; animation: spin .8s linear infinite; }
