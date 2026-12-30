@@ -18,7 +18,7 @@
 .score-viewport .pdf-document.mode-page:has(> .is-upcoming-page) > .pdf-page-slot { grid-area: 2 / 1; }
 .pdf-page-slot.is-upcoming-page { z-index: 1; pointer-events: none; }
 .half-turn-divider {
-  position: absolute; left: 0; right: 0; height: 2px; transform: translateY(-100%); pointer-events: none;
+  position: absolute; left: 0; right: 0; height: 2px; transform: translateY(-50%); pointer-events: none;
   background: color-mix(in srgb, var(--teal) 55%, transparent);
 }
 /* The page number stands beside the paper, never on it. */

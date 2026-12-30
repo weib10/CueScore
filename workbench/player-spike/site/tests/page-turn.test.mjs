@@ -204,6 +204,10 @@ test("nextHalfPageTurn finds the plan this page will have, and none from the nex
   for (const currentIndex of [0, 1, 2, 3]) assert.equal(nextHalfPageTurn({ ...options, currentIndex }).key, plan.key);
   assert.equal(nextHalfPageTurn({ ...options, currentIndex: 4 }), null);
   assert.equal(nextHalfPageTurn({ ...options, currentIndex: -1 }), null);
+  const loop = (startBeat, endBeat) => ({ startBeat, endBeat });
+  assert.equal(nextHalfPageTurn({ ...options, currentIndex: 0, loop: loop(0, 8) }), null, "the loop ends before those systems");
+  assert.equal(nextHalfPageTurn({ ...options, currentIndex: 2, loop: loop(8, 16) }), null, "the loop stays in them");
+  assert.equal(nextHalfPageTurn({ ...options, currentIndex: 1, loop: loop(4, 24) }).pageIndex, 1);
 });
 
 test("planHalfPageTurn follows an A-B loop", async () => {

@@ -332,10 +332,10 @@ export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
 
   let target: MeasureRect | undefined;
   let index = currentIndex;
-  // Each occurrence at most once: a loop that never leaves these systems ends the search.
   for (let step = 0; step < timeline.length && !target; step += 1) {
     index = nextPlayed(timeline, index, loop);
-    if (index < 0) return null;
+    // Back where it started: the loop never leaves these systems.
+    if (index < 0 || index === currentIndex) return null;
     const next = rectAt(index);
     if (!next) continue;
     if (next.pageIndex !== current.pageIndex) target = next;
@@ -376,13 +376,14 @@ const THIN_SPAN = 0.1;
 
 /** The plan that comes into force later on the page being played, so its pictures can be read before it is needed. */
 export function nextHalfPageTurn(options: Parameters<typeof planHalfPageTurn>[0]): HalfPagePlan | null {
-  const { timeline, measures, currentIndex } = options;
+  const { timeline, measures, currentIndex, loop } = options;
   const pageAt = (index: number) => {
     const id = timeline[index].printedMeasureId;
     return measures.find((measure) => measureIdsOf(measure).includes(id))?.pageIndex;
   };
   const page = timeline[currentIndex] && pageAt(currentIndex);
   for (let index = currentIndex; page !== undefined && index < timeline.length && pageAt(index) === page; index += 1) {
+    if (loop && index > currentIndex && timeline[index].startBeat >= loop.endBeat - 1e-6) return null;
     const plan = planHalfPageTurn({ ...options, currentIndex: index });
     if (plan) return plan;
   }

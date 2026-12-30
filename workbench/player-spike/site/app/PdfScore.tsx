@@ -699,6 +699,10 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     && props.halfPageTurn && props.halfPageTurn.pageIndex !== currentPageIndex && props.halfPageTurn.pageIndex < pageCount
     ? props.halfPageTurn
     : null;
+  const plannedNext = props.displayMode === "page" && currentPageStatus === "loaded" && props.nextHalfPageTurn
+    && props.nextHalfPageTurn.fromPage === currentPageIndex && props.nextHalfPageTurn.pageIndex < pageCount
+    ? props.nextHalfPageTurn
+    : null;
   const readyTurn = upcomingTurn && currentPageStatus === "loaded" && effectiveStatuses[upcomingTurn.pageIndex] === "loaded"
     ? upcomingTurn
     : null;
@@ -707,7 +711,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   const effectiveVisitedPages = prevPagesKey === pagesKey
     ? (() => {
       // A repeat can lead to a page that is neither the next one nor seen before.
-      const wanted = new Set([currentPageIndex, preloadPageIndex, upcomingTurn?.pageIndex ?? null]);
+      const wanted = new Set([currentPageIndex, preloadPageIndex, (upcomingTurn ?? plannedNext)?.pageIndex ?? null]);
       const missing = [...wanted].filter((index): index is number => (
         index !== null && !visitedPages.includes(index)
       ));
@@ -811,11 +815,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   }, [mountedPagesKey, pageStatuses, pagesKey, syncImageState]);
 
   const planToPlace = readyTurn ?? (
-    props.nextHalfPageTurn && props.nextHalfPageTurn.pageIndex < pageCount
-      && effectiveStatuses[props.nextHalfPageTurn.fromPage] === "loaded"
-      && effectiveStatuses[props.nextHalfPageTurn.pageIndex] === "loaded"
-      ? props.nextHalfPageTurn
-      : null
+    plannedNext && effectiveStatuses[plannedNext.pageIndex] === "loaded" ? plannedNext : null
   );
   useEffect(() => {
     if (!planToPlace || planToPlace.key in placedTurns) return;

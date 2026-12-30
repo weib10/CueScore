@@ -680,3 +680,13 @@ test("14. the pictures are read before the look-ahead is due, so it shows at onc
   assert.equal(upcoming(rerender({ ...props, isPlaying: true, halfPageTurn: plan })), 1);
   assert.equal(read.length, 2, "not read again");
 });
+
+test("15. a page the music jumps to is loaded once this one is, before the look-ahead is due", async () => {
+  const { rerender } = await mountPdfScore();
+  const gap = { from: 0.45, to: 0.55 };
+  const props = threePageProps({ nextHalfPageTurn: { key: "1>3", fromPage: 0, pageIndex: 2, currentGaps: [gap], upcomingGaps: [gap] } });
+  const loading = () => findElements(rerender(props), (node) => node.type === "img").map((node) => node.props.alt);
+  assert.deepEqual(loading(), ["樂譜第 1 頁"]);
+  await loadPictures(rerender(props));
+  assert.ok(loading().includes("樂譜第 3 頁"));
+});
