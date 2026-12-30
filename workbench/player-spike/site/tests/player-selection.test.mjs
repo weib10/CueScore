@@ -1499,3 +1499,45 @@ test("automatic lead details are developer-only, including the ensemble fallback
     }
   }
 });
+
+/** Two pages of four systems, a measure each, played twice through. */
+async function renderTwoPages() {
+  return renderForReports({ data: {
+    song: { songId: "song", title: "合成曲", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 64, pdfUrl: "/score.pdf", pageUrls: ["/1.png", "/2.png"] },
+    timeline: Array.from({ length: 16 }, (_, index) => ({
+      occurrenceId: `play-${index}`, printedMeasureId: `measure-${index % 8}`, printedNumber: index % 8 + 1, startBeat: index * 4, endBeat: index * 4 + 4, pass: index < 8 ? 1 : 2,
+    })),
+    measureRects: Array.from({ length: 8 }, (_, index) => ({
+      printedMeasureId: `measure-${index}`, printedNumber: index + 1, pageIndex: Math.floor(index / 4), rect: { x: .1, y: .1 + index % 4 * .2, width: .8, height: .1 },
+    })),
+    partEvents: [], backgroundEvents: [], metronomeEvents: [],
+  } });
+}
+
+test("the half-page look-ahead is read ahead of time, shown only while playing, and follows an A-B loop set on the way", async () => {
+  const player = await renderTwoPages();
+  const score = () => findElement(player.rerender(), (node) => node.type === player.pdfScoreType).props;
+  const loopButton = (label) => findElement(player.rerender(), (node) => node.type === "button" && findElement(node, (part) => part.type === "b" && part.props.children === label));
+  assert.equal(score().halfPageTurn, null);
+  assert.equal(score().nextHalfPageTurn.pageIndex, 1, "known from the top of the page on");
+  player.moveTo(8);
+  assert.equal(score().halfPageTurn, null, "not while stopped");
+  await player.togglePlay();
+  assert.equal(score().halfPageTurn.pageIndex, 1);
+  loopButton("A").props.onClick();
+  loopButton("B").props.onClick();
+  assert.equal(score().halfPageTurn, null, "a loop of this measure never leaves the page");
+  assert.equal(score().nextHalfPageTurn, null);
+});
+
+test("a tap on the page shown early goes to its next time through, one on the page being played stays in this pass", async () => {
+  const player = await renderTwoPages();
+  const score = () => findElement(player.rerender(), (node) => node.type === player.pdfScoreType).props;
+  const beat = () => Number(findElement(player.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置").props.value);
+  player.moveTo(28);
+  score().onMeasureClick("measure-0", true);
+  assert.equal(beat(), 32);
+  player.moveTo(28);
+  score().onMeasureClick("measure-0", false);
+  assert.equal(beat(), 0);
+});

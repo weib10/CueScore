@@ -642,6 +642,13 @@ test("12. looking at another page, or fit width, puts the half-page look-ahead a
   assert.equal(upcoming(), 0);
   press("上一頁");
   assert.equal(upcoming(), 1, "the page buttons lead back to following too");
+  press("下一頁");
+  press("下一頁");
+  await loadPictures(rerender(props));
+  assert.equal(upcoming(), 0, "nor over a third page");
+  assert.equal(visiblePageSlots(rerender(props)).length, 1);
+  press("上一頁");
+  press("上一頁");
   assert.equal(pageSlots(rerender({ ...props, displayMode: "continuous" })).filter((slot) => hasClass(slot, "is-upcoming-page")).length, 0);
 });
 

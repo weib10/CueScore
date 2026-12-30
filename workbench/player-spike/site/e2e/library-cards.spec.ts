@@ -69,8 +69,10 @@ test("清單 and 卡片 switch the view, and the device remembers it", async ({ 
   await page.reload();
   await expect(page.locator("article.song-row").first()).toBeVisible();
   await expect(viewButton(page, "清單")).toHaveAttribute("aria-pressed", "true");
+  // Counted again: tests running beside this one add and delete songs, and the reload picks that up.
+  const afterReload = await page.locator("article.song-row").count();
   await viewButton(page, "卡片").click();
-  await expect(page.locator("article.song-tile")).toHaveCount(shown);
+  await expect(page.locator("article.song-tile")).toHaveCount(afterReload);
   await page.reload();
   await expect(page.locator("article.song-tile").first()).toBeVisible();
 

@@ -319,6 +319,20 @@ test("half-page look-ahead: a bar of the next page can be tapped, and the switch
   await halfTurn.click();
   await expect(halfTurn).not.toBeChecked();
   if (touch) await page.getByRole("dialog", { name: "譜面設定" }).getByText("完成").click();
+  if (touch) {
+    // Enlarged, the page turns whole and the switch rests; the size that shows the page brings it back.
+    await page.locator(".score-menu-button").click();
+    await halfTurn.click();
+    await expect(halfTurn).toBeEnabled();
+    const larger = page.getByRole("dialog", { name: "譜面設定" }).getByRole("button", { name: "125%", exact: true });
+    await larger.click();
+    await expect(halfTurn).toBeDisabled();
+    await page.getByRole("dialog", { name: "譜面設定" }).getByRole("button", { name: "100%", exact: true }).click();
+    await expect(halfTurn).toBeEnabled();
+    await halfTurn.click();
+    await expect(halfTurn).not.toBeChecked();
+    await page.getByRole("dialog", { name: "譜面設定" }).getByText("完成").click();
+  }
   await page.locator('.measure-hotspot[aria-label="跳到第 13 小節"]').click();
   await expect(page.locator(".measure-hotspot.is-current")).toHaveAttribute("aria-label", "跳到第 13 小節");
   await page.waitForTimeout(300);
