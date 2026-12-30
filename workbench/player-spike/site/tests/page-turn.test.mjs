@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import ts from "typescript";
 import test from "node:test";
 import { compilePageTurn } from "./playerParts.mjs";
 
@@ -15,6 +17,21 @@ const bar = (id, pageIndex, x, y, width, height, extra = {}) => ({
   rect: { x, y, width, height },
   ...extra,
 });
+
+/** pageInk.ts with the page turning it imports. */
+async function loadPageInk() {
+  const context = vm.createContext({ Uint8ClampedArray, Uint8Array, Uint16Array, Uint32Array });
+  const pageTurn = await compilePageTurn(context);
+  const url = new URL("../app/pageInk.ts", import.meta.url);
+  const javascript = ts.transpileModule(await readFile(url, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "pageInk.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
+  await mod.link(() => pageTurn);
+  await mod.evaluate();
+  return mod.namespace;
+}
 
 test("canSwipePage enables touch swipe only in unzoomed multi-page whole-page mode", async () => {
   const { canSwipePage } = await loadPageTurn();
@@ -179,6 +196,16 @@ test("planHalfPageTurn follows the played order: a repeat to an earlier page, an
   assert.equal(planHalfPageTurn({ timeline: lastLines, measures: fourAndFour, currentIndex: 3 }).pageIndex, 1, "a repeat inside the last two systems");
 });
 
+test("nextHalfPageTurn finds the plan this page will have, and none from the next page", async () => {
+  const { nextHalfPageTurn, planHalfPageTurn } = await loadPageTurn();
+  const timeline = playedOrder(1, 2, 3, 4, 5, 6, 7, 8);
+  const options = { timeline, measures: fourAndFour };
+  const plan = planHalfPageTurn({ ...options, currentIndex: 2 });
+  for (const currentIndex of [0, 1, 2, 3]) assert.equal(nextHalfPageTurn({ ...options, currentIndex }).key, plan.key);
+  assert.equal(nextHalfPageTurn({ ...options, currentIndex: 4 }), null);
+  assert.equal(nextHalfPageTurn({ ...options, currentIndex: -1 }), null);
+});
+
 test("planHalfPageTurn follows an A-B loop", async () => {
   const { planHalfPageTurn } = await loadPageTurn();
   const timeline = playedOrder(1, 2, 3, 4, 5, 6, 7, 8);
@@ -189,9 +216,9 @@ test("planHalfPageTurn follows an A-B loop", async () => {
   assert.equal(plan(7, 4, 32).pageIndex, 0, "the loop starts on the page before");
 });
 
-test("whiteSpans gives the stretches without ink, past dust and leaving out chinks", async () => {
+test("whiteSpans gives the stretches without ink, leaving out chinks", async () => {
   const { whiteSpans } = await loadPageTurn();
-  const ink = [9, 0, 0, 2, 0, 9, 0, 0, 9, 0, 0, 0];
+  const ink = [9, 0, 0, 0, 0, 9, 0, 0, 9, 0, 0, 0];
   assert.deepEqual([...whiteSpans(ink, 100, 1000)].map(({ from, to }) => [from, to]), [[0.101, 0.105], [0.109, 0.112]]);
   assert.equal(whiteSpans([5, 5, 5], 0, 1000).length, 0);
 });
@@ -209,6 +236,10 @@ test("placeHalfPageTurn splits in white space of both pages, never through a mar
   at([[[0.42, 0.46]], [[0.2, 0.22], [0.42, 0.46]]], 0.44, 0.44);
   // A sign over the systems being played keeps its place with them: above it, not in the wider white below.
   at([[[0.41, 0.43], [0.45, 0.48]], [[0.4, 0.44]]], 0.42, 0.42);
+  // Dynamics close under the hidden system over them go with it.
+  at([[[0.4, 0.41], [0.43, 0.48]], [[0.4, 0.48]]], 0.455, 0.455);
+  // Thin white with marks close under it does not tell whose they are: above the last three instead.
+  at([[[0.431, 0.436], [0.24, 0.28]].sort((a, b) => a[0] - b[0]), [[0.2, 0.22]]], 0.26, 0.21);
   // The two white stretches do not meet: blank between them.
   at([[[0.44, 0.48]], [[0.39, 0.42]]], 0.46, 0.405);
   // They only just meet, where one line would touch a mark of either page.
@@ -219,6 +250,23 @@ test("placeHalfPageTurn splits in white space of both pages, never through a mar
   at([[[0.24, 0.28]], [[0.2, 0.22]]], 0.26, 0.21);
   assert.equal(place([[], [[0.2, 0.22]]]), null);
   assert.equal(place([[[0.44, 0.48]], []]), null);
+});
+
+test("inkOfRows sees a hairline and the two sides of a box as strokes, and leaves out dust", async () => {
+  const { inkOfRows } = await loadPageInk();
+  const width = 40;
+  const height = 60;
+  const page = (marks) => {
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (const [x, y] of marks) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3);
+    return [...inkOfRows(data, width, height)].map((ink) => ink > 0);
+  };
+  const rows = (from, count) => Array.from({ length: height }, (_, row) => row >= from && row < from + count);
+  const span = (count, at) => Array.from({ length: count }, (_, index) => at(index));
+  assert.deepEqual(page([[5, 10], [30, 10], [5, 11], [20, 40]]), rows(0, 0), "dust");
+  assert.deepEqual(page([...span(20, (n) => [5, 10 + n]), ...span(20, (n) => [25, 10 + n])]), rows(10, 20), "the sides of a box, from their first row on");
+  assert.deepEqual(page(span(12, (n) => [5 + n, 20 + n])), rows(20, 12), "a slanting hairline");
+  assert.deepEqual(page(span(3, (n) => [5 + n, 30])), rows(30, 1), "a staccato dot is wider than dust");
 });
 
 test("placeHalfPageTurn draws a short last page down to its foot", async () => {

@@ -331,7 +331,7 @@
 }
 .practice-app[data-layout="mobile"] .score-menu-summary { display: none; }
 .practice-app[data-layout="mobile"] .score-viewport { padding-top: 4px; padding-bottom: 12px; }
-.practice-app[data-layout="mobile"] .half-turn-divider span { padding: 4px 0; font-size: 9px; }
+.practice-app[data-layout="mobile"] .half-turn-divider span { width: 11px; padding: 4px 0; font-size: 9px; }
 .practice-app[data-layout="mobile"] .control-panel { height: 62%; padding-bottom: 12px; }
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }

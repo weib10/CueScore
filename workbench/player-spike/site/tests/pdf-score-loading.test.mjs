@@ -25,6 +25,8 @@ async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [p
     },
     addEventListener: () => {},
     removeEventListener: () => {},
+    setTimeout,
+    clearTimeout,
   };
   const context = vm.createContext({ console, window: fakeWindow });
   const { hooks, render } = createHookRuntime();
@@ -573,7 +575,7 @@ async function loadPictures(tree) {
     image.props.onLoad();
   }
 }
-const pixelsRead = () => new Promise((resolve) => { setImmediate(resolve); });
+const pixelsRead = () => new Promise((resolve) => { setTimeout(resolve, 60); });
 
 test("11. half-page look-ahead lays the upcoming page over the top of this one, and turning keeps its picture", async () => {
   const { rerender } = await mountPdfScore();
@@ -605,7 +607,7 @@ test("11. half-page look-ahead lays the upcoming page over the top of this one, 
   assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 -32px 55.00000000000001% 0)");
   assert.equal(imageOf(upcoming, 3).props.style.clipPath, "inset(0 0 60% 0)");
   assert.deepEqual(barsOf(upcoming), ["m5", "m6"]);
-  assert.ok(findByText(upcoming, "第 3 頁"));
+  assert.ok(findElement(upcoming, (node) => node.type === "b" && [node.props.children].flat().join("") === "3"));
   const playing = visiblePageSlots(half).find((slot) => slot !== upcoming);
   assert.deepEqual(barsOf(playing), ["m3", "m4"], "what is covered cannot be reached");
   findElement(upcoming, (node) => node.props?.["data-measure-id"] === "m5").props.onClick({ detail: 0 });
@@ -660,4 +662,21 @@ test("13. a page with no white space to split at, or a picture that cannot be re
   broken.rerender(props);
   await pixelsRead();
   assert.equal(upcoming(broken.rerender(props)), 0);
+});
+
+test("14. the pictures are read before the look-ahead is due, so it shows at once", async () => {
+  const read = [];
+  const { rerender } = await mountPdfScore({ whiteOnPage: (_image, part) => { read.push(part); return [part]; } });
+  const gap = { from: 0.45, to: 0.55 };
+  const plan = { key: "1>2", fromPage: 0, pageIndex: 1, currentGaps: [gap], upcomingGaps: [gap] };
+  const upcoming = (tree) => pageSlots(tree).filter((slot) => hasClass(slot, "is-upcoming-page")).length;
+  const props = threePageProps({ nextHalfPageTurn: plan });
+  await loadPictures(rerender(props));
+  await loadPictures(rerender(props));
+  assert.equal(upcoming(rerender(props)), 0);
+  await pixelsRead();
+  assert.equal(read.length, 2);
+  assert.equal(upcoming(rerender(props)), 0, "read, but not due yet");
+  assert.equal(upcoming(rerender({ ...props, isPlaying: true, halfPageTurn: plan })), 1);
+  assert.equal(read.length, 2, "not read again");
 });

@@ -365,21 +365,36 @@ export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
   };
 }
 
-/** Rows of a scan with this many dark pixels or fewer are white: dust, not notation. */
-export const WHITE_ROW_MAX_INK = 2;
 /** White space thinner than this share of the page height is a chink between two marks, not a place to split. */
 const MIN_WHITE_SPAN = 0.0016;
 /** White space both pages share at one height, wide enough for one line to serve both without touching a mark. */
 const COMFORTABLE_ROOM = 0.005;
-/** Of the white stretches in a gap, the topmost at least this share of the widest: what stands above a system stays with it. */
-const WHITE_SPAN_SHARE = 0.6;
+/** On the page being played, marks up to this far down a gap (0..1) belong to the system over it: dynamics, slurs. */
+const UPPER_MARKS_TO = 0.3;
+/** A white stretch this thin (0..1 of its gap) with marks close under it does not tell which system those belong to. */
+const THIN_SPAN = 0.1;
 
-/** The white stretches among pixel rows `firstRow`, `firstRow + 1`, …, given how many dark pixels each has. */
+/** The plan that comes into force later on the page being played, so its pictures can be read before it is needed. */
+export function nextHalfPageTurn(options: Parameters<typeof planHalfPageTurn>[0]): HalfPagePlan | null {
+  const { timeline, measures, currentIndex } = options;
+  const pageAt = (index: number) => {
+    const id = timeline[index].printedMeasureId;
+    return measures.find((measure) => measureIdsOf(measure).includes(id))?.pageIndex;
+  };
+  const page = timeline[currentIndex] && pageAt(currentIndex);
+  for (let index = currentIndex; page !== undefined && index < timeline.length && pageAt(index) === page; index += 1) {
+    const plan = planHalfPageTurn({ ...options, currentIndex: index });
+    if (plan) return plan;
+  }
+  return null;
+}
+
+/** The white stretches among pixel rows `firstRow`, `firstRow + 1`, …, given how much ink each has. */
 export function whiteSpans(inkOfRow: ArrayLike<number>, firstRow: number, pageRows: number): PageSpan[] {
   const spans: PageSpan[] = [];
   let start = -1;
   for (let row = 0; row <= inkOfRow.length; row += 1) {
-    if (row < inkOfRow.length && inkOfRow[row] <= WHITE_ROW_MAX_INK) {
+    if (row < inkOfRow.length && inkOfRow[row] === 0) {
       if (start < 0) start = row;
     } else if (start >= 0) {
       if (row - start >= Math.max(3, pageRows * MIN_WHITE_SPAN)) {
@@ -393,9 +408,28 @@ export function whiteSpans(inkOfRow: ArrayLike<number>, firstRow: number, pageRo
 
 const middleOf = (span: PageSpan): number => (span.from + span.to) / 2;
 
-function mainSpan(spans: ReadonlyArray<PageSpan>): PageSpan | undefined {
-  const widest = Math.max(0, ...spans.map((span) => span.to - span.from));
-  return spans.find((span) => span.to - span.from >= widest * WHITE_SPAN_SHARE);
+/** Halfway down the marks between two white stretches (0..1 of the gap), or where the marks start that run on into the next system. */
+function marksUnder(spans: ReadonlyArray<PageSpan>, index: number, gap: PageSpan): number {
+  const next = spans[index + 1];
+  const at = next ? (spans[index].to + next.from) / 2 : spans[index].to;
+  return (at - gap.from) / (gap.to - gap.from);
+}
+
+/**
+ * The white stretch over everything that belongs to the system under `gap`: a sign of the system being played must
+ * not go missing, and one of the hidden system over it must not stay behind as if it were for this one.
+ */
+function whiteOverPlayed(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
+  const index = spans.findIndex((_, at) => at === spans.length - 1 || marksUnder(spans, at, gap) >= UPPER_MARKS_TO);
+  const span = spans[index];
+  if (!span) return undefined;
+  const thin = span.to - span.from < (gap.to - gap.from) * THIN_SPAN;
+  return thin && span.to < middleOf(gap) ? undefined : span;
+}
+
+/** The white stretch under the marks of the system over `gap`, on the page shown early. */
+function whiteUnderUpcoming(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
+  return spans.find((_, at) => marksUnder(spans, at, gap) >= 0.5) ?? spans[spans.length - 1];
 }
 
 /**
@@ -407,7 +441,7 @@ export function placeHalfPageTurn(
   whiteIn: (pageIndex: number, part: PageSpan) => ReadonlyArray<PageSpan>,
 ): HalfPageTurn | null {
   for (const gap of plan.currentGaps) {
-    const here = mainSpan(whiteIn(plan.fromPage, gap));
+    const here = whiteOverPlayed(whiteIn(plan.fromPage, gap), gap);
     if (!here) continue;
     // As many systems of the upcoming page as fit.
     for (let index = plan.upcomingGaps.length - 1; index >= 0; index -= 1) {
@@ -415,7 +449,7 @@ export function placeHalfPageTurn(
       if (part.from >= here.to) continue;
       const spans = whiteIn(plan.pageIndex, part);
       const isFoot = index === plan.upcomingGaps.length - 1;
-      const there = isFoot ? spans.filter((span) => span.from < here.to).pop() : mainSpan(spans);
+      const there = isFoot ? spans.filter((span) => span.from < here.to).pop() : whiteUnderUpcoming(spans, part);
       if (!there) continue;
       const shared = { from: Math.max(here.from, there.from), to: Math.min(here.to, there.to) };
       const room = shared.to - shared.from;

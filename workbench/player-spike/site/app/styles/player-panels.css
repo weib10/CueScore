@@ -23,6 +23,8 @@
 }
 /* The page number stands beside the paper, never on it. */
 .pdf-page-slot.is-upcoming-page .pdf-page { overflow: visible; box-shadow: none; }
+.is-upcoming-page .pdf-page > img { border-radius: 3px 3px 0 0; }
+.half-turn-divider b { font-weight: inherit; text-combine-upright: all; }
 .half-turn-divider span {
   position: absolute; left: 100%; bottom: 0; padding: 5px 1px; border-radius: 0 6px 6px 0;
   background: var(--mint); color: var(--teal-dark); writing-mode: vertical-rl;

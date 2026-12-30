@@ -25,7 +25,7 @@ import {
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
-import { nextOccurrenceOf, planHalfPageTurn, type PageTurnCommand } from "./pageTurn";
+import { nextHalfPageTurn, nextOccurrenceOf, planHalfPageTurn, type PageTurnCommand } from "./pageTurn";
 import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
@@ -484,14 +484,14 @@ export function PracticePlayer({
   ) : null;
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
-  const halfPageTurn = useMemo(() => (
-    halfTurnOffered && !enlarged && halfPageTurnOn && localPlaying
-      ? planHalfPageTurn({
-        timeline, measures: measureRects, currentIndex: currentOccurrenceIndex,
-        loop: loopStart !== null && loopEnd !== null ? { startBeat: loopStart, endBeat: loopEnd } : null,
-      })
-      : null
-  ), [halfTurnOffered, enlarged, halfPageTurnOn, localPlaying, timeline, measureRects, currentOccurrenceIndex, loopStart, loopEnd]);
+  const halfTurnPlans = useMemo(() => {
+    if (!halfTurnOffered || enlarged || !halfPageTurnOn) return { now: null, next: null };
+    const options = {
+      timeline, measures: measureRects, currentIndex: currentOccurrenceIndex,
+      loop: loopStart !== null && loopEnd !== null ? { startBeat: loopStart, endBeat: loopEnd } : null,
+    };
+    return { now: localPlaying ? planHalfPageTurn(options) : null, next: nextHalfPageTurn(options) };
+  }, [halfTurnOffered, enlarged, halfPageTurnOn, localPlaying, timeline, measureRects, currentOccurrenceIndex, loopStart, loopEnd]);
   const currentRect = measureRects.find((measure) => (
     (measure.printedMeasureIds ?? [measure.printedMeasureId]).includes(currentOccurrence.printedMeasureId)
   ));
@@ -1520,7 +1520,8 @@ export function PracticePlayer({
                   isPlaying={localPlaying}
                   followRevision={followRevision}
                   pageTurnCommand={pageTurnCommand}
-                  halfPageTurn={halfPageTurn}
+                  halfPageTurn={halfTurnPlans.now}
+                  nextHalfPageTurn={halfTurnPlans.next}
                 />
               )}
             </div>

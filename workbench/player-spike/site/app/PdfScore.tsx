@@ -14,6 +14,7 @@ import {
   shouldTrackSwipePointer,
   type HalfPagePlan,
   type HalfPageTurn,
+  type PageSpan,
   type PageTurnCommand,
   type SwipeStart,
 } from "./pageTurn";
@@ -54,6 +55,8 @@ type PdfScoreProps = {
   pageTurnCommand?: PageTurnCommand;
   /** While playing in whole-page mode: the upcoming page to show above the systems still being played (page images only). */
   halfPageTurn?: HalfPagePlan | null;
+  /** The look-ahead this page will have: its pictures are read before it is due. */
+  nextHalfPageTurn?: HalfPagePlan | null;
 };
 
 const nowMs = (): number => (
@@ -625,6 +628,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   const [pageStatuses, setPageStatuses] = useState<Record<number, PageLoadStatus>>({});
   const [retryCounts, setRetryCounts] = useState<Record<number, number>>({});
   // Where each planned look-ahead splits its two pages, once their pictures have been read; null where they turn whole.
+  const whitePartsRef = useRef(new Map<string, PageSpan[]>());
   const [placedTurns, setPlacedTurns] = useState<Record<string, HalfPageTurn | null>>({});
   const [visitedPages, setVisitedPages] = useState<number[]>(() => (
     props.displayMode === "continuous" && props.pageNumber === undefined
@@ -806,19 +810,37 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     return () => { cancelled = true; };
   }, [mountedPagesKey, pageStatuses, pagesKey, syncImageState]);
 
+  const planToPlace = readyTurn ?? (
+    props.nextHalfPageTurn && props.nextHalfPageTurn.pageIndex < pageCount
+      && effectiveStatuses[props.nextHalfPageTurn.fromPage] === "loaded"
+      && effectiveStatuses[props.nextHalfPageTurn.pageIndex] === "loaded"
+      ? props.nextHalfPageTurn
+      : null
+  );
   useEffect(() => {
-    if (!readyTurn || readyTurn.key in placedTurns) return;
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (cancelled) return;
-      const placed = placeHalfPageTurn(readyTurn, (pageIndex, part) => {
-        const image = imgNodesRef.current[`${pagesKey}:${pageIndex}`];
-        return image ? whiteOnPage(image, part) : [];
-      });
-      setPlacedTurns((prev) => ({ ...prev, [readyTurn.key]: placed }));
-    });
-    return () => { cancelled = true; };
-  }, [pagesKey, placedTurns, readyTurn]);
+    if (!planToPlace || planToPlace.key in placedTurns) return;
+    const parts = [
+      ...planToPlace.currentGaps.map((part) => ({ pageIndex: planToPlace.fromPage, part })),
+      ...planToPlace.upcomingGaps.map((part) => ({ pageIndex: planToPlace.pageIndex, part })),
+    ];
+    const keyOf = (pageIndex: number, part: PageSpan) => `${pagesKey}:${pageIndex}:${part.from}:${part.to}`;
+    let timer = 0;
+    // One strip of a page at a time: reading them all at once would hold up the playhead.
+    const readNext = () => {
+      const next = parts.find(({ pageIndex, part }) => !whitePartsRef.current.has(keyOf(pageIndex, part)));
+      if (next) {
+        const image = imgNodesRef.current[`${pagesKey}:${next.pageIndex}`];
+        whitePartsRef.current.set(keyOf(next.pageIndex, next.part), image ? whiteOnPage(image, next.part) : []);
+        timer = window.setTimeout(readNext, 0);
+        return;
+      }
+      const placed = placeHalfPageTurn(planToPlace, (pageIndex, part) => whitePartsRef.current.get(keyOf(pageIndex, part)) ?? []);
+      whitePartsRef.current.clear();
+      setPlacedTurns((prev) => ({ ...prev, [planToPlace.key]: placed }));
+    };
+    timer = window.setTimeout(readNext, 0);
+    return () => window.clearTimeout(timer);
+  }, [pagesKey, placedTurns, planToPlace]);
 
   useManualScrollPause({
     active: props.pageNumber === undefined && props.displayMode === "continuous",
@@ -1014,7 +1036,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 )}
                 {upcoming && (
                   <div className="half-turn-divider" style={{ top: `${upcoming.split * 100}%` }}>
-                    <span>{`第 ${pageIndex + 1} 頁`}</span>
+                    <span>第 <b>{pageIndex + 1}</b> 頁</span>
                   </div>
                 )}
               </div>
