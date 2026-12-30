@@ -123,12 +123,24 @@ test("next page shows page 2", async ({ page }, testInfo) => {
 
   await expect(page.getByRole("button", { name: "上一頁", exact: true })).toBeDisabled();
   await expectZeroScoreOverlap("on page 1");
+  const pillBefore = await page.locator(".page-turn-pill").boundingBox();
+  const nextBefore = await page.getByRole("button", { name: "下一頁", exact: true }).boundingBox();
+  expect(pillBefore).not.toBeNull();
+  expect(nextBefore).not.toBeNull();
+
   await page.getByRole("button", { name: "下一頁", exact: true }).click();
   await expect(pager).toContainText(`2 / ${song.pages}`);
   await expectPageImageLoaded(page, 2);
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeHidden();
   await expect(page.locator(".page-return-button")).toBeVisible();
   await expectZeroScoreOverlap("on preview page 2 with return button");
+
+  const pillAfter = await page.locator(".page-turn-pill").boundingBox();
+  const nextAfter = await page.getByRole("button", { name: "下一頁", exact: true }).boundingBox();
+  expect(Math.abs(pillAfter!.x - pillBefore!.x), "page pill must not shift horizontally when return button appears").toBeLessThanOrEqual(1);
+  if (phone) {
+    expect(Math.abs(nextAfter!.x - nextBefore!.x), "mobile next-page button must not shift horizontally when return button appears").toBeLessThanOrEqual(1);
+  }
 });
 
 test("player has no horizontal overflow", async ({ page }, testInfo) => {

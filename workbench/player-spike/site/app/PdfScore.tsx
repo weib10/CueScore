@@ -254,103 +254,111 @@ function PageTurnBar({
 
   const bar = (
     <div className={`page-turn-bar${inlinePageButtons ? " is-footer" : ""}`} role="navigation" aria-label="分頁切換">
-      {inlinePageButtons && (
-        <button
-          type="button"
-          className="page-turn-step"
-          aria-label="上一頁"
-          disabled={activePageIndex <= 0}
-          onClick={(event) => {
-            if (event?.detail > 0) event.currentTarget?.blur?.();
-            setMenuOpen(false);
-            onSelectPage(Math.max(0, activePageIndex - 1));
-          }}
-        >
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M15 5l-7 7 7 7" />
-          </svg>
-        </button>
-      )}
-      <div className="page-turn-anchor">
-        <button
-          type="button"
-          ref={pillRef}
-          className="page-turn-pill"
-          aria-label={`第 ${activePageIndex + 1} / ${totalPages} 頁，切換頁面`}
-          aria-haspopup="listbox"
-          aria-expanded={menuOpen}
-          aria-controls={menuOpen ? menuId : undefined}
-          onClick={(event) => {
-            if (event?.detail > 0) event.currentTarget?.blur?.();
-            setMenuOpen((open) => !open);
-          }}
-        >
-          {`${activePageIndex + 1} / ${totalPages}`}
-        </button>
-        {menuOpen && (
-          <>
-            <div className="popover-scrim" role="presentation" onClick={() => closeMenu(true)} />
-            <div id={menuId} className="page-jump-menu" role="listbox" aria-label="選擇頁碼">
-              {Array.from({ length: totalPages }, (_, pageIndex) => {
-                const isCurrent = pageIndex === activePageIndex;
-                const isPlayingPage = pageIndex === measurePageIndex && pageIndex !== activePageIndex;
-                return (
-                  <button
-                    type="button"
-                    key={pageIndex}
-                    role="option"
-                    aria-selected={isCurrent}
-                    className={`page-jump-item${isCurrent ? " is-current" : ""}${isPlayingPage ? " is-playing-page" : ""}`}
-                    onClick={(event) => {
-                      const pointerClick = Boolean(event?.detail && event.detail > 0);
-                      if (pointerClick) event.currentTarget?.blur?.();
-                      setMenuOpen(false);
-                      onSelectPage(pageIndex);
-                      if (!pointerClick) pillRef.current?.focus?.({ preventScroll: true });
-                    }}
-                  >
-                    <span>{`第 ${pageIndex + 1} 頁`}</span>
-                    {isCurrent && <span className="page-jump-badge">目前</span>}
-                    {isPlayingPage && <span className="page-jump-badge is-playing">{isPlaying ? "播放中" : "目前小節"}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </>
+      <div className="page-turn-core">
+        {inlinePageButtons && (
+          <button
+            type="button"
+            className="page-turn-step"
+            aria-label="上一頁"
+            disabled={activePageIndex <= 0}
+            onClick={(event) => {
+              if (event?.detail > 0) event.currentTarget?.blur?.();
+              setMenuOpen(false);
+              onSelectPage(Math.max(0, activePageIndex - 1));
+            }}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+          </button>
+        )}
+        <div className="page-turn-anchor">
+          <button
+            type="button"
+            ref={pillRef}
+            className="page-turn-pill"
+            aria-label={`第 ${activePageIndex + 1} / ${totalPages} 頁，切換頁面`}
+            aria-haspopup="listbox"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? menuId : undefined}
+            onClick={(event) => {
+              if (event?.detail > 0) event.currentTarget?.blur?.();
+              setMenuOpen((open) => !open);
+            }}
+          >
+            {`${activePageIndex + 1} / ${totalPages}`}
+          </button>
+          {menuOpen && (
+            <>
+              <div className="popover-scrim" role="presentation" onClick={() => closeMenu(true)} />
+              <div id={menuId} className="page-jump-menu" role="listbox" aria-label="選擇頁碼">
+                {Array.from({ length: totalPages }, (_, pageIndex) => {
+                  const isCurrent = pageIndex === activePageIndex;
+                  const isPlayingPage = pageIndex === measurePageIndex && pageIndex !== activePageIndex;
+                  return (
+                    <button
+                      type="button"
+                      key={pageIndex}
+                      role="option"
+                      aria-selected={isCurrent}
+                      className={`page-jump-item${isCurrent ? " is-current" : ""}${isPlayingPage ? " is-playing-page" : ""}`}
+                      onClick={(event) => {
+                        const pointerClick = Boolean(event?.detail && event.detail > 0);
+                        if (pointerClick) event.currentTarget?.blur?.();
+                        setMenuOpen(false);
+                        onSelectPage(pageIndex);
+                        if (!pointerClick) pillRef.current?.focus?.({ preventScroll: true });
+                      }}
+                    >
+                      <span>{`第 ${pageIndex + 1} 頁`}</span>
+                      {isCurrent && <span className="page-jump-badge">正在看</span>}
+                      {isPlayingPage && <span className="page-jump-badge is-playing">{isPlaying ? "播放中" : "播放位置"}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+        {inlinePageButtons && (
+          <button
+            type="button"
+            className="page-turn-step"
+            aria-label="下一頁"
+            disabled={activePageIndex >= totalPages - 1}
+            onClick={(event) => {
+              if (event?.detail > 0) event.currentTarget?.blur?.();
+              setMenuOpen(false);
+              onSelectPage(Math.min(totalPages - 1, activePageIndex + 1));
+            }}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
         )}
       </div>
-      {inlinePageButtons && (
-        <button
-          type="button"
-          className="page-turn-step"
-          aria-label="下一頁"
-          disabled={activePageIndex >= totalPages - 1}
-          onClick={(event) => {
-            if (event?.detail > 0) event.currentTarget?.blur?.();
-            setMenuOpen(false);
-            onSelectPage(Math.min(totalPages - 1, activePageIndex + 1));
-          }}
-        >
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 5l7 7-7 7" />
-          </svg>
-        </button>
-      )}
-      {isViewingOtherPage && (
-        <button
-          type="button"
-          className={`page-return-button${isPlaying ? " is-playing" : ""}`}
-          aria-label={isPlaying ? `回到播放中（第 ${measurePageIndex + 1} 頁）` : `回到第 ${measurePageIndex + 1} 頁`}
-          onClick={(event) => {
-            if (event?.detail > 0) event.currentTarget?.blur?.();
-            setMenuOpen(false);
-            onReturnToPlaying();
-          }}
-        >
-          {isPlaying && <span className="page-return-dot" aria-hidden="true" />}
-          {`回到第 ${measurePageIndex + 1} 頁`}
-        </button>
-      )}
+      <div className="page-return-slot">
+        <span className="page-return-sizer" aria-hidden="true">
+          <span className="page-return-dot" />
+          <span>{"回"}<span className="page-return-long">{"到"}</span>{`第 ${totalPages} 頁`}</span>
+        </span>
+        {isViewingOtherPage && (
+          <button
+            type="button"
+            className={`page-return-button${isPlaying ? " is-playing" : ""}`}
+            aria-label={isPlaying ? `回到播放中（第 ${measurePageIndex + 1} 頁）` : `回到第 ${measurePageIndex + 1} 頁`}
+            onClick={(event) => {
+              if (event?.detail > 0) event.currentTarget?.blur?.();
+              setMenuOpen(false);
+              onReturnToPlaying();
+            }}
+          >
+            {isPlaying && <span className="page-return-dot" aria-hidden="true" />}
+            <span>{"回"}<span className="page-return-long">{"到"}</span>{`第 ${measurePageIndex + 1} 頁`}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
   // Keep manual turns and preloading owned by the score, even when the controls share the toolbar.

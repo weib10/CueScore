@@ -453,10 +453,24 @@ test("8. compact page pill opens quick-jump menu, return button snaps back, and 
   const options = findElements(menuOpen, (node) => node.props?.role === "option");
   assert.equal(options.length, 3);
   assert.equal(options[0].props["aria-selected"], true);
+  assert.ok(findByText(options[0], "正在看"), "current viewed page badge reads 正在看");
   options[2].props.onClick({ detail: 1 });
   const p3 = rerender(props);
   assert.equal(findElement(p3, (node) => node.props?.role === "listbox"), null, "menu closes after selection");
   assert.equal(findElement(visiblePageSlots(p3)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 3);
+
+  // Reopen menu while playing on page 1 and viewing page 3: badges distinguish 正在看 vs 播放中.
+  findElement(p3, (node) => hasClass(node, "page-turn-pill")).props.onClick({ detail: 1 });
+  const menuPlaying = rerender(props);
+  const playingOptions = findElements(menuPlaying, (node) => node.props?.role === "option");
+  assert.ok(findByText(playingOptions[0], "播放中"), "playing page badge reads 播放中");
+  assert.ok(findByText(playingOptions[2], "正在看"), "viewed page badge reads 正在看");
+  // When paused, active measure page badge reads 播放位置.
+  const menuPaused = rerender({ ...props, isPlaying: false });
+  const pausedOptions = findElements(menuPaused, (node) => node.props?.role === "option");
+  assert.ok(findByText(pausedOptions[0], "播放位置"), "paused measure page badge reads 播放位置");
+  assert.ok(findByText(pausedOptions[2], "正在看"), "viewed page badge reads 正在看");
+  findElement(menuPaused, (node) => hasClass(node, "popover-scrim")).props.onClick();
 
   // Return button appears while viewing page 3 during playback on page 1.
   const returnBtn = findElement(p3, (node) => hasClass(node, "page-return-button"));
