@@ -10,11 +10,14 @@ import {
   computeVerticalFollowTarget,
   detectPageSwipe,
   findSystemForMeasure,
+  placeHalfPageTurn,
   shouldTrackSwipePointer,
+  type HalfPagePlan,
   type HalfPageTurn,
   type PageTurnCommand,
   type SwipeStart,
 } from "./pageTurn";
+import { whiteOnPage } from "./pageInk";
 import { createRenderLedger, pageScrollToShow, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { DevBoxLayer } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
@@ -30,7 +33,8 @@ type PdfScoreProps = {
   /** The line that shows where playback is; it goes into the box of the current measure. */
   playheadLine?: ReactNode;
   displayMode: "page" | "continuous";
-  onMeasureClick: (measureId: string) => void;
+  /** `upcoming`: tapped on a page shown before playback reaches it. */
+  onMeasureClick: (measureId: string, upcoming?: boolean) => void;
   pageNumber?: number;
   pagerHost?: HTMLDivElement | null;
   overlayHost?: HTMLDivElement | null;
@@ -49,7 +53,7 @@ type PdfScoreProps = {
   /** Keyboard / pedal page-turn command from PracticePlayer. */
   pageTurnCommand?: PageTurnCommand;
   /** While playing in whole-page mode: the upcoming page to show above the systems still being played (page images only). */
-  halfPageTurn?: HalfPageTurn | null;
+  halfPageTurn?: HalfPagePlan | null;
 };
 
 const nowMs = (): number => (
@@ -620,6 +624,8 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   const [followPaused, setFollowPaused] = useState(false);
   const [pageStatuses, setPageStatuses] = useState<Record<number, PageLoadStatus>>({});
   const [retryCounts, setRetryCounts] = useState<Record<number, number>>({});
+  // Where each planned look-ahead splits its two pages, once their pictures have been read; null where they turn whole.
+  const [placedTurns, setPlacedTurns] = useState<Record<string, HalfPageTurn | null>>({});
   const [visitedPages, setVisitedPages] = useState<number[]>(() => (
     props.displayMode === "continuous" && props.pageNumber === undefined
       ? pageUrls.map((_, index) => index)
@@ -637,6 +643,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     setFollowPaused(false);
     setPageStatuses({});
     setRetryCounts({});
+    setPlacedTurns({});
     setVisitedPages(
       props.displayMode === "continuous" && props.pageNumber === undefined
         ? pageUrls.map((_, index) => index)
@@ -688,9 +695,10 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     && props.halfPageTurn && props.halfPageTurn.pageIndex !== currentPageIndex && props.halfPageTurn.pageIndex < pageCount
     ? props.halfPageTurn
     : null;
-  const halfTurn = upcomingTurn && currentPageStatus === "loaded" && effectiveStatuses[upcomingTurn.pageIndex] === "loaded"
+  const readyTurn = upcomingTurn && currentPageStatus === "loaded" && effectiveStatuses[upcomingTurn.pageIndex] === "loaded"
     ? upcomingTurn
     : null;
+  const halfTurn = readyTurn && prevPagesKey === pagesKey ? placedTurns[readyTurn.key] ?? null : null;
 
   const effectiveVisitedPages = prevPagesKey === pagesKey
     ? (() => {
@@ -721,7 +729,8 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
 
   const selectPage = useCallback((nextPage: number) => {
     const clamped = Math.max(0, Math.min(pageCount - 1, nextPage));
-    setPageOverride({ forMeasurePage: measurePageIndex, forFollowRevision: followRevision, page: clamped });
+    // Turning back to the page being played is following it again.
+    setPageOverride(clamped === measurePageIndex ? null : { forMeasurePage: measurePageIndex, forFollowRevision: followRevision, page: clamped });
     setVisitedPages((prev) => (prev.includes(clamped) ? prev : [...prev, clamped].sort((a, b) => a - b)));
   }, [followRevision, measurePageIndex, pageCount]);
 
@@ -796,6 +805,20 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     });
     return () => { cancelled = true; };
   }, [mountedPagesKey, pageStatuses, pagesKey, syncImageState]);
+
+  useEffect(() => {
+    if (!readyTurn || readyTurn.key in placedTurns) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      const placed = placeHalfPageTurn(readyTurn, (pageIndex, part) => {
+        const image = imgNodesRef.current[`${pagesKey}:${pageIndex}`];
+        return image ? whiteOnPage(image, part) : [];
+      });
+      setPlacedTurns((prev) => ({ ...prev, [readyTurn.key]: placed }));
+    });
+    return () => { cancelled = true; };
+  }, [pagesKey, placedTurns, readyTurn]);
 
   useManualScrollPause({
     active: props.pageNumber === undefined && props.displayMode === "continuous",
@@ -940,7 +963,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 className={`pdf-page image-score-page${isLoading ? " is-loading" : ""}`}
                 data-page={pageIndex + 1}
                 aria-hidden={isLoading || undefined}
-                style={upcoming ? { clipPath: `inset(0 0 ${(1 - upcoming.split) * 100}% 0)` } : undefined}
+                style={upcoming ? { clipPath: `inset(0 -32px ${(1 - upcoming.split) * 100}% 0)` } : undefined}
               >
                 <img
                   key={`${pageUrl}-${pageRetryCount}`}
@@ -979,7 +1002,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                           }}
                           onClick={(event) => {
                             if (event?.detail > 0) event.currentTarget?.blur?.();
-                            props.onMeasureClick(measure.printedMeasureId);
+                            props.onMeasureClick(measure.printedMeasureId, Boolean(upcoming));
                           }}
                           aria-label={`跳到第 ${measure.printedNumber} 小節`}
                         >
@@ -991,7 +1014,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 )}
                 {upcoming && (
                   <div className="half-turn-divider" style={{ top: `${upcoming.split * 100}%` }}>
-                    <span>{`▲ 第 ${pageIndex + 1} 頁`}</span>
+                    <span>{`第 ${pageIndex + 1} 頁`}</span>
                   </div>
                 )}
               </div>

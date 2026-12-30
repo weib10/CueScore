@@ -25,7 +25,7 @@ import {
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
-import { planHalfPageTurn, type PageTurnCommand } from "./pageTurn";
+import { nextOccurrenceOf, planHalfPageTurn, type PageTurnCommand } from "./pageTurn";
 import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
@@ -470,9 +470,11 @@ export function PracticePlayer({
   ) : null;
   // Only page images can lie over each other; the pdf.js fallback turns whole pages.
   const halfTurnOffered = !recognizedShown && displayMode === "page" && (song.pageUrls?.length ?? 0) > 1;
+  // Enlarged, the view follows the systems being played and the top of the page is out of sight.
+  const enlarged = scoreZoom > 100;
   const halfTurnSwitch = halfTurnOffered ? (
     <button type="button" role="switch" className="theme-switch half-turn-switch" aria-checked={halfPageTurnOn}
-      aria-label="半頁預翻" title="播放到最後兩行時，上半頁先換成下一頁"
+      disabled={enlarged} aria-label="半頁預翻" title={enlarged ? "樂譜放大時整頁翻" : "播放到最後兩行時，上半頁先換成下一頁"}
       onClick={() => {
         setHalfPageTurnOn(!halfPageTurnOn);
         try { localStorage.setItem(halfPageTurnKey, halfPageTurnOn ? "0" : "1"); } catch { /* Keep this session's choice. */ }
@@ -483,13 +485,13 @@ export function PracticePlayer({
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const halfPageTurn = useMemo(() => (
-    halfTurnOffered && halfPageTurnOn && localPlaying
+    halfTurnOffered && !enlarged && halfPageTurnOn && localPlaying
       ? planHalfPageTurn({
         timeline, measures: measureRects, currentIndex: currentOccurrenceIndex,
         loop: loopStart !== null && loopEnd !== null ? { startBeat: loopStart, endBeat: loopEnd } : null,
       })
       : null
-  ), [halfTurnOffered, halfPageTurnOn, localPlaying, timeline, measureRects, currentOccurrenceIndex, loopStart, loopEnd]);
+  ), [halfTurnOffered, enlarged, halfPageTurnOn, localPlaying, timeline, measureRects, currentOccurrenceIndex, loopStart, loopEnd]);
   const currentRect = measureRects.find((measure) => (
     (measure.printedMeasureIds ?? [measure.printedMeasureId]).includes(currentOccurrence.printedMeasureId)
   ));
@@ -810,10 +812,16 @@ export function PracticePlayer({
     setYouTubeTime(bounded);
   }, [youtubeDuration]);
 
-  const onMeasureClick = useCallback((measureId: string) => {
-    const next = occurrenceForMeasureClick(timeline, playhead.get(), measureId);
+  const onMeasureClick = useCallback((measureId: string, upcoming = false) => {
+    const { start, end } = loopRef.current;
+    const ahead = upcoming ? nextOccurrenceOf(
+      timeline, timeline.indexOf(occurrenceAt(playhead.get())),
+      measureRects.find((measure) => (measure.printedMeasureIds ?? [measure.printedMeasureId]).includes(measureId)),
+      start !== null && end !== null ? { startBeat: start, endBeat: end } : null,
+    ) : undefined;
+    const next = ahead ?? occurrenceForMeasureClick(timeline, playhead.get(), measureId);
     if (next) seekToBeat(next.startBeat);
-  }, [playhead, seekToBeat, timeline]);
+  }, [measureRects, occurrenceAt, playhead, seekToBeat, timeline]);
 
   const changeBpm = useCallback((value: number) => {
     const nextBpm = boundedPlaybackBpm(value, playbackBpm, song.bpm);

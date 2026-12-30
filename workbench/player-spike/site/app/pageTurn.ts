@@ -243,28 +243,79 @@ export function computeHorizontalFollowTarget(params: {
 /** The upper part of `pageIndex` shown over the upper part of the page being played. */
 export type HalfPageTurn = {
   pageIndex: number;
-  /** Where the current page takes over again (0..1 of the page height), in the white space above its second-to-last system. */
+  /** Where the current page takes over again (0..1 of the page height), in white space above the systems still being played. */
   split: number;
   /** How far down the upcoming page is drawn (<= split), in white space of its own; from there to `split` stays blank. */
   revealTo: number;
 };
 
+/** A stretch of a page (0..1 of its height), from `from` down to `to`. */
+export type PageSpan = { from: number; to: number };
+
+/** Which page to show early and between which systems it may be split; placeHalfPageTurn finds the white space there. */
+export type HalfPagePlan = {
+  /** The same for the same pages and gaps, so a new measure does not look for the white space again. */
+  key: string;
+  fromPage: number;
+  pageIndex: number;
+  /** Between systems of the current page, best first: above its last two systems, else above its last three. */
+  currentGaps: PageSpan[];
+  /** Under each system of the upcoming page from the one played next on; the last runs to the foot of the page. */
+  upcomingGaps: PageSpan[];
+};
+
 /** A page with this many systems or fewer turns whole: half of it would show too little of either page. */
 export const HALF_TURN_MAX_WHOLE_SYSTEMS = 3;
-/** How far the split may move from the middle of its gap, as a share of the gap, to meet a gap of the upcoming page. */
-const HALF_TURN_GAP_SLACK = 0.25;
+/** Measure boxes have some room above and below the staff: look for white space this share of a box into them too. */
+const GAP_REACH = 0.2;
+
+type PlaybackLoop = { startBeat: number; endBeat: number } | null;
+
+/** The occurrence played after `index`, or -1 at the end: the next one, or the loop's first at its end. */
+function nextPlayed(timeline: ReadonlyArray<MeasureOccurrence>, index: number, loop?: PlaybackLoop): number {
+  const next = index + 1;
+  if (loop && (next >= timeline.length || timeline[next].startBeat >= loop.endBeat - 1e-6)) {
+    return timeline.findIndex((item) => loop.startBeat >= item.startBeat && loop.startBeat < item.endBeat);
+  }
+  return next < timeline.length ? next : -1;
+}
+
+/** The next time this measure is played, for a tap on a page shown early: that page is what comes next, not the last time through. */
+export function nextOccurrenceOf(
+  timeline: ReadonlyArray<MeasureOccurrence>,
+  currentIndex: number,
+  measure: MeasureRect | undefined,
+  loop?: PlaybackLoop,
+): MeasureOccurrence | undefined {
+  if (!measure) return undefined;
+  const ids = measureIdsOf(measure);
+  let index = currentIndex;
+  for (let step = 0; step < timeline.length; step += 1) {
+    index = nextPlayed(timeline, index, loop);
+    if (index < 0) return undefined;
+    if (ids.includes(timeline[index].printedMeasureId)) return timeline[index];
+  }
+  return undefined;
+}
+
+function gapBetween(upper: ScoreSystem, lower: ScoreSystem): PageSpan {
+  return {
+    from: upper.bottom - (upper.bottom - upper.top) * GAP_REACH,
+    to: lower.top + (lower.bottom - lower.top) * GAP_REACH,
+  };
+}
 
 /**
- * Whether the upcoming page can already show above the last two systems of the current one, and where to split.
+ * Whether the upcoming page can already show above the last systems of the current one.
  * It follows the order the measures are played in (repeats, D.S., A-B loop), and only turns when playback stays
- * in those two systems until it leaves the page: a repeat back to the top of this page still needs that top.
+ * in the last two systems until it leaves the page: a repeat back to the top of this page still needs that top.
  */
 export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
   timeline: ReadonlyArray<MeasureOccurrence>;
   measures: ReadonlyArray<MeasureRect>;
   currentIndex: number;
-  loop?: { startBeat: number; endBeat: number } | null;
-}): HalfPageTurn | null {
+  loop?: PlaybackLoop;
+}): HalfPagePlan | null {
   const rectAt = (index: number) => {
     const id = timeline[index]?.printedMeasureId;
     return id === undefined ? undefined : measures.find((measure) => measureIdsOf(measure).includes(id));
@@ -283,11 +334,8 @@ export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
   let index = currentIndex;
   // Each occurrence at most once: a loop that never leaves these systems ends the search.
   for (let step = 0; step < timeline.length && !target; step += 1) {
-    index += 1;
-    if (loop && (index >= timeline.length || timeline[index].startBeat >= loop.endBeat - 1e-6)) {
-      index = timeline.findIndex((item) => loop.startBeat >= item.startBeat && loop.startBeat < item.endBeat);
-    }
-    if (index < 0 || index >= timeline.length) return null;
+    index = nextPlayed(timeline, index, loop);
+    if (index < 0) return null;
     const next = rectAt(index);
     if (!next) continue;
     if (next.pageIndex !== current.pageIndex) target = next;
@@ -302,20 +350,82 @@ export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
   const inUpperHalf = target.rect.y + target.rect.height <= 0.5 || targetSystem < upcoming.length / 2;
   if (!inUpperHalf) return null;
 
-  const gapTop = systems[systems.length - 3].bottom;
-  const gapBottom = lastTwo[0].top;
-  const middle = (gapTop + gapBottom) / 2;
-  const slack = Math.max(0, gapBottom - gapTop) * HALF_TURN_GAP_SLACK;
-  // The white space under each system from the target's on; under the last one it runs to the foot of the page.
-  const cuts = upcoming.slice(targetSystem, -1).map((system, offset) => (
-    (system.bottom + upcoming[targetSystem + offset + 1].top) / 2
-  ));
-  const aligned = cuts.filter((cut) => Math.abs(cut - middle) <= slack)
-    .sort((left, right) => Math.abs(left - middle) - Math.abs(right - middle))[0];
-  if (aligned !== undefined) return { pageIndex: target.pageIndex, split: aligned, revealTo: aligned };
-  const last = upcoming[upcoming.length - 1];
-  const lastMargin = (last.bottom - last.top) / 2;
-  if (last.bottom + lastMargin <= middle) return { pageIndex: target.pageIndex, split: middle, revealTo: middle };
-  const revealTo = cuts.filter((cut) => cut < middle).pop();
-  return revealTo === undefined ? null : { pageIndex: target.pageIndex, split: middle, revealTo };
+  const count = systems.length;
+  const currentGaps = [gapBetween(systems[count - 3], systems[count - 2]), gapBetween(systems[count - 4], systems[count - 3])];
+  const upcomingGaps = upcoming.slice(targetSystem).map((system, offset) => {
+    const below = upcoming[targetSystem + offset + 1];
+    return below ? gapBetween(system, below) : { from: system.bottom - (system.bottom - system.top) * GAP_REACH, to: 1 };
+  });
+  return {
+    key: JSON.stringify([current.pageIndex, target.pageIndex, currentGaps, upcomingGaps]),
+    fromPage: current.pageIndex,
+    pageIndex: target.pageIndex,
+    currentGaps,
+    upcomingGaps,
+  };
+}
+
+/** Rows of a scan with this many dark pixels or fewer are white: dust, not notation. */
+export const WHITE_ROW_MAX_INK = 2;
+/** White space thinner than this share of the page height is a chink between two marks, not a place to split. */
+const MIN_WHITE_SPAN = 0.0016;
+/** White space both pages share at one height, wide enough for one line to serve both without touching a mark. */
+const COMFORTABLE_ROOM = 0.005;
+/** Of the white stretches in a gap, the topmost at least this share of the widest: what stands above a system stays with it. */
+const WHITE_SPAN_SHARE = 0.6;
+
+/** The white stretches among pixel rows `firstRow`, `firstRow + 1`, …, given how many dark pixels each has. */
+export function whiteSpans(inkOfRow: ArrayLike<number>, firstRow: number, pageRows: number): PageSpan[] {
+  const spans: PageSpan[] = [];
+  let start = -1;
+  for (let row = 0; row <= inkOfRow.length; row += 1) {
+    if (row < inkOfRow.length && inkOfRow[row] <= WHITE_ROW_MAX_INK) {
+      if (start < 0) start = row;
+    } else if (start >= 0) {
+      if (row - start >= Math.max(3, pageRows * MIN_WHITE_SPAN)) {
+        spans.push({ from: (firstRow + start) / pageRows, to: (firstRow + row) / pageRows });
+      }
+      start = -1;
+    }
+  }
+  return spans;
+}
+
+const middleOf = (span: PageSpan): number => (span.from + span.to) / 2;
+
+function mainSpan(spans: ReadonlyArray<PageSpan>): PageSpan | undefined {
+  const widest = Math.max(0, ...spans.map((span) => span.to - span.from));
+  return spans.find((span) => span.to - span.from >= widest * WHITE_SPAN_SHARE);
+}
+
+/**
+ * Where to split so that neither page has a note, sign or word cut through; null when there is no such place and the
+ * page turns whole. `whiteIn` gives the white stretches within a part of a page, top to bottom.
+ */
+export function placeHalfPageTurn(
+  plan: HalfPagePlan,
+  whiteIn: (pageIndex: number, part: PageSpan) => ReadonlyArray<PageSpan>,
+): HalfPageTurn | null {
+  for (const gap of plan.currentGaps) {
+    const here = mainSpan(whiteIn(plan.fromPage, gap));
+    if (!here) continue;
+    // As many systems of the upcoming page as fit.
+    for (let index = plan.upcomingGaps.length - 1; index >= 0; index -= 1) {
+      const part = plan.upcomingGaps[index];
+      if (part.from >= here.to) continue;
+      const spans = whiteIn(plan.pageIndex, part);
+      const isFoot = index === plan.upcomingGaps.length - 1;
+      const there = isFoot ? spans.filter((span) => span.from < here.to).pop() : mainSpan(spans);
+      if (!there) continue;
+      const shared = { from: Math.max(here.from, there.from), to: Math.min(here.to, there.to) };
+      const room = shared.to - shared.from;
+      const oneLine = { pageIndex: plan.pageIndex, split: middleOf(shared), revealTo: middleOf(shared) };
+      if (room >= COMFORTABLE_ROOM) return oneLine;
+      if (middleOf(there) < middleOf(here)) {
+        return { pageIndex: plan.pageIndex, split: middleOf(here), revealTo: middleOf(there) };
+      }
+      if (room >= MIN_WHITE_SPAN) return oneLine;
+    }
+  }
+  return null;
 }

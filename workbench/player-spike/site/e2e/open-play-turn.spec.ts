@@ -278,11 +278,14 @@ test("half-page look-ahead: the next page's top shows over the last two systems,
   await playButton.click();
   await expect(playButton).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
   await expect(upcoming).toBeVisible();
-  await expect(upcoming.locator(".half-turn-divider")).toHaveText("▲ 第 2 頁");
+  await expect(upcoming.locator(".half-turn-divider")).toHaveText("第 2 頁");
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeVisible();
   const first = await page.getByRole("img", { name: "樂譜第 1 頁", exact: true }).boundingBox();
   const early = await second.boundingBox();
   expect(early).toEqual(first);
+  const tag = await upcoming.locator(".half-turn-divider span").boundingBox();
+  expect(tag!.x, "the page number stands beside the paper").toBeGreaterThanOrEqual(first!.x + first!.width - 1);
+  expect(tag!.x + tag!.width, "and inside the window").toBeLessThanOrEqual(page.viewportSize()!.width);
 
   await playButton.click();
   await expect(playButton).toHaveAttribute("aria-label", "播放樂譜");

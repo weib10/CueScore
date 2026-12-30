@@ -14,7 +14,7 @@ function syntheticModule(context, exports) {
   }, { context });
 }
 
-async function mountPdfScore({ querySelector } = {}) {
+async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [part] } = {}) {
   const querySelectors = [];
   const fakeWindow = {
     document: {
@@ -43,6 +43,7 @@ async function mountPdfScore({ querySelector } = {}) {
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./pageTurn", await compilePageTurn(context)],
+    ["./pageInk", syntheticModule(context, { whiteOnPage })],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");
@@ -565,6 +566,15 @@ test("10. mobile footer mode omits side buttons and renders inline prev/next ins
   assert.ok(findElement(p2, (node) => hasClass(node, "page-return-button")));
 });
 
+/** Marks the shown pictures loaded, then gives the look-ahead its turn to read them. */
+async function loadPictures(tree) {
+  for (const image of findElements(tree, (node) => node.type === "img")) {
+    image.props.ref?.({ complete: false, naturalWidth: 0 });
+    image.props.onLoad();
+  }
+}
+const pixelsRead = () => new Promise((resolve) => { setImmediate(resolve); });
+
 test("11. half-page look-ahead lays the upcoming page over the top of this one, and turning keeps its picture", async () => {
   const { rerender } = await mountPdfScore();
   const measures = [
@@ -572,29 +582,35 @@ test("11. half-page look-ahead lays the upcoming page over the top of this one, 
     ...[0.1, 0.3, 0.5, 0.7].map((y, index) => ({ printedMeasureId: `m${index + 5}`, printedNumber: index + 5, pageIndex: 2, rect: { x: 0.1, y, width: 0.8, height: 0.1 } })),
   ];
   const clicked = [];
-  const base = threePageProps({ measures, currentMeasureId: "m3", isPlaying: true, onMeasureClick: (id) => clicked.push(id) });
-  const halfPageTurn = { pageIndex: 2, split: 0.45, revealTo: 0.4 };
+  const base = threePageProps({ measures, currentMeasureId: "m3", isPlaying: true, onMeasureClick: (id, upcoming) => clicked.push([id, upcoming]) });
+  const halfPageTurn = {
+    key: "1>3", fromPage: 0, pageIndex: 2,
+    currentGaps: [{ from: 0.42, to: 0.48 }], upcomingGaps: [{ from: 0.38, to: 0.42 }, { from: 0.9, to: 1 }],
+  };
   const imageOf = (tree, number) => findElement(tree, (node) => node.type === "img" && node.props.alt === `樂譜第 ${number} 頁`);
   const barsOf = (slot) => findElements(slot, (node) => hasClass(node, "measure-hotspot")).map((node) => node.props["data-measure-id"]);
   const upcomingOf = (tree) => pageSlots(tree).find((slot) => hasClass(slot, "is-upcoming-page"));
 
-  imageOf(rerender(base), 1).props.onLoad();
+  await loadPictures(rerender(base));
   const waiting = rerender({ ...base, halfPageTurn });
   assert.equal(upcomingOf(waiting), undefined, "not before its picture is ready");
   assert.equal(visiblePageSlots(waiting).length, 1);
-  imageOf(waiting, 3).props.onLoad();
+  await loadPictures(waiting);
+  assert.equal(upcomingOf(rerender({ ...base, halfPageTurn })), undefined, "not before the pictures are read");
+  await pixelsRead();
 
   const half = rerender({ ...base, halfPageTurn });
   const upcoming = upcomingOf(half);
   assert.equal(visiblePageSlots(half).length, 2);
-  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 0 55.00000000000001% 0)");
+  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 -32px 55.00000000000001% 0)");
   assert.equal(imageOf(upcoming, 3).props.style.clipPath, "inset(0 0 60% 0)");
   assert.deepEqual(barsOf(upcoming), ["m5", "m6"]);
-  assert.ok(findByText(upcoming, "▲ 第 3 頁"));
+  assert.ok(findByText(upcoming, "第 3 頁"));
   const playing = visiblePageSlots(half).find((slot) => slot !== upcoming);
   assert.deepEqual(barsOf(playing), ["m3", "m4"], "what is covered cannot be reached");
   findElement(upcoming, (node) => node.props?.["data-measure-id"] === "m5").props.onClick({ detail: 0 });
-  assert.deepEqual(clicked, ["m5"]);
+  findElement(playing, (node) => node.props?.["data-measure-id"] === "m4").props.onClick({ detail: 0 });
+  assert.deepEqual(clicked, [["m5", true], ["m4", false]], "a tap says which page it was on");
 
   const turned = rerender({ ...base, currentMeasureId: "m5", halfPageTurn: null });
   assert.equal(upcomingOf(turned), undefined);
@@ -605,16 +621,43 @@ test("11. half-page look-ahead lays the upcoming page over the top of this one, 
   assert.deepEqual(barsOf(shown), ["m5", "m6", "m7", "m8"]);
 });
 
-test("12. looking at another page, or fit width, puts the half-page look-ahead away", async () => {
+test("12. looking at another page, or fit width, puts the half-page look-ahead away; turning back brings it back", async () => {
   const { rerender } = await mountPdfScore();
-  const props = threePageProps({ isPlaying: true, halfPageTurn: { pageIndex: 1, split: 0.5, revealTo: 0.5 } });
-  const upcoming = (tree) => pageSlots(tree).filter((slot) => hasClass(slot, "is-upcoming-page")).length;
-  for (const image of findElements(rerender(props), (node) => node.type === "img")) image.props.onLoad();
-  for (const image of findElements(rerender(props), (node) => node.type === "img")) image.props.onLoad();
-  assert.equal(upcoming(rerender(props)), 1);
-  findElement(rerender(props), (node) => node.type === "button" && node.props["aria-label"] === "下一頁").props.onClick({ detail: 0 });
-  assert.equal(upcoming(rerender(props)), 0);
+  const gap = { from: 0.45, to: 0.55 };
+  const props = threePageProps({ isPlaying: true, halfPageTurn: { key: "1>2", fromPage: 0, pageIndex: 1, currentGaps: [gap], upcomingGaps: [gap] } });
+  const upcoming = () => pageSlots(rerender(props)).filter((slot) => hasClass(slot, "is-upcoming-page")).length;
+  const press = (label) => findElement(rerender(props), (node) => node.type === "button" && node.props["aria-label"] === label).props.onClick({ detail: 0 });
+  await loadPictures(rerender(props));
+  await loadPictures(rerender(props));
+  rerender(props);
+  await pixelsRead();
+  assert.equal(upcoming(), 1);
+  press("下一頁");
+  assert.equal(upcoming(), 0);
   findElement(rerender(props), (node) => hasClass(node, "page-return-button")).props.onClick({ detail: 0 });
-  assert.equal(upcoming(rerender(props)), 1);
-  assert.equal(upcoming(rerender({ ...props, displayMode: "continuous" })), 0);
+  assert.equal(upcoming(), 1);
+  press("下一頁");
+  assert.equal(upcoming(), 0);
+  press("上一頁");
+  assert.equal(upcoming(), 1, "the page buttons lead back to following too");
+  assert.equal(pageSlots(rerender({ ...props, displayMode: "continuous" })).filter((slot) => hasClass(slot, "is-upcoming-page")).length, 0);
+});
+
+test("13. a page with no white space to split at, or a picture that cannot be read or loaded, turns whole", async () => {
+  const gap = { from: 0.45, to: 0.55 };
+  const props = threePageProps({ isPlaying: true, halfPageTurn: { key: "1>2", fromPage: 0, pageIndex: 1, currentGaps: [gap], upcomingGaps: [gap] } });
+  const upcoming = (tree) => pageSlots(tree).filter((slot) => hasClass(slot, "is-upcoming-page")).length;
+  const inked = await mountPdfScore({ whiteOnPage: () => [] });
+  await loadPictures(inked.rerender(props));
+  await loadPictures(inked.rerender(props));
+  inked.rerender(props);
+  await pixelsRead();
+  assert.equal(upcoming(inked.rerender(props)), 0);
+
+  const broken = await mountPdfScore();
+  await loadPictures(broken.rerender(props));
+  findElement(broken.rerender(props), (node) => node.type === "img" && node.props.alt === "樂譜第 2 頁").props.onError();
+  broken.rerender(props);
+  await pixelsRead();
+  assert.equal(upcoming(broken.rerender(props)), 0);
 });

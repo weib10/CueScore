@@ -149,8 +149,11 @@ test("planHalfPageTurn shows the next page from the second-to-last system on, sp
   assert.equal(plan(1), null);
   for (const index of [2, 3]) {
     assert.equal(plan(index).pageIndex, 1);
-    near(plan(index).split, 0.45);
-    near(plan(index).revealTo, 0.45);
+    assert.equal(plan(index).key, plan(2).key);
+    const [above] = plan(index).currentGaps;
+    near(above.from, 0.38);
+    near(above.to, 0.52);
+    assert.equal(plan(index).upcomingGaps.length, 4);
   }
   assert.equal(plan(4), null, "at the top of the next page");
   assert.equal(plan(6), null, "nothing follows the last page");
@@ -186,20 +189,54 @@ test("planHalfPageTurn follows an A-B loop", async () => {
   assert.equal(plan(7, 4, 32).pageIndex, 0, "the loop starts on the page before");
 });
 
-test("planHalfPageTurn never cuts through a system of the upcoming page", async () => {
-  const { planHalfPageTurn } = await loadPageTurn();
-  const plan = (tops) => planHalfPageTurn({
-    timeline: playedOrder(1, 2, 3, 4, 5), measures: [...pageOf(0, 1, [0.1, 0.3, 0.5, 0.7]), ...pageOf(1, 5, tops)], currentIndex: 2,
-  });
-  // Its gap is a little lower: the split moves to it.
-  near(plan([0.12, 0.32, 0.52, 0.72]).split, 0.47);
-  near(plan([0.12, 0.32, 0.52, 0.72]).revealTo, 0.47);
-  // A system lies across the split: the page is drawn down to the gap above that system.
-  near(plan([0.2, 0.4, 0.6, 0.8]).split, 0.45);
-  near(plan([0.2, 0.4, 0.6, 0.8]).revealTo, 0.35);
-  // A short last page.
-  near(plan([0.1, 0.25]).revealTo, 0.45);
-  assert.equal(plan([0.42, 0.6, 0.8]), null, "not even its first system fits");
+test("whiteSpans gives the stretches without ink, past dust and leaving out chinks", async () => {
+  const { whiteSpans } = await loadPageTurn();
+  const ink = [9, 0, 0, 2, 0, 9, 0, 0, 9, 0, 0, 0];
+  assert.deepEqual([...whiteSpans(ink, 100, 1000)].map(({ from, to }) => [from, to]), [[0.101, 0.105], [0.109, 0.112]]);
+  assert.equal(whiteSpans([5, 5, 5], 0, 1000).length, 0);
+});
+
+test("placeHalfPageTurn splits in white space of both pages, never through a mark", async () => {
+  const { placeHalfPageTurn } = await loadPageTurn();
+  const gap = (from, to) => ({ from, to });
+  const plan = { key: "k", fromPage: 0, pageIndex: 1, currentGaps: [gap(0.4, 0.5), gap(0.2, 0.3)], upcomingGaps: [gap(0.15, 0.25), gap(0.38, 0.48), gap(0.6, 1)] };
+  const place = (white) => placeHalfPageTurn(plan, (page, part) => white[page].map(([from, to]) => gap(from, to)).filter((span) => span.from >= part.from && span.to <= part.to));
+  const at = (white, split, revealTo) => {
+    const turn = place(white);
+    near(turn.split, split);
+    near(turn.revealTo, revealTo);
+  };
+  at([[[0.42, 0.46]], [[0.2, 0.22], [0.42, 0.46]]], 0.44, 0.44);
+  // A sign over the systems being played keeps its place with them: above it, not in the wider white below.
+  at([[[0.41, 0.43], [0.45, 0.48]], [[0.4, 0.44]]], 0.42, 0.42);
+  // The two white stretches do not meet: blank between them.
+  at([[[0.44, 0.48]], [[0.39, 0.42]]], 0.46, 0.405);
+  // They only just meet, where one line would touch a mark of either page.
+  at([[[0.44, 0.48]], [[0.4, 0.4425]]], 0.46, 0.42125);
+  // The upcoming page has no white there: one system less.
+  at([[[0.44, 0.48]], [[0.2, 0.22]]], 0.46, 0.21);
+  // This page has none above its last two systems: above the last three.
+  at([[[0.24, 0.28]], [[0.2, 0.22]]], 0.26, 0.21);
+  assert.equal(place([[], [[0.2, 0.22]]]), null);
+  assert.equal(place([[[0.44, 0.48]], []]), null);
+});
+
+test("placeHalfPageTurn draws a short last page down to its foot", async () => {
+  const { placeHalfPageTurn } = await loadPageTurn();
+  const plan = { key: "k", fromPage: 0, pageIndex: 1, currentGaps: [{ from: 0.4, to: 0.5 }], upcomingGaps: [{ from: 0.2, to: 1 }] };
+  const turn = placeHalfPageTurn(plan, (page) => (page === 0 ? [{ from: 0.42, to: 0.46 }] : [{ from: 0.21, to: 0.23 }, { from: 0.3, to: 0.9 }]));
+  near(turn.split, 0.44);
+  near(turn.revealTo, 0.44);
+});
+
+test("nextOccurrenceOf finds the time a bar is played next, not the last time through", async () => {
+  const { nextOccurrenceOf } = await loadPageTurn();
+  const timeline = playedOrder(1, 2, 3, 4, 5, 6, 1, 2, 7);
+  const first = fourAndFour[0];
+  assert.equal(nextOccurrenceOf(timeline, 5, first).startBeat, timeline[6].startBeat);
+  assert.equal(nextOccurrenceOf(timeline, 7, first), undefined);
+  assert.equal(nextOccurrenceOf(timeline, 4, first, { startBeat: 0, endBeat: timeline[4].endBeat }).startBeat, 0, "the loop starts over");
+  assert.equal(nextOccurrenceOf(timeline, 2, undefined), undefined);
 });
 
 test("planHalfPageTurn finds a bar inside a printed multi-bar rest", async () => {
