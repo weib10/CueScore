@@ -14,7 +14,7 @@ type PlayheadLineProps = {
 
 /** Leave a gap for each head the line crosses. Merge overlaps before making the mask for a chord. */
 function lineMask(stop: NoteStop) {
-  const intervals = stop.heads
+  const intervals = stop.glyphs
     .filter((head) => Math.abs(head.x - stop.x) <= head.width * .54)
     .map(({ y, height }) => ({ top: y - height * .56, bottom: y + height * .56 }))
     .sort((a, b) => a.top - b.top);
@@ -31,6 +31,12 @@ function lineMask(stop: NoteStop) {
     return `black ${from}, transparent ${from}, transparent ${to}, black ${to}`;
   });
   return `linear-gradient(to bottom, ${cuts.join(", ")})`;
+}
+
+/** A printed multi-rest stays lit while its thin line tracks the bars inside it. */
+function RestProgress({ playhead, progressAt }: PlayheadLineProps) {
+  const x = usePlayheadBeat(playhead, progressAt);
+  return <span className="playhead-line" style={{ left: `${Math.max(0, Math.min(1, x)) * 100}%` }} />;
 }
 
 export function PlayheadLine({ playhead, progressAt, noteStops, startBeat = 0, colorHeads }: PlayheadLineProps) {
@@ -50,15 +56,17 @@ export function PlayheadLine({ playhead, progressAt, noteStops, startBeat = 0, c
   const mask = lineMask(position);
   return (
     <span className="note-cursor" aria-hidden="true">
-      <span className="playhead-line" style={{ left: `${position.x * 100}%`, WebkitMaskImage: mask, maskImage: mask }} />
-      {colorHeads && position.heads.map(({ x, y, width, height, path }, index) => (
-        <svg key={index} viewBox="0 0 1 1" preserveAspectRatio="none" style={{
-          left: `${(x - width / 2) * 100}%`, top: `${(y - height / 2) * 100}%`,
-          width: `${width * 100}%`, height: `${height * 100}%`,
-        }}>
-          <path d={path} fillRule="evenodd" />
+      {(position.span ?? 1) > 1 ? <RestProgress playhead={playhead} progressAt={progressAt} /> : (
+        <span className="playhead-line" style={{ left: `${position.x * 100}%`, WebkitMaskImage: mask, maskImage: mask }} />
+      )}
+      {colorHeads && (
+        <svg viewBox="0 0 1 1" preserveAspectRatio="none">
+          {position.glyphs.map(({ x, y, width, height, path }, index) => (
+            <path key={index} d={path} fillRule="evenodd"
+              transform={`translate(${x - width / 2} ${y - height / 2}) scale(${width} ${height})`} />
+          ))}
         </svg>
-      ))}
+      )}
     </span>
   );
 }

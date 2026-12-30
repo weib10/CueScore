@@ -51,7 +51,7 @@ SURE, LIKELY = 0.60, 0.45
 MUSIC_NAMES = r"Leland|Bravura|Petaluma|Gonville|Gootville|Emmentaler|MScore|Feta|Chaconne|Opus|Leonardo|Maestro|Petrucci|Sonata|Engraver|Finale"
 
 
-def head_path(contours, box) -> str:
+def glyph_path(contours, box) -> str:
     """Keep all contours, including the holes of open noteheads."""
     left, bottom, right, top = box
     if right <= left or top <= bottom:
@@ -148,8 +148,8 @@ class Namer:
                 (name, score), sure = in_brackets(ems), True
             elif not sure and is_bracket(ems):
                 name, score, sure = "bracket", 1.0, True
-            if sure and name.startswith("head."):
-                self.paths[key] = head_path(contours, box)
+            if sure and name.startswith(("head.", "rest.")):
+                self.paths[key] = glyph_path(contours, box)
             self.known[key] = (name if sure else "", score, box)
         return self.known[key]
 
@@ -170,7 +170,7 @@ def read_page(page, namer: Namer) -> Page:
                     continue
                 s = span["size"]
                 out.signs.append(Sign(sign, x, y, s, (x + box[0] * s, y - box[3] * s, x + box[2] * s, y - box[1] * s), score, base, code,
-                                      head_path=namer.paths.get((fonts[name], gid, code), "")))
+                                      glyph_path=namer.paths.get((fonts[name], gid, code), "")))
         else:
             for code, gid, (x, y), b in span["chars"]:
                 glyphs[x, y] = (fonts.get(name), gid)
@@ -457,7 +457,7 @@ def outline_signs(page, out: Page) -> None:
         if any(i[0] == "re" for i in d["items"]):
             touches = any(min(abs(l.x0 - r.x0), abs(l.x0 - r.x1)) < 0.15 * ss and l.y0 - 0.6 * ss < (r.y0 + r.y1) / 2 < l.y1 + 0.6 * ss for l in upright)
             if len(d["items"]) == 1 and 1.05 < w < 1.6 and 0.4 < h < 0.7 and not touches:  # a block on a staff line: a whole or a half rest
-                out.signs.append(Sign("rest.block", r.x0, r.y1, 4 * ss, tuple(r), 1.0, "outline", 0))
+                out.signs.append(Sign("rest.block", r.x0, r.y1, 4 * ss, tuple(r), 1.0, "outline", 0, glyph_path="M0 0L1 0L1 1L0 1Z"))
                 gone.append(tuple(r))
             continue
         contours: list[list[tuple[float, float]]] = []
@@ -488,7 +488,7 @@ def outline_signs(page, out: Page) -> None:
         x, y = locate(name, (r.x0, -r.y1, r.x1, -r.y0))
         size = 4 * ss * (h / 1.1 if name.startswith("head.") else 1)
         out.signs.append(Sign(name, r.x0 if name.startswith("head.") else x, (r.y0 + r.y1) / 2 if name.startswith("head.") else -y, size, tuple(r), score, "outline", 0,
-                              head_path=head_path(ems, (0, 0, r.width / ss, r.height / ss)) if name.startswith("head.") else ""))
+                              glyph_path=glyph_path(ems, (0, 0, r.width / ss, r.height / ss)) if name.startswith(("head.", "rest.")) else ""))
         gone.append(tuple(r))
     # the holes of a sharp or a natural are shapes of their own to the page reader
     out.shapes = [s for s in out.shapes if not any(g[0] - 0.2 <= s.box[0] and s.box[2] <= g[2] + 0.2 and g[1] - 0.2 <= s.box[1] and s.box[3] <= g[3] + 0.2 for g in gone)]

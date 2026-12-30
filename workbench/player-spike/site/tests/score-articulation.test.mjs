@@ -16,18 +16,32 @@ const again = '<barline location="right"><repeat direction="backward"/></barline
 
 test("PDF positions match written chords regardless of order, skip graces and reject edited notes", () => {
   const head = (pitch) => ({ pitch, voice: "1", alter: 0, duration: 1, x: .2, y: .5, width: .1, height: .1, path: "M0 0L1 0L1 1Z" });
-  const noteStops = [{ beat: 0, x: .2, heads: [head("E4"), head("C4")] }, { beat: 1, x: .7, heads: [] }];
+  const noteStops = [{ beat: 0, x: .2, glyphs: [head("E4"), head("C4")] }, { beat: 1, x: .7, glyphs: [{ ...head(null), x: .7, duration: 3 }] }];
   const measureMap = { source: "pdf-vector-v1", measures: [{ sequenceIndex: 0, pageIndex: 0,
     rect: { x: 0, y: 0, width: 1, height: 1 }, noteStops }] };
   const positions = (pitch) => perform([bar + note("D", 0, "<grace/>") + note(pitch, 4) + note("E", 4, "<chord/>") + rest(12)],
     { measureMap }).measureRects[0].noteStops;
   assert.deepEqual(positions("C"), noteStops);
   assert.equal(positions("G"), undefined);
+  noteStops[1].glyphs[0].duration = 2;
+  assert.equal(positions("C"), undefined, "a changed rest must not light up");
+  noteStops[1].glyphs[0].duration = 3;
   noteStops[1].x = .1;
   assert.equal(positions("C"), undefined);
   noteStops[1].x = .7;
-  noteStops[0].heads[0].voice = "2";
+  noteStops[0].glyphs[0].voice = "2";
   assert.equal(positions("C"), undefined);
+});
+
+test("a printed multi-rest stays lit only if all its hidden bars still match", () => {
+  const measureMap = { source: "pdf-vector-v1", measures: [0, 1].map((sequenceIndex) => ({
+    sequenceIndex, pageIndex: 0, rect: { x: 0, y: 0, width: 1, height: 1 },
+    noteStops: [{ beat: 0, x: .5, span: 2, glyphs: [{ pitch: null, voice: "1", alter: 0,
+      duration: 4, x: .5, y: .5, width: .6, height: .1, path: "M0 0L1 0L1 1L0 1Z" }] }],
+  })) };
+  const positions = (last) => perform([bar + rest(16), last], { measureMap }).measureRects[0].noteStops;
+  assert.equal(positions(rest(16))[0].span, 2);
+  assert.equal(positions(note("C", 16)), undefined);
 });
 
 const lengths = (data) => data.partEvents.map(({ durationBeats }) => near(durationBeats));

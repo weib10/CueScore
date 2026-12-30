@@ -751,22 +751,22 @@ function markChord(chord: ParsedNote[], marks: Set<string>): void {
 }
 
 type PrintedStops = NonNullable<OmrMeasureMap["measures"][number]["noteStops"]>;
-type WrittenHead = Pick<PrintedStops[number]["heads"][number], "voice" | "pitch" | "alter" | "duration">;
+type WrittenGlyph = Pick<PrintedStops[number]["glyphs"][number], "voice" | "pitch" | "alter" | "duration">;
 
 /** Compare the written notes before repeats, transposition, ties and swing change playback. */
-function matchingStops(stops: PrintedStops, written: Map<number, WrittenHead[]>, duration: number) {
+function matchingStops(stops: PrintedStops, written: Map<number, WrittenGlyph[]>, duration: number) {
   if (!Array.isArray(stops) || !stops.length || stops.length !== written.size) return;
   let lastX = -1;
   let lastBeat = -1;
   const unit = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
   for (const stop of stops) {
     if (!stop) return;
-    const { beat, x, heads } = stop;
+    const { beat, x, glyphs } = stop;
     if (!unit(x) || x <= lastX || !Number.isFinite(beat) || beat < 0 || beat >= duration || beat <= lastBeat) return;
     const notes = written.get(Math.round(beat * 1e6));
-    if (!notes || !Array.isArray(heads) || notes.length !== heads.length) return;
+    if (!notes || !Array.isArray(glyphs) || notes.length !== glyphs.length) return;
     const unmatched = notes.slice();
-    for (const h of heads) {
+    for (const h of glyphs) {
       if (!h || !unit(h.x) || !Number.isFinite(h.y) || !unit(h.width) || !unit(h.height) || !h.width || !h.height
         || typeof h.path !== "string" || !/^M[MLZ0-9. ,+-]+Z$/.test(h.path)) return;
       const i = unmatched.findIndex((n) => h.pitch === n.pitch && h.voice === n.voice && h.alter === n.alter
@@ -897,7 +897,7 @@ function parsePart(
     const barAlters = new Map<string, number>();
     const slotQuarterByOnset = new Map<number, number>();
     const stops = map?.measures[sequenceIndex]?.noteStops;
-    const written = stops ? new Map<number, WrittenHead[]>() : undefined;
+    const written = stops ? new Map<number, WrittenGlyph[]>() : undefined;
     const onsetMetaByKey = new Map<number, MeasureOnset>();
     const graceCountByKey = new Map<number, number>();
     const midHeaderPadByKey = new Map<number, number>();
@@ -1310,6 +1310,7 @@ function parsePart(
           pitch: childText(pitchEl, "step") + childText(pitchEl, "octave"),
           voice, duration, alter: finiteNumber(childText(pitchEl, "alter"), 0),
         });
+        if (isRest) group.push({ pitch: null, voice, duration, alter: 0 });
         written.set(slotKey, group);
       }
       const slurPrefix = `${voice}:${staff}:`;
@@ -1692,7 +1693,8 @@ export function attachMeasureIdentities(
       }
       if (oneRectPerMeasure && current && isSameMappedRect(current, source)) {
         current.printedMeasureIds.push(measure.printedMeasureId);
-        delete current.noteStops;
+        const span = current.noteStops?.[0]?.span;
+        if (!span || measure.noteStops?.[0]?.span !== span) delete current.noteStops;
         current.beatCurve = undefined;
         continue;
       }
@@ -1710,6 +1712,10 @@ export function attachMeasureIdentities(
       current.printedMeasureIds.push(measure.printedMeasureId);
       current.beatCurve = undefined;
     }
+  }
+  for (const group of groups) {
+    const span = group.noteStops?.[0]?.span;
+    if (span && group.printedMeasureIds.length !== span) delete group.noteStops;
   }
   return groups;
 }

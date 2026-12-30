@@ -202,7 +202,7 @@ class LineReader:
         staff, ss = self.staff, self.ss
         for s in self.of("rest."):
             s.used = "rest"
-            event = Event("rest", s.cx, s.box[0], s.box[2], y=s.cy, y0=s.box[1], y1=s.box[3], small=self.is_small(s))
+            event = Event("rest", s.cx, s.box[0], s.box[2], rest_sign=s, y=s.cy, y0=s.box[1], y1=s.box[3], small=self.is_small(s))
             if s.name == "rest.block":  # a whole rest hangs from a line, a half rest sits on one; outside the staff the lines go on
                 hangs, sits = (abs((y - staff.top) / ss - round((y - staff.top) / ss)) < 0.2 for y in (s.box[1], s.box[3]))
                 for line in staff.page.lines:  # moved aside for another voice or a cue, it brings a little line of its own
@@ -324,6 +324,12 @@ class LineReader:
                     bar.issues.append("no bar line at the end of the line")
                 if rests:
                     bar.rest = rests[0]
+                    for shape in staff.page.shapes:
+                        x0, y0, x1, y1 = shape.box
+                        if shape.used == "long rest" and (x0, x1) == bar.rest and abs((y0 + y1)/2 - staff.mid) < staff.ss:
+                            bar.long_rest_sign = Sign("rest.long", x0, y0, staff.ss, shape.box, 1, "outline", 0,
+                                                      glyph_path="M0 0L1 0L1 1L0 1Z")
+                            break
                     if events:
                         bar.issues.append("notes inside a long rest")
                 bars.append(bar)
@@ -518,6 +524,8 @@ class LineReader:
             length = int("".join(s.name[-1] for s in group))
             if length > LONGEST_REST:
                 bar.issues.append(f"a rest of {length} bars?")
+            if not bar.rest and len(bar.events) == 1:
+                bar.long_rest_sign = bar.events[0].rest_sign
             bar.count, bar.events = length if length <= LONGEST_REST else 1, []
             for s in group:
                 s.used = "rest length"

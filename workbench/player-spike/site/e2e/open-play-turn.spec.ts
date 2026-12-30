@@ -111,10 +111,10 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
     const response = await route.fetch();
     const map = await response.json();
     map.source = "pdf-vector-v1";
-    map.noteGeometryVersion = 1;
+    map.noteGeometryVersion = 2;
     map.measures[0].noteStops = ["D4", "E4", "F4", "G4"].map((pitch, beat) => {
       const x = (25 + beat * (190 - 40) / 4) / 190;
-      return { beat, x, heads: [{
+      return { beat, x, glyphs: [{
         pitch, voice: "1", duration: 1, alter: 0, x, y: (30 + 14 * (beat + 1)) / 116,
         width: 14 / 190, height: 10 / 116, path: "M0 .5L.15 .15L.5 0L.85 .15L1 .5L.85 .85L.5 1L.15 .85Z",
       }] };
@@ -127,6 +127,7 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
   const head = cursor.locator("svg");
   await expect(head).toBeVisible();
   await expect(head.locator("path")).toHaveAttribute("fill-rule", "evenodd");
+  await expect(head.locator("path")).toHaveCSS("stroke", "none");
   await expect(line).not.toHaveCSS("mask-image", "none");
   const center = async () => line.evaluate((el) => {
     const box = el.getBoundingClientRect();

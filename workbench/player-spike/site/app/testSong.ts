@@ -66,7 +66,8 @@ export type MeasureRect = {
   noteStops?: Array<{
     beat: number;
     x: number;
-    heads: Array<{ x: number; y: number; width: number; height: number; path: string }>;
+    span?: number;
+    glyphs: Array<{ x: number; y: number; width: number; height: number; path: string }>;
   }>;
 };
 

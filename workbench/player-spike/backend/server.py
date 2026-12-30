@@ -5205,7 +5205,7 @@ def map_with_note_geometry(path: Path) -> dict | None:
     """Only add positions where the freshly read page and saved bar still agree."""
     try:
         saved = json.loads(path.read_bytes())
-        if saved.get("source") != "pdf-vector-v1" or saved.get("noteGeometryVersion"):
+        if saved.get("source") != "pdf-vector-v1" or saved.get("noteGeometryVersion") == 2:
             return None
         python = pdf_reader_python()
         pdf = path.with_name("clarinet3-original.pdf")
@@ -5216,6 +5216,7 @@ def map_with_note_geometry(path: Path) -> dict | None:
         if saved["pages"] != fresh["pages"] or len(saved["measures"]) != len(fresh["measures"]):
             return None
         for before, after in zip(saved["measures"], fresh["measures"]):
+            before.pop("noteStops", None)
             if all(before[key] == after[key] for key in ("sequenceIndex", "pageIndex", "rect")) and after.get("noteStops"):
                 before["noteStops"] = after["noteStops"]
         return saved

@@ -7,8 +7,9 @@ export type OmrMeasureMap = {
     noteStops?: Array<{
       beat: number;
       x: number;
-      heads: Array<{
-        pitch: string; voice: string; alter: number; duration: number;
+      span?: number;
+      glyphs: Array<{
+        pitch: string | null; voice: string; alter: number; duration: number;
         x: number; y: number; width: number; height: number; path: string;
       }>;
     }>;

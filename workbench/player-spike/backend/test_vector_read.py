@@ -126,6 +126,11 @@ class NotesTest(Reading):
         score = self.read(sheet(10))
         self.assertEqual([(b.number, b.count) for b in score.bars], [(1, 8), (9, 1), (10, 1)])
         self.assertEqual(score.doubtful, [])
+        from vector_read.boxes import measure_map
+        for measure in measure_map(score)["measures"][:8]:
+            stop, = measure["noteStops"]
+            self.assertEqual(stop["span"], 8)
+            self.assertIsNone(stop["glyphs"][0]["pitch"])
         score = self.read(sheet(11))
         self.assertEqual([b.issues for b in score.bars], [[], [], ["the page says bar 11, counted 10"]])
 
@@ -630,10 +635,11 @@ class ImportTest(Reading):
         bars = measure_map(score)["measures"]
         stops = bars[0]["noteStops"]
         self.assertEqual([s["beat"] for s in stops], [0, 1, 2, 3])
-        self.assertEqual(stops[2]["heads"], [])
-        head = stops[0]["heads"][0]
+        self.assertIsNone(stops[2]["glyphs"][0]["pitch"])
+        self.assertTrue(stops[2]["glyphs"][0]["path"].startswith("M"))
+        head = stops[0]["glyphs"][0]
         self.assertEqual(head["path"].count("M"), 1)
-        self.assertEqual(bars[1]["noteStops"][-1]["heads"][0]["path"].count("M"), 2)
+        self.assertEqual(bars[1]["noteStops"][-1]["glyphs"][0]["path"].count("M"), 2)
         page = score.pages[0]
         rect = bars[0]["rect"]
         sign = score.bars[0].events[0].heads[0].sign

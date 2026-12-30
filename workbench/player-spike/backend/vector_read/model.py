@@ -29,7 +29,7 @@ class Sign:
     font: str
     code: int
     used: str = ""
-    head_path: str = ""  # SVG in a unit square, y down, even-odd fill
+    glyph_path: str = ""  # SVG in a unit square, y down, even-odd fill
 
     @property
     def cx(self) -> float:
@@ -203,6 +203,7 @@ class Event:
     y0: float = 0.0
     y1: float = 0.0
     bar: "Bar | None" = None
+    rest_sign: Sign | None = None
 
     @property
     def written(self) -> F:
@@ -261,6 +262,7 @@ class Bar:
     notes: list[str] = field(default_factory=list)  # worth telling, but nothing is wrong
     first_on_line: bool = False
     head: float | None = None  # where its new key or time signature begins, when that stands in front of the bar line
+    long_rest_sign: Sign | None = None
     rest: tuple[float, float] | None = None  # the thick bar of a long rest
     simile: bool = False  # the sign that says: play the bar before once more
     tuplets: list[tuple[int, list]] = field(default_factory=list)

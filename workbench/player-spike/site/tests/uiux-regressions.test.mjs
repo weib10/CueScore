@@ -381,12 +381,12 @@ test("4b. the frames of one measure draw only what shows the playhead; the playe
   assert.match(text("now-copy"), /第 2 小節/);
 });
 
-test("the cursor groups simultaneous heads at local onsets and clears them on rests", async () => {
+test("the cursor groups simultaneous heads at local onsets and highlights the following rest", async () => {
   const head = { x: .2, y: .3, width: .06, height: .1, path: "M0 0L1 0L1 1Z" };
   const noteStops = [
-    { beat: 0, x: .2, heads: [head, { ...head, y: .6 }] },
-    { beat: 1.5, x: .45, heads: [] },
-    { beat: 2, x: .6, heads: [{ ...head, x: .6 }] },
+    { beat: 0, x: .2, glyphs: [head, { ...head, y: .6 }] },
+    { beat: 1.5, x: .45, glyphs: [{ ...head, x: .45, path: "M0 0L1 0L1 .5L0 .5Z" }] },
+    { beat: 2, x: .6, glyphs: [{ ...head, x: .6 }] },
   ];
   const data = {
     ...twoBarScore,
@@ -403,7 +403,7 @@ test("the cursor groups simultaneous heads at local onsets and clears them on re
   assert.deepEqual(seek(2), ["50%", 0], "old map still sweeps");
   assert.deepEqual(seek(4), ["20%", 2]);
   assert.deepEqual(seek(5.49), ["20%", 2], "holds until the rest");
-  assert.deepEqual(seek(5.5), ["45%", 0]);
+  assert.deepEqual(seek(5.5), ["45%", 1]);
   assert.deepEqual(seek(6), ["60%", 1]);
   assert.deepEqual(seek(4), ["20%", 2], "jumping back selects both heads again");
 });

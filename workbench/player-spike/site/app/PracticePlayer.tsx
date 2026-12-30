@@ -1450,7 +1450,7 @@ export function PracticePlayer({
                 currentMeasureId={currentOccurrence.printedMeasureId}
                 playheadLine={(
                   <PlayheadLine playhead={playhead} progressAt={measureProgressAt}
-                    noteStops={rectStartIndex === rectEndIndex ? currentRect?.noteStops : undefined}
+                    noteStops={currentRect?.noteStops}
                     startBeat={rectStartBeat} colorHeads={colorHeads} />
                 )}
                 displayMode={displayMode}
