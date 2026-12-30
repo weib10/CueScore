@@ -132,3 +132,78 @@ test("computeHorizontalFollowTarget scrolls sideways only when a zoomed bar near
   // Non-scrollable -> null
   assert.equal(computeHorizontalFollowTarget({ ...base, maxScrollLeft: 0, boxLeft: 400, boxRight: 520 }), null);
 });
+
+/** One bar per system, `tops` as page fractions; ids run on from `first`. */
+const pageOf = (pageIndex, first, tops, height = 0.1) => tops.map((y, index) => bar(`m${first + index}`, pageIndex, 0.1, y, 0.8, height));
+const playedOrder = (...numbers) => numbers.map((number, index) => ({
+  occurrenceId: `o${index}`, printedMeasureId: `m${number}`, printedNumber: number, startBeat: index * 4, endBeat: index * 4 + 4, pass: 1,
+}));
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+const fourAndFour = [...pageOf(0, 1, [0.1, 0.3, 0.5, 0.7]), ...pageOf(1, 5, [0.1, 0.3, 0.5, 0.7])];
+
+test("planHalfPageTurn shows the next page from the second-to-last system on, split in the white space", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const timeline = playedOrder(1, 2, 3, 4, 5, 6, 7, 8);
+  const plan = (currentIndex) => planHalfPageTurn({ timeline, measures: fourAndFour, currentIndex });
+  assert.equal(plan(0), null);
+  assert.equal(plan(1), null);
+  for (const index of [2, 3]) {
+    assert.equal(plan(index).pageIndex, 1);
+    near(plan(index).split, 0.45);
+    near(plan(index).revealTo, 0.45);
+  }
+  assert.equal(plan(4), null, "at the top of the next page");
+  assert.equal(plan(6), null, "nothing follows the last page");
+});
+
+test("planHalfPageTurn turns whole when a page has three systems, no boxes, or the way leads to a page's lower half", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const three = [...pageOf(0, 1, [0.1, 0.4, 0.7]), ...pageOf(1, 4, [0.1, 0.3])];
+  assert.equal(planHalfPageTurn({ timeline: playedOrder(1, 2, 3, 4, 5), measures: three, currentIndex: 2 }), null);
+  assert.equal(planHalfPageTurn({ timeline: playedOrder(1, 2, 3, 4, 5), measures: [], currentIndex: 2 }), null);
+  assert.equal(planHalfPageTurn({ timeline: [], measures: fourAndFour, currentIndex: 0 }), null);
+  assert.equal(planHalfPageTurn({ timeline: playedOrder(5, 6, 7, 8, 4), measures: fourAndFour, currentIndex: 3 }), null);
+});
+
+test("planHalfPageTurn follows the played order: a repeat to an earlier page, and one back to the top of this page", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const back = playedOrder(1, 2, 3, 4, 5, 6, 7, 8, 1, 2);
+  assert.equal(planHalfPageTurn({ timeline: back, measures: fourAndFour, currentIndex: 7 }).pageIndex, 0);
+  const samePage = playedOrder(1, 2, 3, 4, 1, 2, 3, 4, 5);
+  assert.equal(planHalfPageTurn({ timeline: samePage, measures: fourAndFour, currentIndex: 3 }), null, "the top of this page comes next");
+  assert.equal(planHalfPageTurn({ timeline: samePage, measures: fourAndFour, currentIndex: 7 }).pageIndex, 1, "the second time through");
+  const lastLines = playedOrder(1, 2, 3, 4, 3, 4, 5);
+  assert.equal(planHalfPageTurn({ timeline: lastLines, measures: fourAndFour, currentIndex: 3 }).pageIndex, 1, "a repeat inside the last two systems");
+});
+
+test("planHalfPageTurn follows an A-B loop", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const timeline = playedOrder(1, 2, 3, 4, 5, 6, 7, 8);
+  const plan = (currentIndex, startBeat, endBeat) => planHalfPageTurn({ timeline, measures: fourAndFour, currentIndex, loop: { startBeat, endBeat } });
+  assert.equal(plan(3, 0, 16), null, "the loop goes back to the top of this page");
+  assert.equal(plan(3, 8, 16), null, "the loop never leaves the last two systems");
+  assert.equal(plan(3, 8, 24).pageIndex, 1);
+  assert.equal(plan(7, 4, 32).pageIndex, 0, "the loop starts on the page before");
+});
+
+test("planHalfPageTurn never cuts through a system of the upcoming page", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const plan = (tops) => planHalfPageTurn({
+    timeline: playedOrder(1, 2, 3, 4, 5), measures: [...pageOf(0, 1, [0.1, 0.3, 0.5, 0.7]), ...pageOf(1, 5, tops)], currentIndex: 2,
+  });
+  // Its gap is a little lower: the split moves to it.
+  near(plan([0.12, 0.32, 0.52, 0.72]).split, 0.47);
+  near(plan([0.12, 0.32, 0.52, 0.72]).revealTo, 0.47);
+  // A system lies across the split: the page is drawn down to the gap above that system.
+  near(plan([0.2, 0.4, 0.6, 0.8]).split, 0.45);
+  near(plan([0.2, 0.4, 0.6, 0.8]).revealTo, 0.35);
+  // A short last page.
+  near(plan([0.1, 0.25]).revealTo, 0.45);
+  assert.equal(plan([0.42, 0.6, 0.8]), null, "not even its first system fits");
+});
+
+test("planHalfPageTurn finds a bar inside a printed multi-bar rest", async () => {
+  const { planHalfPageTurn } = await loadPageTurn();
+  const measures = fourAndFour.map((measure) => (measure.printedMeasureId === "m4" ? { ...measure, printedMeasureIds: ["m4", "m41", "m42"] } : measure));
+  assert.equal(planHalfPageTurn({ timeline: playedOrder(3, 4, 41, 42, 5), measures, currentIndex: 2 }).pageIndex, 1);
+});

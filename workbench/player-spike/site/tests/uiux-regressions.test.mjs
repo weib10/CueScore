@@ -173,6 +173,7 @@ async function mountPracticePlayer(props, { stored = {} } = {}) {
     ["./IndependentMetronome", syntheticModule(context, { IndependentMetronome: function FakeIndependentMetronome() {} })],
     ["./metronome", await compileTsModule(new URL("../app/metronome.ts", import.meta.url), "metronome.ts", context)],
     ["./PdfScore", syntheticModule(context, { PdfScore: function FakePdfScore() {} })],
+    ["./pageTurn", await compilePageTurn(context)],
     ["./RecognizedScore", syntheticModule(context, { RecognizedScore: function FakeRecognizedScore() {} })],
     ["./practiceStatus", practiceStatusModule],
     ["./TotalScoreReview", syntheticModule(context, { TotalScoreReview: totalScoreType })],
@@ -1068,6 +1069,7 @@ test("14. TotalScoreReview closes on backdrop click and turns pages with ArrowRi
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["./PdfScore", syntheticModule(context, { PdfScore: pdfType })],
+    ["./pageTurn", await compilePageTurn(context)],
   ]);
   const totalMod = await compileTsModule(totalScoreSourceUrl, "TotalScoreReview.tsx", context, {
     static: (specifier) => modules.get(specifier),

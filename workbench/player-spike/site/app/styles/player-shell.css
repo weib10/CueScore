@@ -75,6 +75,13 @@
 .score-toolbar .page-turn-bar { grid-template-columns: minmax(0, 1fr) auto auto; }
 .score-toolbar:has(.pager-host:not(:empty)):not(:has(.dev-boxes-toggle)) > :is(div:first-child, .score-toolbar-controls) { flex: 1 1 0; min-width: max-content; }
 .score-toolbar:has(.pager-host:not(:empty)) > .score-toolbar-controls { justify-content: flex-end; }
+/* Without room for the whole switch it is a short toggle button, so the toolbar keeps to one row; the title gives way before it wraps. */
+@media (width < 1250px) {
+  .score-toolbar .half-turn-switch { min-height: 40px; padding: 0 8px; }
+  .score-toolbar .half-turn-switch :is(.half-turn-long, .theme-switch-track) { display: none; }
+  .score-toolbar .half-turn-switch[aria-checked="true"] { border-color: var(--dark-selected-border, var(--teal)); background: var(--mint); color: var(--teal-dark); }
+  .score-toolbar:has(.pager-host:not(:empty)):has(.half-turn-switch):not(:has(.dev-boxes-toggle)) > div:first-child { min-width: 48px; }
+}
 .score-toolbar strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .score-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .eyebrow { color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .12em; }

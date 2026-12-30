@@ -1,8 +1,8 @@
 /**
- * Pure helpers for manual page turning, touch swipe detection, and continuous-mode
+ * Pure helpers for manual page turning, touch swipe detection, half-page look-ahead, and continuous-mode
  * system-aware auto-follow. No React or DOM globals so every rule can be unit-tested directly.
  */
-import type { MeasureRect } from "./testSong";
+import type { MeasureOccurrence, MeasureRect } from "./testSong";
 
 export type PageTurnCommand = {
   seq: number;
@@ -238,4 +238,84 @@ export function computeHorizontalFollowTarget(params: {
   const wanted = currentScrollLeft + relLeft - (viewWidth - boxWidth) / 2;
   const clamped = Math.min(Math.max(0, wanted), Math.max(0, maxScrollLeft));
   return Math.abs(clamped - currentScrollLeft) < 1 ? null : clamped;
+}
+
+/** The upper part of `pageIndex` shown over the upper part of the page being played. */
+export type HalfPageTurn = {
+  pageIndex: number;
+  /** Where the current page takes over again (0..1 of the page height), in the white space above its second-to-last system. */
+  split: number;
+  /** How far down the upcoming page is drawn (<= split), in white space of its own; from there to `split` stays blank. */
+  revealTo: number;
+};
+
+/** A page with this many systems or fewer turns whole: half of it would show too little of either page. */
+export const HALF_TURN_MAX_WHOLE_SYSTEMS = 3;
+/** How far the split may move from the middle of its gap, as a share of the gap, to meet a gap of the upcoming page. */
+const HALF_TURN_GAP_SLACK = 0.25;
+
+/**
+ * Whether the upcoming page can already show above the last two systems of the current one, and where to split.
+ * It follows the order the measures are played in (repeats, D.S., A-B loop), and only turns when playback stays
+ * in those two systems until it leaves the page: a repeat back to the top of this page still needs that top.
+ */
+export function planHalfPageTurn({ timeline, measures, currentIndex, loop }: {
+  timeline: ReadonlyArray<MeasureOccurrence>;
+  measures: ReadonlyArray<MeasureRect>;
+  currentIndex: number;
+  loop?: { startBeat: number; endBeat: number } | null;
+}): HalfPageTurn | null {
+  const rectAt = (index: number) => {
+    const id = timeline[index]?.printedMeasureId;
+    return id === undefined ? undefined : measures.find((measure) => measureIdsOf(measure).includes(id));
+  };
+  const current = rectAt(currentIndex);
+  if (!current) return null;
+  const systems = groupMeasuresIntoSystems(measures, current.pageIndex);
+  if (systems.length <= HALF_TURN_MAX_WHOLE_SYSTEMS) return null;
+  const lastTwo = systems.slice(-2);
+  const inLastTwo = (measure: MeasureRect) => (
+    lastTwo.some((system) => system.measureIds.includes(measure.printedMeasureId))
+  );
+  if (!inLastTwo(current)) return null;
+
+  let target: MeasureRect | undefined;
+  let index = currentIndex;
+  // Each occurrence at most once: a loop that never leaves these systems ends the search.
+  for (let step = 0; step < timeline.length && !target; step += 1) {
+    index += 1;
+    if (loop && (index >= timeline.length || timeline[index].startBeat >= loop.endBeat - 1e-6)) {
+      index = timeline.findIndex((item) => loop.startBeat >= item.startBeat && loop.startBeat < item.endBeat);
+    }
+    if (index < 0 || index >= timeline.length) return null;
+    const next = rectAt(index);
+    if (!next) continue;
+    if (next.pageIndex !== current.pageIndex) target = next;
+    else if (!inLastTwo(next)) return null;
+  }
+  if (!target) return null;
+
+  const upcoming = groupMeasuresIntoSystems(measures, target.pageIndex);
+  const targetId = target.printedMeasureId;
+  const targetSystem = upcoming.findIndex((system) => system.measureIds.includes(targetId));
+  if (targetSystem < 0) return null;
+  const inUpperHalf = target.rect.y + target.rect.height <= 0.5 || targetSystem < upcoming.length / 2;
+  if (!inUpperHalf) return null;
+
+  const gapTop = systems[systems.length - 3].bottom;
+  const gapBottom = lastTwo[0].top;
+  const middle = (gapTop + gapBottom) / 2;
+  const slack = Math.max(0, gapBottom - gapTop) * HALF_TURN_GAP_SLACK;
+  // The white space under each system from the target's on; under the last one it runs to the foot of the page.
+  const cuts = upcoming.slice(targetSystem, -1).map((system, offset) => (
+    (system.bottom + upcoming[targetSystem + offset + 1].top) / 2
+  ));
+  const aligned = cuts.filter((cut) => Math.abs(cut - middle) <= slack)
+    .sort((left, right) => Math.abs(left - middle) - Math.abs(right - middle))[0];
+  if (aligned !== undefined) return { pageIndex: target.pageIndex, split: aligned, revealTo: aligned };
+  const last = upcoming[upcoming.length - 1];
+  const lastMargin = (last.bottom - last.top) / 2;
+  if (last.bottom + lastMargin <= middle) return { pageIndex: target.pageIndex, split: middle, revealTo: middle };
+  const revealTo = cuts.filter((cut) => cut < middle).pop();
+  return revealTo === undefined ? null : { pageIndex: target.pageIndex, split: middle, revealTo };
 }

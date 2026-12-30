@@ -14,6 +14,8 @@ type ScoreViewMenuProps = {
   /** Closes the menu: 完成 and Escape give the focus back to the 譜面 button, a tap beside the menu does not. */
   onClose: (refocus: boolean) => void;
   colorSwitch?: ReactNode;
+  /** The half-page look-ahead switch; given only in whole-page mode on a score of several pages. */
+  halfTurnSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -35,6 +37,7 @@ export function ScoreViewMenu({
   onZoomChange,
   onClose,
   colorSwitch,
+  halfTurnSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreViewMenuProps) {
@@ -69,10 +72,11 @@ export function ScoreViewMenu({
                 ))}
               </div>
             </div>
-            {colorSwitch && (
+            {(colorSwitch || halfTurnSwitch) && (
               <div className="popover-row">
                 <span className="popover-label">播放</span>
                 {colorSwitch}
+                {halfTurnSwitch}
               </div>
             )}
             {onMeasureBoxesChange && (

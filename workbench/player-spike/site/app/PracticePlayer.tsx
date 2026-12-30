@@ -25,7 +25,7 @@ import {
 import { IndependentMetronomeAudio, scoreMetronomePattern, type MetronomeSettings } from "./metronome";
 import { MixCard } from "./MixCard";
 import { PdfScore } from "./PdfScore";
-import type { PageTurnCommand } from "./pageTurn";
+import { planHalfPageTurn, type PageTurnCommand } from "./pageTurn";
 import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
@@ -177,6 +177,12 @@ const metronomeSoundKey = "independent-metronome-sound";
 const colorHeadsKey = "cuescore:color-noteheads";
 function readColorHeads(): boolean {
   try { return localStorage.getItem(colorHeadsKey) !== "off"; } catch { return true; }
+}
+
+/** localStorage key for the half-page look-ahead on this device, for every song: "0" is off, anything else on. */
+const halfPageTurnKey = "score-half-page-turn";
+function readHalfPageTurn(): boolean {
+  try { return localStorage.getItem(halfPageTurnKey) !== "0"; } catch { return true; }
 }
 
 /** localStorage key for the clarinet sound chosen on this device, for every song. */
@@ -344,6 +350,7 @@ export function PracticePlayer({
   const [openPopover, setOpenPopover] = useState<"score" | "tempo" | null>(null);
   const [savedZoom, setSavedZoom] = useState<ScoreZoom>(readStoredZoom);
   const [colorHeads, setColorHeads] = useState(readColorHeads);
+  const [halfPageTurnOn, setHalfPageTurnOn] = useState(readHalfPageTurn);
   const [scoreView, setScoreView] = useState<"real" | "recognized">("real");
   // Developer mode: draw every measure rectangle on the original score.
   const [devBoxesOn, setDevBoxesOn] = useState(false);
@@ -461,8 +468,28 @@ export function PracticePlayer({
       音符變色<span className="theme-switch-track" aria-hidden="true" />
     </button>
   ) : null;
+  // Only page images can lie over each other; the pdf.js fallback turns whole pages.
+  const halfTurnOffered = !recognizedShown && displayMode === "page" && (song.pageUrls?.length ?? 0) > 1;
+  const halfTurnSwitch = halfTurnOffered ? (
+    <button type="button" role="switch" className="theme-switch half-turn-switch" aria-checked={halfPageTurnOn}
+      aria-label="半頁預翻" title="播放到最後兩行時，上半頁先換成下一頁"
+      onClick={() => {
+        setHalfPageTurnOn(!halfPageTurnOn);
+        try { localStorage.setItem(halfPageTurnKey, halfPageTurnOn ? "0" : "1"); } catch { /* Keep this session's choice. */ }
+      }}>
+      <span>半頁<span className="half-turn-long">預翻</span></span><span className="theme-switch-track" aria-hidden="true" />
+    </button>
+  ) : null;
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
+  const halfPageTurn = useMemo(() => (
+    halfTurnOffered && halfPageTurnOn && localPlaying
+      ? planHalfPageTurn({
+        timeline, measures: measureRects, currentIndex: currentOccurrenceIndex,
+        loop: loopStart !== null && loopEnd !== null ? { startBeat: loopStart, endBeat: loopEnd } : null,
+      })
+      : null
+  ), [halfTurnOffered, halfPageTurnOn, localPlaying, timeline, measureRects, currentOccurrenceIndex, loopStart, loopEnd]);
   const currentRect = measureRects.find((measure) => (
     (measure.printedMeasureIds ?? [measure.printedMeasureId]).includes(currentOccurrence.printedMeasureId)
   ));
@@ -1411,6 +1438,7 @@ export function PracticePlayer({
                 onZoomChange={changeScoreZoom}
                 onClose={closePopover}
                 colorSwitch={colorSwitch}
+                halfTurnSwitch={halfTurnSwitch}
                 {...measureBoxesProps}
               />
             )}
@@ -1432,6 +1460,7 @@ export function PracticePlayer({
             onScoreViewChange={setScoreView}
             onDisplayModeChange={changeDisplayMode}
             colorSwitch={colorSwitch}
+            halfTurnSwitch={halfTurnSwitch}
             {...measureBoxesProps}
           />
           {!touchLayout && independentMetronome && <div className="metronome-dock">{independentMetronome}</div>}
@@ -1483,6 +1512,7 @@ export function PracticePlayer({
                   isPlaying={localPlaying}
                   followRevision={followRevision}
                   pageTurnCommand={pageTurnCommand}
+                  halfPageTurn={halfPageTurn}
                 />
               )}
             </div>
@@ -1639,6 +1669,7 @@ export function PracticePlayer({
               onScoreViewChange={setScoreView}
               onDisplayModeChange={changeDisplayMode}
               colorSwitch={colorSwitch}
+              halfTurnSwitch={halfTurnSwitch}
               {...measureBoxesProps}
             />
           </div>

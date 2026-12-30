@@ -5,7 +5,7 @@ import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
 import { phon } from "./loudness.mjs";
-import { linkPlayerParts } from "./playerParts.mjs";
+import { compilePageTurn, linkPlayerParts } from "./playerParts.mjs";
 
 const audioEngineSourceUrl = new URL("../app/audioEngine.ts", import.meta.url);
 const scoreSyncSourceUrl = new URL("../app/scoreSync.ts", import.meta.url);
@@ -358,6 +358,7 @@ async function createPlayerSession(harness, audioNamespace) {
     ["./IndependentMetronome", syntheticModule(harness.context, { IndependentMetronome: function FakeMetronome() {} })],
     ["./metronome", metronomeModule],
     ["./PdfScore", syntheticModule(harness.context, { PdfScore: function FakePdfScore() {} })],
+    ["./pageTurn", await compilePageTurn(harness.context)],
     ["./RecognizedScore", syntheticModule(harness.context, { RecognizedScore: function FakeRecognizedScore() {} })],
     ["./practiceStatus", practiceStatusModule],
     ["./TotalScoreReview", syntheticModule(harness.context, { TotalScoreReview: function FakeTotalScore() {} })],

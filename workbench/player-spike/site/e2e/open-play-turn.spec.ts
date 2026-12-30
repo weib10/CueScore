@@ -249,3 +249,78 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
     await expect(page.locator(".measure-hotspot.is-current .playhead-line")).toBeVisible();
   }
 });
+
+/** The three-page song with its eight bars a page boxed as four systems of two (the drawn page has two systems of four). */
+async function openFourSystemSong(page: Page) {
+  const song = songWithPages(3);
+  await page.route(`**/library/${song.id}/measure-map.json`, async (route) => {
+    const response = await route.fetch();
+    const map = await response.json();
+    map.measures.forEach((measure: { rect: object }, index: number) => {
+      const place = index % 8;
+      measure.rect = { x: .08 + (place % 2) * .42, y: .12 + Math.floor(place / 2) * .2, width: .42, height: .12 };
+    });
+    await route.fulfill({ response, json: map });
+  });
+  await chooseWholePage(page, song);
+  await openSong(page, song);
+  await expectPageImageLoaded(page, 1);
+}
+
+test("half-page look-ahead: the next page's top shows over the last two systems, and turning moves nothing", async ({ page }) => {
+  await openFourSystemSong(page);
+  test.skip(!await page.evaluate(() => typeof window.AudioContext === "function"), "this browser build has no Web Audio (AudioContext is undefined), so nothing can play");
+  const upcoming = page.locator(".is-upcoming-page");
+  const playButton = visiblePlayButton(page);
+  const second = page.getByRole("img", { name: "樂譜第 2 頁", exact: true });
+  await page.locator('.measure-hotspot[aria-label="跳到第 5 小節"]').click();
+  await expect(upcoming, "not while paused").toHaveCount(0);
+  await playButton.click();
+  await expect(playButton).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
+  await expect(upcoming).toBeVisible();
+  await expect(upcoming.locator(".half-turn-divider")).toHaveText("▲ 第 2 頁");
+  await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeVisible();
+  const first = await page.getByRole("img", { name: "樂譜第 1 頁", exact: true }).boundingBox();
+  const early = await second.boundingBox();
+  expect(early).toEqual(first);
+
+  await playButton.click();
+  await expect(playButton).toHaveAttribute("aria-label", "播放樂譜");
+  await expect(upcoming, "pausing shows this whole page").toHaveCount(0);
+
+  await page.locator('.measure-hotspot[aria-label="跳到第 8 小節"]').click();
+  await playButton.click();
+  await expect(upcoming).toBeVisible({ timeout: 30_000 });
+  // The last bar takes four seconds, then page 2 is whole where its top already was.
+  await expect(upcoming).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeHidden();
+  expect(await second.boundingBox()).toEqual(early);
+});
+
+test("half-page look-ahead: a bar of the next page can be tapped, and the switch turns it off for good", async ({ page }, testInfo) => {
+  await openFourSystemSong(page);
+  test.skip(!await page.evaluate(() => typeof window.AudioContext === "function"), "this browser build has no Web Audio (AudioContext is undefined), so nothing can play");
+  const upcoming = page.locator(".is-upcoming-page");
+  const playButton = visiblePlayButton(page);
+  await page.locator('.measure-hotspot[aria-label="跳到第 5 小節"]').click();
+  await playButton.click();
+  await expect(upcoming).toBeVisible({ timeout: 30_000 });
+  await upcoming.locator('.measure-hotspot[aria-label="跳到第 9 小節"]').click();
+  await expect(upcoming).toHaveCount(0);
+  await expect(page.locator(".page-turn-pill")).toHaveText("2 / 3");
+
+  const touch = isTouchProject(testInfo);
+  const halfTurn = page.getByRole("switch", { name: "半頁預翻" });
+  if (touch) await page.locator(".score-menu-button").click();
+  await expect(halfTurn).toBeChecked();
+  await halfTurn.click();
+  await expect(halfTurn).not.toBeChecked();
+  if (touch) await page.getByRole("dialog", { name: "譜面設定" }).getByText("完成").click();
+  await page.locator('.measure-hotspot[aria-label="跳到第 13 小節"]').click();
+  await expect(page.locator(".measure-hotspot.is-current")).toHaveAttribute("aria-label", "跳到第 13 小節");
+  await page.waitForTimeout(300);
+  await expect(upcoming).toHaveCount(0);
+  await page.reload();
+  if (touch) await page.locator(".score-menu-button").click();
+  await expect(halfTurn).not.toBeChecked();
+});

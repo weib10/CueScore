@@ -21,6 +21,8 @@ type ScoreToolbarProps = {
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
   colorSwitch?: ReactNode;
+  /** The half-page look-ahead switch; given only in whole-page mode on a score of several pages. */
+  halfTurnSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -44,6 +46,7 @@ export function ScoreToolbar({
   onScoreViewChange,
   onDisplayModeChange,
   colorSwitch,
+  halfTurnSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreToolbarProps) {
@@ -80,6 +83,7 @@ export function ScoreToolbar({
           <button type="button" className={`quiet-button dev-boxes-toggle${measureBoxes ? " active" : ""}`} data-dev-view="boxes-toggle"
             aria-pressed={measureBoxes} onClick={() => onMeasureBoxesChange(!measureBoxes)}>小節框</button>
         )}
+        {halfTurnSwitch}
         {(scoreView === "real" || !hasRecognizedScore) && knownPageCount !== 1 && (
           <div className="segmented" role="group" aria-label="樂譜顯示模式">
             <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>

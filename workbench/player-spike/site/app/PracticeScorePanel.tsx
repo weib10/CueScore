@@ -26,6 +26,8 @@ type PracticeScorePanelProps = {
   onScoreViewChange: (view: ScoreView) => void;
   onDisplayModeChange: (mode: DisplayMode) => void;
   colorSwitch?: ReactNode;
+  /** The half-page look-ahead switch; given only in whole-page mode on a score of several pages. */
+  halfTurnSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -54,6 +56,7 @@ export function PracticeScorePanel({
   onScoreViewChange,
   onDisplayModeChange,
   colorSwitch,
+  halfTurnSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: PracticeScorePanelProps) {
@@ -112,6 +115,7 @@ export function PracticeScorePanel({
             <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
             <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>符合寬度</button>
           </div>
+          {halfTurnSwitch}
         </section>
       )}
       {onZoomChange && (scoreView === "real" || !hasRecognizedScore) && (

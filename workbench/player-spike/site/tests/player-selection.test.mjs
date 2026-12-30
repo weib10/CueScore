@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
-import { linkPlayerParts } from "./playerParts.mjs";
+import { compilePageTurn, linkPlayerParts } from "./playerParts.mjs";
 
 const playerSourceUrl = new URL("../app/PracticePlayer.tsx", import.meta.url);
 const practiceStatusSourceUrl = new URL("../app/practiceStatus.ts", import.meta.url);
@@ -177,6 +177,7 @@ async function renderPracticePlayer(props, { deferPrepare = false, deferMetronom
       scoreMetronomePattern: metronomeModule.namespace.scoreMetronomePattern,
     })],
     ["./PdfScore", syntheticModule(context, { PdfScore: pdfScoreType })],
+    ["./pageTurn", await compilePageTurn(context)],
     ["./RecognizedScore", syntheticModule(context, { RecognizedScore: recognizedScoreType })],
     ["./practiceStatus", practiceStatusModule],
     ["./TotalScoreReview", syntheticModule(context, { TotalScoreReview: function FakeTotalScoreReview() {} })],

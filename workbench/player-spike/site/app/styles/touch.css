@@ -268,6 +268,7 @@
 .practice-app:not([data-layout="desktop"]) .local-transport-card .transport button:not(:first-child) { display: none; }
 .practice-app:not([data-layout="desktop"]) .independent-metronome { position: static; width: auto; max-height: none; margin: 0; }
 .drawer-segmented button { flex: 1 1 0; }
+.drawer-segmented + .half-turn-switch { margin-top: 8px; }
 .drawer-score-title { margin: -4px 0 10px; font-size: 14px; font-weight: 750; overflow-wrap: anywhere; }
 .drawer-wide-button { width: 100%; margin-top: 10px; }
 .drawer-panel > .drawer-wide-button { margin-top: 0; }
@@ -330,6 +331,7 @@
 }
 .practice-app[data-layout="mobile"] .score-menu-summary { display: none; }
 .practice-app[data-layout="mobile"] .score-viewport { padding-top: 4px; padding-bottom: 12px; }
+.practice-app[data-layout="mobile"] .half-turn-divider span { padding: 0 4px; font-size: 9px; }
 .practice-app[data-layout="mobile"] .control-panel { height: 62%; padding-bottom: 12px; }
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }

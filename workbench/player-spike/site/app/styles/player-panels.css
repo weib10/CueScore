@@ -14,6 +14,18 @@
 .score-viewport .pdf-document.mode-page { display: grid; justify-items: center; }
 .pdf-page-slot { position: relative; width: 100%; }
 .pdf-page-slot.is-hidden-page { display: none; }
+/* Half-page look-ahead: the upcoming page lies exactly where it will be once turned, over the page still being played. */
+.score-viewport .pdf-document.mode-page:has(> .is-upcoming-page) > .pdf-page-slot { grid-area: 2 / 1; }
+.pdf-page-slot.is-upcoming-page { z-index: 1; pointer-events: none; }
+.half-turn-divider {
+  position: absolute; left: 0; right: 0; height: 2px; transform: translateY(-100%); pointer-events: none;
+  background: color-mix(in srgb, var(--teal) 55%, transparent);
+}
+.half-turn-divider span {
+  position: absolute; right: 0; bottom: 2px; padding: 1px 6px; border-radius: 6px 0 0 0;
+  background: color-mix(in srgb, var(--mint) 88%, transparent); color: var(--teal-dark);
+  font-size: 11px; line-height: 1.3; font-weight: 800; white-space: nowrap;
+}
 .pdf-page-slot .pdf-page.is-loading { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .page-turn-bar {
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;

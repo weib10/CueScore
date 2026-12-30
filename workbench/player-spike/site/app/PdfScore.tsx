@@ -11,6 +11,7 @@ import {
   detectPageSwipe,
   findSystemForMeasure,
   shouldTrackSwipePointer,
+  type HalfPageTurn,
   type PageTurnCommand,
   type SwipeStart,
 } from "./pageTurn";
@@ -47,6 +48,8 @@ type PdfScoreProps = {
   followRevision?: number;
   /** Keyboard / pedal page-turn command from PracticePlayer. */
   pageTurnCommand?: PageTurnCommand;
+  /** While playing in whole-page mode: the upcoming page to show above the systems still being played (page images only). */
+  halfPageTurn?: HalfPageTurn | null;
 };
 
 const nowMs = (): number => (
@@ -680,10 +683,20 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     && currentPageIndex + 1 < pageCount
     ? currentPageIndex + 1
     : null;
+  // Looking at another page puts the look-ahead away; so does a page whose picture is not ready yet.
+  const upcomingTurn = props.displayMode === "page" && props.pageNumber === undefined && !effectiveOverride
+    && props.halfPageTurn && props.halfPageTurn.pageIndex !== currentPageIndex && props.halfPageTurn.pageIndex < pageCount
+    ? props.halfPageTurn
+    : null;
+  const halfTurn = upcomingTurn && currentPageStatus === "loaded" && effectiveStatuses[upcomingTurn.pageIndex] === "loaded"
+    ? upcomingTurn
+    : null;
 
   const effectiveVisitedPages = prevPagesKey === pagesKey
     ? (() => {
-      const missing = [currentPageIndex, preloadPageIndex].filter((index): index is number => (
+      // A repeat can lead to a page that is neither the next one nor seen before.
+      const wanted = new Set([currentPageIndex, preloadPageIndex, upcomingTurn?.pageIndex ?? null]);
+      const missing = [...wanted].filter((index): index is number => (
         index !== null && !visitedPages.includes(index)
       ));
       return missing.length ? [...visitedPages, ...missing].sort((a, b) => a - b) : visitedPages;
@@ -896,13 +909,14 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
         const pageUrl = pageUrls[pageIndex];
         const status: PageLoadStatus = effectiveStatuses[pageIndex] ?? "loading";
         const pageRetryCount = effectiveRetryCounts[pageIndex] ?? 0;
-        const isHidden = props.pageNumber === undefined && props.displayMode === "page" && pageIndex !== currentPageIndex;
+        const upcoming = halfTurn?.pageIndex === pageIndex ? halfTurn : null;
+        const isHidden = props.pageNumber === undefined && props.displayMode === "page" && pageIndex !== currentPageIndex && !upcoming;
         const isLoading = status === "loading";
         const isError = status === "error";
 
         return (
           <div
-            className={`pdf-page-slot${isHidden ? " is-hidden-page" : ""}`}
+            className={`pdf-page-slot${isHidden ? " is-hidden-page" : ""}${upcoming ? " is-upcoming-page" : ""}`}
             hidden={isHidden || undefined}
             aria-hidden={isHidden || undefined}
             ref={slotRefCallbacks[pageIndex]}
@@ -926,12 +940,14 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 className={`pdf-page image-score-page${isLoading ? " is-loading" : ""}`}
                 data-page={pageIndex + 1}
                 aria-hidden={isLoading || undefined}
+                style={upcoming ? { clipPath: `inset(0 0 ${(1 - upcoming.split) * 100}% 0)` } : undefined}
               >
                 <img
                   key={`${pageUrl}-${pageRetryCount}`}
                   ref={imgRefCallbacks[pageIndex]}
                   src={pageUrl}
                   alt={`樂譜第 ${pageIndex + 1} 頁`}
+                  style={upcoming ? { clipPath: `inset(0 0 ${(1 - upcoming.revealTo) * 100}% 0)` } : undefined}
                   onLoad={(event) => {
                     const img = event?.currentTarget;
                     if (img) noteAspect(img.parentElement, img.naturalWidth, img.naturalHeight);
@@ -942,7 +958,13 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 {!isLoading && (
                   <div className="measure-layer">
                     <DevBoxOverlay layers={props.devBoxes} pageIndex={pageIndex} />
-                    {props.measures.filter((measure) => measure.pageIndex === pageIndex).map((measure) => {
+                    {props.measures.filter((measure) => {
+                      if (measure.pageIndex !== pageIndex) return false;
+                      // Only what shows can be tapped or reached with the keyboard.
+                      const middle = measure.rect.y + measure.rect.height / 2;
+                      if (upcoming) return middle < upcoming.revealTo;
+                      return !halfTurn || pageIndex !== currentPageIndex || middle > halfTurn.split;
+                    }).map((measure) => {
                       const active = isActiveMeasure(measure, props.currentMeasureId);
                       return (
                         <button
@@ -965,6 +987,11 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                         </button>
                       );
                     })}
+                  </div>
+                )}
+                {upcoming && (
+                  <div className="half-turn-divider" style={{ top: `${upcoming.split * 100}%` }}>
+                    <span>{`▲ 第 ${pageIndex + 1} 頁`}</span>
                   </div>
                 )}
               </div>
