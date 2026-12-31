@@ -85,7 +85,7 @@
 /* The padding gives the title a 44px tap area; the negative margin gives it back, so a one-line title does not make the row taller. */
 .song-row-open {
   display: block; width: 100%; margin: -12px 0; padding: 12px 0; border: 0; background: transparent; color: var(--ink);
-  font: inherit; font-weight: 800; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+  font: inherit; font-weight: 800; text-align: left; overflow-wrap: break-word; cursor: pointer;
 }
 .song-row-open span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .song-row-open:disabled { cursor: default; }

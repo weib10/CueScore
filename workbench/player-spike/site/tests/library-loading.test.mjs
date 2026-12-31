@@ -2189,7 +2189,9 @@ test("the library opens as cards; 清單 shows the rows, and the device remember
   assert.equal(storage.values["library-view"], "list");
   const row = article(tree, "s2");
   assert.match(row.props.className, /\bsong-row\b/);
-  assert.equal(rowTitle(row), "Suite - II. Song", "a row has the title in one piece");
+  assert.equal(rowTitle(row), "Suite", "a row splits the title like a card");
+  assert.equal(openSongButton(row).props["aria-label"], "Suite - II. Song", "and keeps the whole title as its accessible name");
+  assert.equal(findElement(row, (node) => node.props?.className === "song-row-meta").props.children, "II. Song · 1 頁");
   assert.equal(row.props.style, undefined);
   assert.equal(pictures(row).length, 0, "and no picture");
 

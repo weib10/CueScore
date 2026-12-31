@@ -85,6 +85,34 @@ export function instrumentFolders(state: FoldersState, instrument: InstrumentId)
 }
 
 /**
+ * Normalize a raw song title for display by replacing underscores with spaces and collapsing runs of whitespace.
+ */
+export const cleanTitleText = (text: string): string => text.replace(/_/g, " ").replace(/\s{2,}/g, " ").trim();
+
+/**
+ * Format a song title for display as [piece, subtitle].
+ * Underscores become spaces, and dash subtitles, parenthetical subtitles, or trailing
+ * instrument/part suffixes (e.g. _Bb_Clarinet, -Bb-Clarinet-3, _CL3, _STRQ_vc, _Cello)
+ * are split out for the metadata line. Search and aria-label keep the raw title.
+ */
+export function splitTitle(title: string): [piece: string, rest: string | null] {
+  const [, piece, movement, part] = /^(.+?)(?: - (.+)| (\(.+\)))$/.exec(title) ?? [];
+  if (piece) return [cleanTitleText(piece), cleanTitleText(movement ?? part)];
+  // Only split an unambiguous trailing part separated by whitespace, "-" or "_".
+  const match = /^(.+?)[\s-_]((?:B[b♭][\s-_])?(?:Clarinet(?:[\s-_]?\d+)?|CL[\s-_]?\d+)|(?:STRQ[\s-_])?(?:Cello|vc|Ce))$/i.exec(title);
+  if (match) return [cleanTitleText(match[1]), match[2].replace(/[-_]+/g, " ").replace(/\s{2,}/g, " ").trim()];
+  return [cleanTitleText(title), null];
+}
+
+/**
+ * Format a song title as a single clean display string for headers and document.title.
+ */
+export function formatDisplayTitle(title: string): string {
+  const [piece, rest] = splitTitle(title);
+  return rest ? `${piece} · ${rest}` : piece;
+}
+
+/**
  * The text a title is searched by: NFKC (so full-width and half-width forms match),
  * lower case, and no whitespace at all (so "a b" finds "ab" and the other way round).
  */
@@ -118,7 +146,11 @@ function inFolder(
 
 /** `normalizedQuery` is already through normalizeSearch; an empty one matches every title. */
 function titleMatches(song: ListedSong, normalizedQuery: string): boolean {
-  return !normalizedQuery || normalizeSearch(song.title).includes(normalizedQuery);
+  if (!normalizedQuery) return true;
+  const raw = song.title ?? "";
+  return normalizeSearch(raw).includes(normalizedQuery)
+    || normalizeSearch(cleanTitleText(raw)).includes(normalizedQuery)
+    || normalizeSearch(formatDisplayTitle(raw)).includes(normalizedQuery);
 }
 
 /** The songs that are in the folder AND have the practice status AND match the title search. */

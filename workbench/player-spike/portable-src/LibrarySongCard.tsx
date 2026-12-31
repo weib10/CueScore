@@ -1,6 +1,6 @@
 import type { LibraryFolder } from "../site/app/apiClient";
 import { withPart } from "../site/app/instruments";
-import { BUSY_SONG_STATUSES, type LibraryView } from "../site/app/libraryFilter";
+import { BUSY_SONG_STATUSES, splitTitle, type LibraryView } from "../site/app/libraryFilter";
 import { normalizePracticeStatus, practiceStatusLabel, type PracticeStatus } from "../site/app/practiceStatus";
 import { LibrarySongScene, sceneColours } from "./LibrarySongScene";
 import type { SongManifest } from "./songParser";
@@ -25,15 +25,6 @@ function rowStatusChip(
 
 /** The id of a row's ⋯ button: the library puts the focus back on it when the song's sheet closes. */
 export const songMenuButtonId = (songId: string) => `cuescore-song-menu-${songId}`;
-
-/** "Suite - II. Song" and "Suite (2nd Part)" in two: on a card the piece is large and its movement or part small. */
-function splitTitle(title: string): [piece: string, rest: string | null] {
-  const [, piece, movement, part] = /^(.+?)(?: - (.+)| (\(.+\)))$/.exec(title) ?? [];
-  if (piece) return [piece, movement ?? part];
-  // Only split an unambiguous trailing part. Keep the full title for search and the accessible name.
-  const match = /^(.+?)[-_]((?:B[b♭][-_])?Clarinet[-_]\d+|Cello)$/i.exec(title);
-  return match ? [match[1], match[2].replace(/[-_]/g, " ")] : [title, null];
-}
 
 type LibrarySongCardProps = {
   song: SongManifest;
@@ -92,7 +83,7 @@ export function LibrarySongCard({
   const folderName = folders.find((folder) => folder.id === folderId)?.name ?? "未分類";
   const pageCount = song.pageUrls?.length ?? 0;
   const asCard = view === "cards";
-  const [piece, rest] = asCard ? splitTitle(song.title) : [song.title, null];
+  const [piece, rest] = splitTitle(song.title);
   const metaParts = [
     rest,
     folders.length > 0 ? folderName : null,
@@ -116,7 +107,7 @@ export function LibrarySongCard({
             className={`song-row-open${opening ? " is-loading" : ""}`}
             disabled={!song.musicXml || busy || locked}
             aria-busy={opening}
-            aria-label={rest ? song.title : undefined}
+            aria-label={piece !== song.title ? song.title : undefined}
             onClick={onOpen}
           ><span>{piece}</span></button>
         </h3>
