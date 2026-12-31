@@ -296,6 +296,33 @@ test("stepsThrough passes under a dynamic and over the boxed number beside it, t
   assert.equal(stepsThrough(page([90, 0, 30, 32], [118, 28, 30, 32]), width, height), null, "marks that meet leave no way");
 });
 
+test("stepsThrough keeps every mark whole and with its own system, or gives up", async () => {
+  const { stepsThrough } = await loadPageInk();
+  const width = 600;
+  const height = 60;
+  const page = (...boxes) => {
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (const [x, y, w, h] of boxes) for (let row = y; row < y + h; row += 1) data.fill(0, (row * width + x) * 4, (row * width + x + w) * 4);
+    return data;
+  };
+  const rowAt = (steps, x) => steps.find((step) => x >= step.from && x < step.to).row;
+  // A note coming down from the system above, its accent, and the dynamic under that; a boxed number elsewhere.
+  const chained = stepsThrough(page([300, 0, 12, 10], [300, 13, 12, 4], [296, 20, 20, 16], [100, 28, 30, 30]), width, height);
+  assert.ok(rowAt(chained, 300) > 36);
+  assert.ok(rowAt(chained, 110) < 28);
+  // The same dynamic past the middle: nearer to its note, but standing on the other side. Nobody can tell.
+  assert.equal(stepsThrough(page([300, 0, 12, 28], [296, 30, 20, 20], [100, 24, 30, 34]), width, height), null);
+  // Half way between the two.
+  assert.equal(stepsThrough(page([296, 20, 20, 20]), width, height), null);
+  // The letters of one word go together, the short ones too.
+  const word = stepsThrough(page([300, 8, 6, 20], [309, 16, 8, 12], [320, 16, 8, 12]), width, height);
+  assert.equal(word.length, 1);
+  assert.ok(word[0].row > 28);
+  // A flat hairline two columns to a row is a mark, not dust.
+  const hairline = page(...Array.from({ length: 20 }, (_, index) => [200 + index * 2, 4 + index, 2, 1]));
+  assert.ok(stepsThrough(hairline, width, height).every((step) => step.to <= 200 || step.from >= 240 || step.row > 4 + (Math.min(step.to, 240) - 200) / 2));
+});
+
 test("placeHalfPageTurn takes a stepped edge where no straight line passes, if it stays above the systems being played", async () => {
   const { placeHalfPageTurn } = await loadPageTurn();
   const plan = { key: "k", fromPage: 0, pageIndex: 1, currentGaps: [{ from: 0.6, to: 0.7 }], upcomingGaps: [{ from: 0.2, to: 0.3 }, { from: 0.4, to: 0.5 }, { from: 0.62, to: 0.72 }, { from: 0.9, to: 1 }] };

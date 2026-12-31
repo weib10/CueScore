@@ -124,9 +124,10 @@ test("a song without a picture, or whose picture cannot be had, is the same card
       entry.practiceStatus = "practicing";
     }
   });
+  // Listening first: a card already on screen asks for its picture as the library opens.
+  const failed = page.waitForResponse((response) => response.url().includes("no-such-picture"));
   await openLibrary(page);
   const card = songCard(page, broken);
-  const failed = page.waitForResponse((response) => response.url().includes("no-such-picture"));
   await card.scrollIntoViewIfNeeded();
   expect((await failed).status()).toBe(404);
   await expect(songCard(page, none).locator(".song-scene-notes")).toHaveCount(0);

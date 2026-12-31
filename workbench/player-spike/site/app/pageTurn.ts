@@ -434,7 +434,7 @@ function whiteOverPlayed(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpa
 }
 
 /** The white stretch under the marks of the system over `gap`, on the page shown early. */
-export function whiteUnderUpcoming(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
+function whiteUnderUpcoming(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
   return spans.find((_, at) => marksUnder(spans, at, gap) >= 0.5) ?? spans[spans.length - 1];
 }
 
