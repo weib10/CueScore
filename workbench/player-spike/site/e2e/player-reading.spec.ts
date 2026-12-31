@@ -282,7 +282,7 @@ test.describe("the iPad and phone player", () => {
     await loop.getByRole("button", { name: "清除循環", exact: true }).click();
     await expect(hint).toHaveText("按 A 設起點");
     expect(await slotWidth(), "the slot is as wide with a hint as with nothing in it").toBeCloseTo(width, 0);
-    // B alone sets A at the same bar (the app never leaves B without A), so the range shows at once.
+    // B alone plays a one-bar loop, with only the selected B marked on the score.
     await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
     await expect(hint).toHaveCount(0);
     await expect(loop.locator(".bar-loop-range")).toHaveText("第 3 小節");
@@ -290,6 +290,9 @@ test.describe("the iPad and phone player", () => {
     // The A and B labels stay as they were.
     await expect(loop.getByRole("button", { name: "A 起點第 3 小節", exact: true })).toBeVisible();
     await expect(loop.getByRole("button", { name: "B 終點第 3 小節", exact: true })).toBeVisible();
+    const score = page.locator(".score-viewport");
+    await expect(score.locator("[data-loop-end]:visible")).toHaveCount(1);
+    await expect(score.locator("[data-loop-start], [data-loop-range]")).toHaveCount(0);
   });
 
   test("a tap on the hint does what it says: 「按 A 設起點」 sets A, 「按 B 設終點」 sets B, and nothing moves", async ({ page }) => {

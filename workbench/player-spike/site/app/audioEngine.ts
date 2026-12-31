@@ -1,6 +1,7 @@
+import { scheduleMetronomeClick, scoreCountIn } from "./metronome";
 import { beatAtScoreSeconds, normalizedTempoMap, scoreSecondsAtBeat } from "./scoreSync";
 import { velocityAt } from "./swell";
-import type { NoteEvent, TempoPoint } from "./testSong";
+import type { MeasureOccurrence, NoteEvent, TempoPoint } from "./testSong";
 
 /** Which clarinet every clarinet part plays with: a recorded one, or the SoundFont's that the player had before it. */
 export type ClarinetVoice = "standard" | "recorded";
@@ -193,6 +194,7 @@ type EngineOptions = {
   loop?: { startBeat: number; endBeat: number } | null;
   events: NoteEvent[];
   tempoMap?: TempoPoint[];
+  countIn?: { timeSignature: MeasureOccurrence["timeSignature"] };
 };
 
 export type PracticeAudioEngineOptions = {
@@ -245,6 +247,7 @@ export class PracticeAudioEngine {
   private anchorTime = 0;
   private anchorBeat = 0;
   private anchorScoreSeconds = 0;
+  private countIn: { start: number; pulses: number; interval: number } | null = null;
   private loop: { startBeat: number; endBeat: number; startSeconds: number; endSeconds: number } | null = null;
   /** The lap being scheduled, which can be ahead of the one being heard: when it starts, and where in the score. */
   private lapTime = 0;
@@ -574,7 +577,19 @@ export class PracticeAudioEngine {
     const leadSeconds = this.graceNotesOf(startBeat).reduce((longest, event) => Math.max(
       longest, this.anchorScoreSeconds - scoreSecondsAtBeat(event.startBeat, this.tempoMap, options.bpm),
     ), 0);
-    this.anchorTime += leadSeconds / this.speed;
+    if (options.countIn) {
+      const { pulses, interval } = scoreCountIn(
+        startBeat, options.countIn.timeSignature, options.tempoMap, options.bpm, options.speed,
+      );
+      const start = this.anchorTime + Math.max(0, leadSeconds / this.speed - pulses * interval);
+      this.countIn = { start, pulses, interval };
+      for (let pulse = 0; pulse < pulses; pulse++) {
+        this.trackNode(scheduleMetronomeClick(this.context, this.context.destination, start + pulse * interval, pulse === 0 ? 2 : 0, .65));
+      }
+      this.anchorTime = start + pulses * interval;
+    } else {
+      this.anchorTime += leadSeconds / this.speed;
+    }
     this.startLap(startBeat, this.anchorTime, this.anchorScoreSeconds);
     this.scheduleWindow();
     this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
@@ -602,6 +617,13 @@ export class PracticeAudioEngine {
     }
   }
 
+  countInRemaining(): number | null {
+    if (!this.context || !this.countIn || this.context.currentTime >= this.anchorTime) return null;
+    const { start, pulses, interval } = this.countIn;
+    const elapsed = Math.max(0, this.context.currentTime - start);
+    return Math.max(1, pulses - Math.floor(elapsed / interval));
+  }
+
   currentBeat(): number {
     if (!this.context || (this.context.state as string) === "closed") return this.anchorBeat;
     const scoreSeconds = this.anchorScoreSeconds
@@ -622,6 +644,7 @@ export class PracticeAudioEngine {
   private stopSources(): void {
     if (this.schedulerTimer !== null) window.clearInterval(this.schedulerTimer);
     this.schedulerTimer = null;
+    this.countIn = null;
     this.queuedEvents = [];
     this.nextEventIndex = 0;
     this.activeNodes.forEach((node) => {

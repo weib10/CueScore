@@ -120,6 +120,7 @@ function createAudioHarness({
   const recordedTimeoutDelays = [];
   const windowListeners = new Map();
   const intervals = new Set();
+  const frames = new Set();
   const storedValues = new Map();
 
   class FakeAudioContext {
@@ -285,7 +286,7 @@ function createAudioHarness({
     AudioContext: FakeAudioContext,
     DOMException,
     Float32Array,
-    cancelAnimationFrame: () => undefined,
+    cancelAnimationFrame: (callback) => { frames.delete(callback); },
     clearTimeout,
     console,
     document: { addEventListener() {}, removeEventListener() {} },
@@ -295,7 +296,7 @@ function createAudioHarness({
       setItem: (key, value) => storedValues.set(key, value),
     },
     performance: { now: () => 0 },
-    requestAnimationFrame: () => 1,
+    requestAnimationFrame: (callback) => { frames.add(callback); return callback; },
     setTimeout: wrappedSetTimeout,
     window: fakeWindow,
   });
@@ -315,6 +316,11 @@ function createAudioHarness({
         for (const callback of [...intervals]) callback();
       }
     },
+    runFrame() {
+      const pending = [...frames];
+      frames.clear();
+      pending.forEach((callback) => callback());
+    },
     dispatchWindowEvent(type, event) {
       for (const handler of windowListeners.get(type) ?? []) handler(event);
     },
@@ -327,9 +333,11 @@ function createAudioHarness({
 async function loadAudioModule(harness) {
   const scoreSyncModule = await compileTsModule(scoreSyncSourceUrl, "scoreSync.ts", harness.context);
   const swellModule = await compileTsModule(swellSourceUrl, "swell.ts", harness.context);
+  const metronomeModule = await compileTsModule(metronomeSourceUrl, "metronome.ts", harness.context);
   const audioModule = await compileTsModule(audioEngineSourceUrl, "audioEngine.ts", harness.context, (specifier) => {
     if (specifier === "./scoreSync") return scoreSyncModule;
     if (specifier === "./swell") return swellModule;
+    if (specifier === "./metronome") return metronomeModule;
     throw new Error(`Unexpected import in audioEngine.ts: ${specifier}`);
   });
   return audioModule.namespace;
@@ -461,6 +469,74 @@ const trumpetEvent = {
   partName: "Trumpet",
   instrumentFamily: "brass",
 };
+
+test("a count-in uses the starting meter and tempo, and the loop starts both tracks together", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const song = makeSongData("count-in-loop", [fluteEvent]);
+  const events = [...song.partEvents, ...song.backgroundEvents].map((event) => ({ ...event, startBeat: 4 }));
+  await engine.play({
+    bpm: 96, speed: .5, startBeat: 4, stopBeat: 7, events,
+    loop: { startBeat: 4, endBeat: 7 },
+    tempoMap: [{ beat: 0, bpm: 96 }, { beat: 4, bpm: 120 }],
+    countIn: { timeSignature: { beats: 6, beatType: 8 } },
+  });
+  const [context] = harness.contexts;
+  const clicks = context.oscillators;
+  assert.deepEqual(clicks.map(({ frequency }) => frequency.value), [1430, 960]);
+  assert.equal(clicks[1].startTime - clicks[0].startTime, 1.5, "6/8 counted in dotted quarters at half speed");
+  assert.equal(engine.countInRemaining(), 2);
+  assert.equal(engine.currentBeat(), 4);
+  context.currentTime = clicks[1].startTime + .01;
+  assert.equal(engine.countInRemaining(), 1);
+  assert.equal(engine.currentBeat(), 4);
+  const starts = context.bufferSources.map(({ startTime }) => startTime);
+  assert.deepEqual(starts.slice(0, 4), [3.045, 3.045, 6.045, 6.045]);
+  harness.runClock(15);
+  assert.equal(engine.countInRemaining(), null);
+  assert.equal(clicks.length, 2, "the count-in never repeats at the loop seam");
+  audio.disposeSharedAudioEngine();
+});
+
+test("the player displays and cancels the count-in, and plays straight away when it is off", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const song = makeSongData("count-in-cancel");
+  song.timeline[0].timeSignature = { beats: 3, beatType: 4 };
+  const mounted = session.mount({ data: song });
+  const button = (label) => findElement(mounted.rerender(), (node) => node.type === "button" && node.props["aria-label"] === label);
+  await flushMicrotasks();
+
+  assert.equal(button("播放前預備拍").props["aria-pressed"], false);
+  button("播放前預備拍").props.onClick();
+  button("播放樂譜").props.onClick();
+  await flushMicrotasks();
+
+  const [context] = harness.contexts;
+  const [firstPart] = context.bufferSources;
+  assert.equal(button("取消預備拍").props.children, 3);
+  context.currentTime = context.oscillators[1].startTime + .01;
+  harness.runFrame();
+  assert.equal(button("取消預備拍").props.children, 2);
+  button("取消預備拍").props.onClick();
+  assert.equal(firstPart.immediateStopCalls, 1, "the future note is cancelled along with the count-in");
+  assert.ok(context.oscillators.every((click) => click.immediateStopCalls === 1));
+  harness.runClock(10);
+  harness.runFrame();
+  assert.ok(button("播放樂譜"), "the transport stays stopped beyond the cancelled start");
+  assert.equal(context.bufferSources.length, 1);
+
+  button("播放前預備拍").props.onClick();
+  button("播放樂譜").props.onClick();
+  await flushMicrotasks();
+  assert.ok(button("暫停樂譜"));
+  assert.equal(context.oscillators.length, 3, "no further count-in clicks");
+  assert.equal(context.bufferSources.at(-1).startTime, 10.045);
+  mounted.unmount();
+  audio.disposeSharedAudioEngine();
+});
 
 test("audio preload waits for initial page ready and fetches primary instrument before background", async () => {
   const harness = createAudioHarness();

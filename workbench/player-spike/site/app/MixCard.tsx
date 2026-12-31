@@ -14,6 +14,8 @@ type MixCardProps = {
   automaticLead?: string | null;
   reportButton?: ReactNode;
   metronomeOn: boolean;
+  countInOn: boolean;
+  onToggleCountIn: () => void;
   /** Whether clarinets play with the recorded voice. */
   recordedClarinet: boolean;
   onPartVolumeChange: (volume: number) => void;
@@ -35,6 +37,8 @@ export function MixCard({
   automaticLead,
   reportButton,
   metronomeOn,
+  countInOn,
+  onToggleCountIn,
   recordedClarinet,
   onPartVolumeChange,
   onBackgroundVolumeChange,
@@ -102,6 +106,7 @@ export function MixCard({
         <div className="track-unavailable" role="status">正在載入總譜背景…</div>
       ) : <div className="track-unavailable">此曲尚未匯入樂團總譜</div>}
       <button type="button" className={`toggle-row${metronomeOn ? " is-on" : ""}`} onClick={onToggleMetronome} aria-pressed={metronomeOn}><span>跟譜打拍</span><b>{metronomeOn ? "開" : "關"}</b></button>
+      <button type="button" className={`toggle-row${countInOn ? " is-on" : ""}`} onClick={onToggleCountIn} aria-pressed={countInOn} aria-label="播放前預備拍"><span>播放前預備拍</span><b>{countInOn ? "開" : "關"}</b></button>
       {instrument === "clarinet3" && (
         <button type="button" className={`toggle-row${recordedClarinet ? " is-on" : ""}`} onClick={onToggleRecordedClarinet} aria-pressed={recordedClarinet}><span>真人錄音音色</span><b>{recordedClarinet ? "開" : "關"}</b></button>
       )}

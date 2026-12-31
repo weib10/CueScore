@@ -147,6 +147,34 @@ test("1b. the playhead line goes into the box of the current measure and nowhere
   assert.ok(findElement(box, (node) => hasClass(node, "playhead-line")));
 });
 
+test("loop markers and range stay on their measures across systems and pages, then clear", async () => {
+  const { rerender } = await mountPdfScore();
+  const props = threePageProps({ displayMode: "continuous" });
+  props.measures[1].rect.y = 0.35;
+  for (const img of findElements(rerender(props), (node) => node.type === "img")) img.props.onLoad();
+
+  const marked = (tree, key) => findElements(tree, (node) => node.props?.[key])
+    .map((node) => node.props["data-measure-id"]);
+  const renderLoop = (startId, endId, rangeIds = []) => rerender({
+    ...props, loopMarks: { startId, endId, rangeIds: new Set(rangeIds) },
+  });
+
+  const startOnly = renderLoop("m1");
+  assert.deepEqual(marked(startOnly, "data-loop-start"), ["m1"]);
+  assert.deepEqual(marked(startOnly, "data-loop-end"), []);
+  assert.deepEqual(marked(startOnly, "data-loop-range"), []);
+
+  const complete = renderLoop("m1", "m3", ["m1", "m2", "m3"]);
+  assert.deepEqual(marked(complete, "data-loop-start"), ["m1"]);
+  assert.deepEqual(marked(complete, "data-loop-end"), ["m3"]);
+  assert.deepEqual(marked(complete, "data-loop-range"), ["m1", "m2", "m3"]);
+
+  const cleared = rerender(props);
+  for (const attr of ["data-loop-start", "data-loop-end", "data-loop-range"]) {
+    assert.deepEqual(marked(cleared, attr), []);
+  }
+});
+
 test("2. broken cached image (img.complete=true, naturalWidth=0) enters .score-error without onError and recovers on retry", async () => {
   const { rerender } = await mountPdfScore();
   const props = threePageProps();

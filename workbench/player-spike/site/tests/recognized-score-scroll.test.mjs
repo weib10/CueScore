@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
-import { compileScoreZoom } from "./playerParts.mjs";
+import { compileMeasureBoxes, compileScoreZoom } from "./playerParts.mjs";
 
 const recognizedSourceUrl = new URL("../app/RecognizedScore.tsx", import.meta.url);
 
@@ -99,7 +99,7 @@ async function mountRecognizedScore() {
     ["react", syntheticModule(context, fakeReact)],
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["./PlayheadLine", syntheticModule(context, { PlayheadLine: () => null })],
-    ["./measureBoxes", syntheticModule(context, { measureBoxes: () => [], printedNumbers: () => ({}), measureLabel: (n) => (n === 0 ? "弱起小節" : `第 ${n} 小節`), rangeLabel: (a, b) => (a === b ? String(a) : `${a}–${b}`) })],
+    ["./measureBoxes", await compileMeasureBoxes(context)],
     ["./scoreZoom", await compileScoreZoom(context)],
     ["opensheetmusicdisplay", osmdModule],
   ]);

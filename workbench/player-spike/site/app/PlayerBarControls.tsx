@@ -4,6 +4,7 @@ import { measureLabel } from "./measureBoxes";
 type PlayerBarControlsProps = {
   measureNumber: number;
   localPlaying: boolean;
+  countInRemaining: number | null;
   audioLoading: boolean;
   pendingPlay: boolean;
   onTogglePlay: () => Promise<void>;
@@ -44,6 +45,7 @@ export function loopRangeNumbers(start: number, end: number): string {
 export function PlayerBarControls({
   measureNumber,
   localPlaying,
+  countInRemaining,
   audioLoading,
   pendingPlay,
   onTogglePlay,
@@ -75,10 +77,11 @@ export function PlayerBarControls({
           className={`play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
           onClick={() => void onTogglePlay()}
           aria-busy={audioLoading}
-          aria-label={audioLoading
+          aria-label={countInRemaining !== null ? "取消預備拍" : audioLoading
             ? pendingPlay ? "已排隊，載入完成後開始播放" : "載入完成後開始播放"
             : localPlaying ? "暫停樂譜" : "播放樂譜"}
-        >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
+        >{countInRemaining !== null ? countInRemaining || "■"
+          : audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <div className="bar-step" role="group" aria-label="移動小節">
           <button type="button" onClick={onPreviousMeasure} aria-label="上一小節"><span aria-hidden="true">‹</span></button>
           {/* The slot is as wide as the worst case (a three-digit bar), so 9 → 10 moves nothing in the bar. */}

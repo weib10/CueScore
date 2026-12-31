@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { PlayheadLine } from "./PlayheadLine";
-import { measureLabel } from "./measureBoxes";
+import { loopMeasureAttributes, measureLabel, type ScoreLoopMarks } from "./measureBoxes";
 import type { PlayheadBeat } from "./playheadBeat";
 import { measureOccurrenceSpan, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
@@ -12,6 +12,7 @@ type RecognizedScoreProps = {
   musicXml: string;
   timeline: MeasureOccurrence[];
   currentOccurrence: MeasureOccurrence;
+  loopMarks?: ScoreLoopMarks | null;
   playhead: PlayheadBeat;
   onMeasureClick: (measureId: string) => void;
 };
@@ -93,6 +94,7 @@ export function RecognizedScore({
   musicXml,
   timeline,
   currentOccurrence,
+  loopMarks,
   playhead,
   onMeasureClick,
 }: RecognizedScoreProps) {
@@ -210,6 +212,7 @@ export function RecognizedScore({
                 className={`measure-hotspot${active ? " is-current" : ""}`}
                 data-measure-id={measure.printedMeasureId}
                 data-measure-ids={measure.printedMeasureIds.join(" ")}
+                {...loopMeasureAttributes(loopMarks, measure.printedMeasureIds)}
                 key={measure.printedMeasureId}
                 style={{
                   left: `${measure.rect.x * 100}%`,

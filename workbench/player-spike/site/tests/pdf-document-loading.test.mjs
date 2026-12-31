@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
-import { compilePageTurn, compileScoreZoom } from "./playerParts.mjs";
+import { compileMeasureBoxes, compilePageTurn, compileScoreZoom } from "./playerParts.mjs";
 
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
 
@@ -84,7 +84,7 @@ test("PdfDocumentScore passes pdfjs asset URLs and PdfPage handles loading, erro
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./pageTurn", await compilePageTurn(context)],
     ["./pageInk", syntheticModule(context, { whiteOnPage: (_i, p) => [p], edgeOnPage: () => null })],
-    ["./measureBoxes", syntheticModule(context, { measureBoxes: () => [], printedNumbers: () => ({}), measureLabel: (n) => (n === 0 ? "弱起小節" : `第 ${n} 小節`), rangeLabel: (a, b) => (a === b ? String(a) : `${a}–${b}`) })],
+    ["./measureBoxes", await compileMeasureBoxes(context)],
     ["./scoreZoom", await compileScoreZoom(context)],
     ["pdfjs-dist", syntheticModule(context, {
       GlobalWorkerOptions: { workerSrc: "" },
@@ -229,7 +229,7 @@ test("PdfDocumentScore shows Traditional Chinese error and retry button when get
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./pageTurn", await compilePageTurn(context)],
     ["./pageInk", syntheticModule(context, { whiteOnPage: (_i, p) => [p], edgeOnPage: () => null })],
-    ["./measureBoxes", syntheticModule(context, { measureBoxes: () => [], printedNumbers: () => ({}), measureLabel: (n) => `第 ${n} 小節`, rangeLabel: (a) => String(a) })],
+    ["./measureBoxes", await compileMeasureBoxes(context)],
     ["./scoreZoom", await compileScoreZoom(context)],
     ["pdfjs-dist", syntheticModule(context, {
       GlobalWorkerOptions: { workerSrc: "" },

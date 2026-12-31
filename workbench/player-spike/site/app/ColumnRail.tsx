@@ -6,6 +6,7 @@ type ColumnRailProps = {
   collapseRef: RefObject<HTMLButtonElement | null>;
   expandRef: RefObject<HTMLButtonElement | null>;
   localPlaying: boolean;
+  countInRemaining: number | null;
   audioLoading: boolean;
   pendingPlay: boolean;
   onTogglePlay: () => Promise<void>;
@@ -22,6 +23,7 @@ export function ColumnRail({
   collapseRef,
   expandRef,
   localPlaying,
+  countInRemaining,
   audioLoading,
   pendingPlay,
   onTogglePlay,
@@ -42,10 +44,11 @@ export function ColumnRail({
         className={`quiet-button play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
         onClick={() => void onTogglePlay()}
         aria-busy={audioLoading}
-        aria-label={audioLoading
+        aria-label={countInRemaining !== null ? "取消預備拍" : audioLoading
           ? pendingPlay ? "已排隊，載入完成後開始播放" : "載入完成後開始播放"
           : localPlaying ? "暫停樂譜" : "播放樂譜"}
-      >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
+      >{countInRemaining !== null ? countInRemaining || "■"
+        : audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
       <span className="column-rail-label" aria-hidden="true">控制欄</span>
     </div>
   );

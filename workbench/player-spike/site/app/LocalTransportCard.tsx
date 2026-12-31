@@ -19,6 +19,7 @@ type LocalTransportCardProps = {
   /** Clock time of a beat at the chosen speed. */
   secondsAt: (beat: number) => number;
   localPlaying: boolean;
+  countInRemaining: number | null;
   audioReady: boolean;
   audioLoading: boolean;
   pendingPlay: boolean;
@@ -43,7 +44,8 @@ export function PositionSlider({ idPrefix, playhead, totalBeats, onSeek }: Pick<
 }
 
 /** The card's one line of news, with its class. The report button itself says whether a press was kept; this line, of which measures. */
-function statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady" | "localPlaying">) {
+function statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying, countInRemaining }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady" | "localPlaying" | "countInRemaining">) {
+  if (countInRemaining !== null) return ["is-ready", countInRemaining ? `預備拍 ${countInRemaining}` : "預備拍"];
   if (audioLoading) return ["is-loading", pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"];
   if (reportPress?.state === "kept") return ["is-ready", `記下了：${measuresText(reportPress.report.measures)}`];
   if (reportPress?.state === "lost") return ["is-lost", `沒記到${measuresText(reportPress.report.measures)}，請再按一次`];
@@ -75,6 +77,7 @@ export function LocalTransportCard({
   totalBeats,
   secondsAt,
   localPlaying,
+  countInRemaining,
   audioReady,
   audioLoading,
   pendingPlay,
@@ -85,7 +88,7 @@ export function LocalTransportCard({
   reportButton,
   reportPress,
 }: LocalTransportCardProps) {
-  const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying });
+  const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying, countInRemaining });
   return (
     <section className="now-card local-transport-card">
       <div className="now-copy"><span>樂譜播放</span><strong>{measureLabel(currentOccurrence.printedNumber)}</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
@@ -103,10 +106,11 @@ export function LocalTransportCard({
           className={`play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
           onClick={() => void onTogglePlay()}
           aria-busy={audioLoading}
-          aria-label={audioLoading
+          aria-label={countInRemaining !== null ? "取消預備拍" : audioLoading
             ? pendingPlay ? "已排隊，載入完成後開始播放" : "載入完成後開始播放"
             : localPlaying ? "暫停樂譜" : "播放樂譜"}
-        >{audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
+        >{countInRemaining !== null ? countInRemaining || "■"
+          : audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <button type="button" onClick={onNextMeasure} aria-label="下一小節">+1</button>
       </div>
       <div className={`audio-status ${status}`} role="status"><span />{statusText}</div>

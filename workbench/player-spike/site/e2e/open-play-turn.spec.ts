@@ -211,6 +211,8 @@ test("vector PDF holds the line at each head, remembers color and falls back on 
   await expect(head.locator("path")).toHaveAttribute("fill-rule", "evenodd");
   await expect(head.locator("path")).toHaveCSS("stroke", "none");
   await expect(line).not.toHaveCSS("mask-image", "none");
+  await expect(line).toHaveCSS("width", "3px");
+  await expect(current).not.toHaveCSS("background-image", "none");
   const center = async () => line.evaluate((el) => {
     const box = el.getBoundingClientRect();
     return box.left + box.width / 2;

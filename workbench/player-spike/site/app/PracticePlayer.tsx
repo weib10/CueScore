@@ -18,7 +18,7 @@ import { formatDisplayTitle } from "./libraryFilter";
 import { LocalTransportCard, ReportButton } from "./LocalTransportCard";
 import type { ReportPress } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
-import { measureBoxes, printedNumbers, type DevBoxLayer } from "./measureBoxes";
+import { measureBoxes, printedNumbers, scoreLoopMarks, type DevBoxLayer } from "./measureBoxes";
 import {
   changeRanges, compareBoxLayers, compareMeasureBoxes, compareMusicXml, jumpTarget,
   type CompareView, type DevBaseline, type MeasureChange,
@@ -31,6 +31,7 @@ import { PlayerBarControls } from "./PlayerBarControls";
 import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
 import { createPlayheadBeat, usePlayheadBeat } from "./playheadBeat";
+import { boundedPlaybackBpm } from "./playbackTempo";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import {
@@ -172,12 +173,15 @@ const defaultSongData: PracticeSongData = {
 };
 
 const defaultBackgroundVolume = .7;
-const minimumPlaybackBpm = 30;
-/** 240, or room for the song's own tempo when that is faster (a march in cut time). */
-const maximumPlaybackBpm = (songBpm: number): number => Math.max(240, Math.ceil(songBpm / 10) * 10);
 const emptyLibrary = emptyYouTubeLibrary();
 const noSongIds: ReadonlySet<string> = new Set();
 const metronomeSoundKey = "independent-metronome-sound";
+const scoreCountInKey = "score-count-in";
+
+function readScoreCountIn(): boolean {
+  try { return localStorage.getItem(scoreCountInKey) === "1"; } catch { return false; }
+}
+
 const colorHeadsKey = "cuescore:color-noteheads";
 function readColorHeads(): boolean {
   try { return localStorage.getItem(colorHeadsKey) !== "off"; } catch { return true; }
@@ -213,11 +217,6 @@ function readMetronomeSound() {
     return { volume: .6, accent: true };
   }
 }
-
-const boundedPlaybackBpm = (value: number, fallback: number, songBpm: number): number => {
-  const rounded = Math.round(Number.isFinite(value) ? value : fallback);
-  return Math.max(minimumPlaybackBpm, Math.min(maximumPlaybackBpm(songBpm), rounded));
-};
 
 /** How fast this BPM is. The song's own tempo is exactly 1, also when it is no whole number: nobody chose another. */
 const speedForBpm = (bpm: number, songBpm: number): number =>
@@ -313,6 +312,7 @@ export function PracticePlayer({
   const audioLoadingRef = useRef(needsInitialAudioLoad);
   const pendingPlayRef = useRef(false);
   const scorePlayRequest = useRef(0);
+  const countInActiveRef = useRef(false);
   const youtubeLoadingRef = useRef(false);
   const youtubeMayPlayRef = useRef(false);
   const confirmVideoPause = useRef<((confirmed: boolean) => void) | null>(null);
@@ -342,6 +342,8 @@ export function PracticePlayer({
   );
 
   const [localPlaying, setLocalPlaying] = useState(false);
+  const [countInOn, setCountInOn] = useState(readScoreCountIn);
+  const [countInRemaining, setCountInRemaining] = useState<number | null>(null);
   const [youtubePlaying, setYouTubePlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [partVolume, setPartVolume] = useState(1);
@@ -354,6 +356,11 @@ export function PracticePlayer({
   const [metronomeError, setMetronomeError] = useState("");
   const [loopStart, setLoopStart] = useState<number | null>(null);
   const [loopEnd, setLoopEnd] = useState<number | null>(null);
+  // B alone plays one bar using an implied A. On the score it shows the endpoint actually selected.
+  const [loopStartIsImplicit, setLoopStartIsImplicit] = useState(false);
+  const loopMarks = useMemo(() => (
+    scoreLoopMarks(timeline, loopStartIsImplicit ? null : loopStart, loopEnd)
+  ), [timeline, loopStart, loopEnd, loopStartIsImplicit]);
   // The whole-page / fit-width mode the person chose for this song, or null: then the screen's default applies
   // (fit width on an iPad held sideways, whole page elsewhere), and it follows the device as it turns.
   const [displayModeChoice, setDisplayModeChoice] = useState<DisplayMode | null>(null);
@@ -675,6 +682,7 @@ export function PracticePlayer({
   }, [allEvents]);
 
   const syncedBackgroundRef = useRef(backgroundEvents);
+  const backgroundArrivedDuringCountIn = useRef(false);
   const startEngineAtRef = useRef<((beat: number, nextSpeed?: number) => Promise<boolean>) | null>(null);
   const waitForInitialPage = !recognizedShown && Boolean(song.pageUrls?.length || song.pdfUrl);
   useEffect(() => {
@@ -696,7 +704,9 @@ export function PracticePlayer({
     const syncLateBackground = () => {
       if (backgroundEvents.length > 0 && syncedBackgroundRef.current !== backgroundEvents) {
         syncedBackgroundRef.current = backgroundEvents;
-        if (localPlayingRef.current) {
+        if (countInActiveRef.current) {
+          backgroundArrivedDuringCountIn.current = true;
+        } else if (localPlayingRef.current) {
           void startEngineAtRef.current?.(engine.currentBeat());
         }
       }
@@ -758,28 +768,52 @@ export function PracticePlayer({
     setMetronomeStatus("stopped");
   }, []);
 
-  const startEngineAt = useCallback(async (beat: number, nextSpeed = speedRef.current) => {
+  const startEngineAt = useCallback(async (beat: number, nextSpeed = speedRef.current, countIn = false) => {
     const request = ++scorePlayRequest.current;
     const engine = await ensureEngine();
     if (request !== scorePlayRequest.current) return false;
     const { start, end } = loopRef.current;
     const loop = start !== null && end !== null ? { startBeat: start, endBeat: end } : null;
+    const startBeat = loop && beat >= loop.endBeat ? loop.startBeat : beat;
     await engine.play({
       bpm: song.bpm,
       speed: nextSpeed,
-      startBeat: loop && beat >= loop.endBeat ? loop.startBeat : beat,
+      startBeat,
       stopBeat: song.totalBeats,
       loop,
       events: allEvents,
       tempoMap: song.tempoMap,
+      countIn: countIn ? { timeSignature: occurrenceAt(startBeat).timeSignature } : undefined,
     });
     return request === scorePlayRequest.current;
-  }, [allEvents, ensureEngine, song.bpm, song.tempoMap, song.totalBeats]);
+  }, [allEvents, ensureEngine, occurrenceAt, song.bpm, song.tempoMap, song.totalBeats]);
   startEngineAtRef.current = startEngineAt;
+
+  const beginLocalPlayback = useCallback(() => {
+    localPlayingRef.current = true;
+    setLocalPlaying(true);
+    setFollowRevision((revision) => revision + 1);
+    heard.start(performance.now());
+  }, [heard]);
 
   const animate = useCallback(function tick() {
     const engine = engineRef.current;
-    if (!engine || !localPlayingRef.current) return;
+    if (!engine) return;
+    if (countInActiveRef.current) {
+      const remaining = engine.countInRemaining();
+      setCountInRemaining(remaining);
+      if (remaining !== null) {
+        frameRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      countInActiveRef.current = false;
+      beginLocalPlayback();
+      if (backgroundArrivedDuringCountIn.current) {
+        backgroundArrivedDuringCountIn.current = false;
+        void startEngineAtRef.current?.(engine.currentBeat());
+      }
+    }
+    if (!localPlayingRef.current) return;
     const beat = engine.currentBeat();
     if (beat >= song.totalBeats) {
       engine.stop();
@@ -791,12 +825,15 @@ export function PracticePlayer({
     playhead.set(beat);
     heard.sounding(occurrenceAt(beat), performance.now());
     frameRef.current = requestAnimationFrame(tick);
-  }, [heard, occurrenceAt, playhead, song.totalBeats]);
+  }, [beginLocalPlayback, heard, occurrenceAt, playhead, song.totalBeats]);
 
   const stopLocalPlayback = useCallback(() => {
     scorePlayRequest.current++;
     pendingPlayRef.current = false;
     setPendingPlay(false);
+    countInActiveRef.current = false;
+    backgroundArrivedDuringCountIn.current = false;
+    setCountInRemaining(null);
     const engine = engineRef.current;
     if (localPlayingRef.current && engine) playhead.set(Math.min(engine.currentBeat(), song.totalBeats));
     engine?.stop();
@@ -806,7 +843,7 @@ export function PracticePlayer({
   }, [playhead, song.totalBeats, stopAnimation]);
 
   const toggleLocalPlayback = useCallback(async () => {
-    if (localPlayingRef.current) {
+    if (localPlayingRef.current || countInActiveRef.current) {
       stopLocalPlayback();
       return;
     }
@@ -830,13 +867,22 @@ export function PracticePlayer({
     } else if (beat >= song.totalBeats - .01) {
       playhead.set(0);
     }
-    if (!await startEngineAt(playhead.get())) return;
-    localPlayingRef.current = true;
-    setLocalPlaying(true);
-    setFollowRevision((revision) => revision + 1);
-    heard.start(performance.now());
+    countInActiveRef.current = countInOn;
+    if (countInOn) setCountInRemaining(0);
+    const request = scorePlayRequest.current + 1;
+    try {
+      if (!await startEngineAt(playhead.get(), undefined, countInOn)) return;
+    } catch (error) {
+      if (request === scorePlayRequest.current) stopLocalPlayback();
+      throw error;
+    }
+    if (countInOn) {
+      setCountInRemaining(engineRef.current?.countInRemaining() ?? 0);
+    } else {
+      beginLocalPlayback();
+    }
     frameRef.current = requestAnimationFrame(animate);
-  }, [animate, heard, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
+  }, [animate, beginLocalPlayback, countInOn, playhead, song.totalBeats, startEngineAt, stopIndependentMetronome, stopLocalPlayback]);
 
   useEffect(() => {
     if (audioLoading || !pendingPlay || !pendingPlayRef.current || localPlayingRef.current) return;
@@ -846,6 +892,7 @@ export function PracticePlayer({
   }, [audioLoading, pendingPlay, toggleLocalPlayback]);
 
   const seekToBeat = useCallback((beat: number) => {
+    if (countInActiveRef.current) stopLocalPlayback();
     const bounded = Math.max(0, Math.min(Math.max(0, song.totalBeats - .001), beat));
     playhead.set(bounded);
     heard.moved();
@@ -853,7 +900,7 @@ export function PracticePlayer({
     if (localPlayingRef.current) {
       void startEngineAt(bounded);
     }
-  }, [heard, playhead, song.totalBeats, startEngineAt]);
+  }, [heard, playhead, song.totalBeats, startEngineAt, stopLocalPlayback]);
 
   const stepPrevMeasure = useCallback(() => {
     if (!timeline.length) return;
@@ -896,12 +943,14 @@ export function PracticePlayer({
   const changeBpm = useCallback((value: number) => {
     const nextBpm = boundedPlaybackBpm(value, playbackBpm, song.bpm);
     const next = speedForBpm(nextBpm, song.bpm);
-    if (localPlayingRef.current && engineRef.current) playhead.set(engineRef.current.currentBeat());
+    const changed = next !== speedRef.current;
+    if (changed && countInActiveRef.current) stopLocalPlayback();
+    if (changed && localPlayingRef.current && engineRef.current) playhead.set(engineRef.current.currentBeat());
     speedRef.current = next;
     setSpeed(next);
     saveSettings({ speed: next, playbackBpm: nextBpm });
-    if (localPlayingRef.current) void startEngineAt(playhead.get(), next);
-  }, [playbackBpm, playhead, saveSettings, song.bpm, startEngineAt]);
+    if (changed && localPlayingRef.current) void startEngineAt(playhead.get(), next);
+  }, [playbackBpm, playhead, saveSettings, song.bpm, startEngineAt, stopLocalPlayback]);
 
   const toggleRecordedClarinet = useCallback(async () => {
     const next: ClarinetVoice = clarinetVoice === "recorded" ? "standard" : "recorded";
@@ -1156,15 +1205,18 @@ export function PracticePlayer({
   };
 
   const setA = () => {
+    if (countInActiveRef.current) stopLocalPlayback();
     const start = currentOccurrence.startBeat;
     const retainedEnd = loopRef.current.end && loopRef.current.end > start ? loopRef.current.end : null;
     const wasLooping = loopRef.current.end !== null;
     setLoopStart(start); setLoopEnd(retainedEnd);
+    setLoopStartIsImplicit(false);
     loopRef.current = { start, end: retainedEnd };
     if (wasLooping && localPlayingRef.current) void startEngineAt(playhead.get());
   };
   const setB = () => {
-    const existingStart = loopRef.current.start;
+    if (countInActiveRef.current) stopLocalPlayback();
+    const { start: existingStart, end: existingEnd } = loopRef.current;
     let start: number;
     let end: number;
     if (existingStart !== null && currentOccurrence.endBeat <= existingStart) {
@@ -1175,11 +1227,16 @@ export function PracticePlayer({
       end = currentOccurrence.endBeat;
     }
     setLoopStart(start); setLoopEnd(end);
+    if (existingStart === null || start !== existingStart || end !== existingEnd) {
+      setLoopStartIsImplicit(existingStart === null);
+    }
     loopRef.current = { start, end };
     if (localPlayingRef.current) void startEngineAt(playhead.get());
   };
   const clearLoop = () => {
+    if (countInActiveRef.current && loopRef.current.start !== null) stopLocalPlayback();
     setLoopStart(null); setLoopEnd(null);
+    setLoopStartIsImplicit(false);
     loopRef.current = { start: null, end: null };
     if (localPlayingRef.current) void startEngineAt(playhead.get());
   };
@@ -1270,6 +1327,13 @@ export function PracticePlayer({
     saveSettings({ backgroundVolume: value });
   };
 
+  const toggleScoreCountIn = () => {
+    const enabled = !countInOn;
+    setCountInOn(enabled);
+    if (!enabled && countInActiveRef.current) stopLocalPlayback();
+    try { localStorage.setItem(scoreCountInKey, enabled ? "1" : "0"); } catch { /* applies in this session */ }
+  };
+
   const toggleScoreMetronome = () => {
     const next = !metronomeOn; setMetronomeOn(next); saveSettings({ metronomeOn: next });
     engineRef.current?.setVolumes(partVolume, backgroundVolume, next ? 1 : 0);
@@ -1304,6 +1368,7 @@ export function PracticePlayer({
   useEffect(() => () => {
     scorePlayRequest.current++;
     pendingPlayRef.current = false;
+    countInActiveRef.current = false;
     metronomeRequest.current++;
     confirmVideoPause.current?.(false);
     metronomeAudioRef.current?.dispose();
@@ -1316,6 +1381,21 @@ export function PracticePlayer({
     engineRef.current = null;
     youtubeRef.current?.pause();
   }, [stopAnimation]);
+
+  const countInVisible = countInRemaining !== null;
+  useEffect(() => {
+    if (!countInVisible) return;
+    const cancel = () => {
+      if (countInActiveRef.current) stopLocalPlayback();
+    };
+    const visibilityChanged = () => { if (document.hidden) cancel(); };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("pagehide", cancel);
+    };
+  }, [countInVisible, stopLocalPlayback]);
 
   useEffect(() => {
     if (!independentVisible) return;
@@ -1347,6 +1427,7 @@ export function PracticePlayer({
     onEscape: () => {
       if (popover) closePopover(true);
       else if (helpVisible) setHelpOpen(false);
+      else if (countInActiveRef.current) stopLocalPlayback();
       else if (independentVisible) closeIndependentMetronome();
       else if (touchLayout && drawerOpen) closeDrawer();
     },
@@ -1377,9 +1458,12 @@ export function PracticePlayer({
 
   const safeSpeed = Math.max(.05, speed);
   // What the reset buttons go back to: 原速 only when the score gives a tempo.
+  const usesDefaultTempo = song.scoreTempoAvailable === false;
   const songTempo = {
+    baseBpm: song.bpm,
     bpm: boundedPlaybackBpm(song.bpm, song.bpm, song.bpm),
-    label: `${song.scoreTempoAvailable === false ? "預設" : "原速"} ${Math.round(song.bpm)} BPM`,
+    usesDefault: usesDefaultTempo,
+    label: `${usesDefaultTempo ? "預設" : "原速"} ${Math.round(song.bpm)} BPM`,
     printed: song.printedTempo,
   };
   const secondsAt = (beat: number) => beatToScoreSeconds(beat, song.tempoMap, song.bpm) / safeSpeed;
@@ -1425,6 +1509,8 @@ export function PracticePlayer({
       automaticLead={automaticLead}
       reportButton={touchLayout ? reportButton : undefined}
       metronomeOn={metronomeOn}
+      countInOn={countInOn}
+      onToggleCountIn={toggleScoreCountIn}
       onPartVolumeChange={changePartVolume}
       onBackgroundVolumeChange={changeBackgroundVolume}
       onTogglePartMute={togglePartMute}
@@ -1452,6 +1538,7 @@ export function PracticePlayer({
         <PlayerBarControls
           measureNumber={currentOccurrence.printedNumber}
           localPlaying={localPlaying}
+          countInRemaining={countInRemaining}
           audioLoading={audioLoading}
           pendingPlay={pendingPlay}
           onTogglePlay={toggleLocalPlayback}
@@ -1564,6 +1651,7 @@ export function PracticePlayer({
                   musicXml={song.musicXml}
                   timeline={timeline}
                   currentOccurrence={currentOccurrence}
+                  loopMarks={loopMarks}
                   playhead={playhead}
                   onMeasureClick={onMeasureClick}
                 />
@@ -1574,6 +1662,7 @@ export function PracticePlayer({
                   measures={measureRects}
                   currentMeasureId={currentOccurrence.printedMeasureId}
                   currentMeasureNumber={currentOccurrence.printedNumber}
+                  loopMarks={loopMarks}
                   playheadLine={(
                     <PlayheadLine playhead={playhead} progressAt={measureProgressAt}
                       noteStops={currentRect?.noteStops}
@@ -1628,6 +1717,7 @@ export function PracticePlayer({
               collapseRef={column.collapseRef}
               expandRef={column.expandRef}
               localPlaying={localPlaying}
+              countInRemaining={countInRemaining}
               audioLoading={audioLoading}
               pendingPlay={pendingPlay}
               onTogglePlay={toggleLocalPlayback}
@@ -1646,6 +1736,7 @@ export function PracticePlayer({
             totalBeats={song.totalBeats}
             secondsAt={secondsAt}
             localPlaying={localPlaying}
+            countInRemaining={countInRemaining}
             audioReady={audioReady}
             audioLoading={audioLoading}
             pendingPlay={pendingPlay}
@@ -1661,7 +1752,7 @@ export function PracticePlayer({
           {/* The YouTube section shows this too; the drawer's 混音 tab has it for a video that fails while that tab is open. */}
           {youtubeError && <div className="player-message error drawer-message" role="alert">{youtubeError}</div>}
 
-          <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} maximumBpm={maximumPlaybackBpm(song.bpm)} songTempo={songTempo} onChangeBpm={changeBpm} />
+          <TempoCard idPrefix={idPrefix} playbackBpm={playbackBpm} songTempo={songTempo} onChangeBpm={changeBpm} />
 
           {!touchLayout && mixer}
           </div>

@@ -29,13 +29,7 @@ export function compoundEighths(meter: MetronomePattern["meter"]): number {
   return meter === "6/8" || meter === "9/8" || meter === "12/8" ? Number.parseInt(meter, 10) : 0;
 }
 
-export function scoreMetronomePattern(
-  beat: number,
-  signature: MeasureOccurrence["timeSignature"],
-  tempoMap: TempoPoint[] | undefined,
-  scoreBpm: number,
-  speed: number,
-): MetronomePattern {
+function scoreQuarterBpm(beat: number, tempoMap: TempoPoint[] | undefined, scoreBpm: number): number {
   let quarterBpm = scoreBpm;
   let lastTempoBeat = -Infinity;
   for (const point of tempoMap ?? []) {
@@ -45,6 +39,33 @@ export function scoreMetronomePattern(
     }
   }
 
+  return quarterBpm;
+}
+
+export function scoreCountIn(
+  beat: number,
+  signature: MeasureOccurrence["timeSignature"],
+  tempoMap: TempoPoint[] | undefined,
+  scoreBpm: number,
+  speed: number,
+): { pulses: number; interval: number } {
+  const meter = signature && Number.isInteger(signature.beats) && signature.beats > 0 && signature.beats <= 32
+    && Number.isInteger(signature.beatType) && signature.beatType > 0
+    ? signature : { beats: 4, beatType: 4 };
+  const pulse = beatInQuarters(meter);
+  const quarterBpm = scoreQuarterBpm(beat, tempoMap, scoreBpm);
+  const pulses = Math.round((meter.beats * 4 / meter.beatType) / pulse);
+  return { pulses, interval: pulse * 60 / (quarterBpm * speed) };
+}
+
+export function scoreMetronomePattern(
+  beat: number,
+  signature: MeasureOccurrence["timeSignature"],
+  tempoMap: TempoPoint[] | undefined,
+  scoreBpm: number,
+  speed: number,
+): MetronomePattern {
+  const quarterBpm = scoreQuarterBpm(beat, tempoMap, scoreBpm);
   const valid = signature && Number.isInteger(signature.beats) && signature.beats >= 1 && signature.beats <= 12
     && Number.isInteger(signature.beatType) && signature.beatType > 0;
   const beats = valid ? signature.beats : 4;
@@ -74,6 +95,26 @@ export function metronomeAccent(settings: MetronomeSettings, beat: number): 0 | 
 
 function interval(settings: MetronomePattern): number {
   return 60 / settings.bpm / (compoundEighths(settings.meter) && settings.everyEighth ? 3 : 1);
+}
+
+export function scheduleMetronomeClick(
+  context: AudioContext, output: AudioNode, time: number, accent: 0 | 1 | 2, volume = 1,
+): OscillatorNode {
+  const oscillator = context.createOscillator();
+  const envelope = context.createGain();
+  oscillator.frequency.value = [960, 1170, 1430][accent];
+  envelope.gain.setValueAtTime(.001, time);
+  envelope.gain.exponentialRampToValueAtTime([.16, .21, .27][accent] * volume, time + .003);
+  envelope.gain.exponentialRampToValueAtTime(.001, time + .046);
+  oscillator.connect(envelope);
+  envelope.connect(output);
+  oscillator.addEventListener("ended", () => {
+    oscillator.disconnect();
+    envelope.disconnect();
+  }, { once: true });
+  oscillator.start(time);
+  oscillator.stop(time + .05);
+  return oscillator;
 }
 
 export class IndependentMetronomeAudio {
@@ -158,22 +199,9 @@ export class IndependentMetronomeAudio {
       const beat = this.nextBeat;
       const time = this.nextTime;
       const accent = metronomeAccent(settings, beat);
-      const oscillator = context.createOscillator();
-      const envelope = context.createGain();
-      oscillator.frequency.value = [960, 1170, 1430][accent];
-      envelope.gain.setValueAtTime(.001, time);
-      envelope.gain.exponentialRampToValueAtTime([.16, .21, .27][accent], time + .003);
-      envelope.gain.exponentialRampToValueAtTime(.001, time + .046);
-      oscillator.connect(envelope);
-      envelope.connect(output);
+      const oscillator = scheduleMetronomeClick(context, output, time, accent);
       this.oscillators.add(oscillator);
-      oscillator.onended = () => {
-        this.oscillators.delete(oscillator);
-        oscillator.disconnect();
-        envelope.disconnect();
-      };
-      oscillator.start(time);
-      oscillator.stop(time + .05);
+      oscillator.onended = () => this.oscillators.delete(oscillator);
 
       const id = window.setTimeout(() => {
         this.highlights.delete(id);

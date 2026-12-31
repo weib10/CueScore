@@ -478,12 +478,22 @@ test("6. A-B loop swaps reversed B and jumps into loop on playback start", async
   await settled();
   assert.equal(engine.playCalls, 1, "no restart, so no gap");
 
+  engine.beat = 9.37;
+  tempoPresetButtons(rendered.rerender())[1].props.onClick();
+  await settled();
+  assert.equal(engine.playHistory.at(-1).startBeat, 9.37, "a preset continues from the live playback position");
+  assert.equal(engine.playHistory.at(-1).speed, .75);
+  assert.deepEqual(loops().at(-1), [8, 12], "the loop survives a speed change");
+  tempoPresetButtons(rendered.rerender())[1].props.onClick();
+  await settled();
+  assert.equal(engine.playCalls, 2, "choosing the current speed does not restart playback");
+
   // Moving A, setting B and clearing while it plays all reach the engine.
   loopButtons()[0].props.onClick();
   await settled();
   findElement(rendered.rerender(), (node) => node.props?.className === "clear-loop").props.onClick();
   await settled();
-  assert.deepEqual(loops(), [[8, 12], [8, 12], null]);
+  assert.deepEqual(loops(), [[8, 12], [8, 12], [8, 12], null]);
   slider().props.onChange({ target: { value: "0" } });
   await settled();
   loopButtons()[1].props.onClick();
@@ -540,6 +550,47 @@ test("7. BPM reset button restores song.bpm and 1-tap mute toggles & restores vo
 const resetButton = (tree) => findElement(tree, (node) => node.type === "button" && node.props?.className === "reset-bpm-button");
 const wording = (node) => [node?.props ? node.props.children : node].flat(9).map((child) => (child?.props ? wording(child) : child || "")).join("");
 
+const tempoPresets = (tree) => findElement(tree, (node) => node.props?.["aria-label"] === "練習速度預設");
+const tempoPresetButtons = (tree) => findElements(tempoPresets(tree), (node) => node.type === "button");
+
+test("score speed presets on desktop use the opening tempo before rounding", async () => {
+  const song = { ...twoBarScore.song, bpm: 94.5, scoreTempoAvailable: true };
+  const rendered = await mountPracticePlayer({ data: { ...twoBarScore, song } });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜 BPM").props;
+  const buttons = () => tempoPresetButtons(rendered.rerender());
+  assert.deepEqual(buttons().map(wording), ["50%47 BPM", "75%71 BPM", "90%85 BPM", "100%95 BPM"]);
+
+  slider().onChange({ target: { value: "132" } });
+  for (const [index, bpm] of [47, 71, 85, 95].entries()) {
+    buttons()[index].props.onClick();
+    assert.equal(slider().value, bpm);
+    assert.equal(buttons()[index].props["aria-pressed"], true);
+  }
+  assert.equal(JSON.parse(rendered.storedValues.get("practice-settings:two-bar")).speed, 1);
+});
+
+test("score speed presets on touch show the default basis and the actual limited speed", async () => {
+  const song = { ...twoBarScore.song, bpm: 52, scoreTempoAvailable: false };
+  const rendered = await mountPracticePlayer({ data: { ...twoBarScore, song }, layoutMode: "mobile" });
+  const panel = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "調整速度");
+  const step = (label) => findElement(panel(), (node) => node.props?.["aria-label"] === label);
+  findElement(rendered.rerender(), (node) => node.props?.className === "bar-bpm-value").props.onClick();
+
+  assert.match(wording(tempoPresets(panel())), /依預設速度 52 BPM 計算/);
+  const buttons = () => tempoPresetButtons(panel());
+  assert.deepEqual(buttons().map(wording), ["50%30 BPM最低", "75%39 BPM", "90%47 BPM", "100%52 BPM"]);
+  const currentTempo = () => findElement(panel(), (node) => node.props?.className === "tempo-panel-value");
+  const bpm = () => currentTempo().props.children[0].props.children;
+  buttons()[0].props.onClick();
+  assert.equal(bpm(), 30);
+  assert.match(wording(currentTempo()), /BPM · 最低/);
+  assert.equal(step("BPM 減五").props.disabled, true);
+  step("BPM 加五").props.onClick();
+  assert.equal(bpm(), 35);
+  findElement(panel(), (node) => node.props?.className?.includes("tempo-panel-reset")).props.onClick();
+  assert.equal(bpm(), 52);
+});
+
 test("7a. a score without a tempo says 預設, a printed one 原速, in the note it is printed in", async () => {
   const show = async (song) => wording(resetButton((await mountPracticePlayer({ data: { ...twoBarScore, song: { ...twoBarScore.song, ...song } } })).rerender()));
   assert.equal(await show({ bpm: 76, scoreTempoAvailable: false }), "預設 76 BPM");
@@ -574,6 +625,18 @@ test("7a. a tempo that is no whole number is still the song's own, not a speed s
   const older = await mountPracticePlayer({ data: { ...twoBarScore, song: { ...song, bpm: 94.5 } } }, { stored: { "practice-settings:two-bar": JSON.stringify({ version: 6, speed: 95 / 94.5, playbackBpm: 95 }) } });
   slider(older).onChange({ target: { value: "95" } });
   assert.equal(saved(older).speed, 1);
+});
+
+test("a score with an original tempo under 30 BPM can return to its exact tempo", async () => {
+  const song = { ...twoBarScore.song, bpm: 24, scoreTempoAvailable: true };
+  const rendered = await mountPracticePlayer({ data: { ...twoBarScore, song } });
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜 BPM").props;
+  assert.equal(slider().value, 24);
+  assert.equal(slider().min, 24);
+  slider().onChange({ target: { value: "40" } });
+  tempoPresetButtons(rendered.rerender())[3].props.onClick();
+  assert.equal(slider().value, 24);
+  assert.equal(JSON.parse(rendered.storedValues.get("practice-settings:two-bar")).speed, 1);
 });
 
 test("7a. a speed nobody changed follows the score when its tempo is corrected; a chosen BPM stays", async () => {

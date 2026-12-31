@@ -61,6 +61,29 @@ test("a measure number printed twice keeps both measures apart", async () => {
   assert.deepEqual(boxes.map((box) => box.label), ["1", "1"]);
 });
 
+test("loop marks follow a repeat jump and exclude the unplayed first ending", async () => {
+  const { scoreLoopMarks, loopMeasureAttributes } = await loadBoxes();
+  const timeline = ["m1", "m2", "m3", "first-ending", "m2", "m3", "second-ending", "m6"].map(
+    (printedMeasureId, index) => ({ printedMeasureId, startBeat: index * 4, endBeat: (index + 1) * 4 }),
+  );
+
+  const repeatJump = scoreLoopMarks(timeline, 12, 20);
+  assert.equal(repeatJump.startId, "first-ending");
+  assert.equal(repeatJump.endId, "m2");
+  assert.deepEqual([...repeatJump.rangeIds], ["first-ending", "m2"]);
+  assert.equal(loopMeasureAttributes(repeatJump, ["m1"])["data-loop-range"], undefined);
+
+  const secondPass = scoreLoopMarks(timeline, 16, 28);
+  assert.deepEqual([...secondPass.rangeIds], ["m2", "m3", "second-ending"]);
+  assert.deepEqual(plain(loopMeasureAttributes(secondPass, ["first-ending"])), {});
+  assert.deepEqual(plain(loopMeasureAttributes(secondPass, ["first", "m2", "m3"])), {
+    "data-loop-start": "A", "data-loop-range": "true",
+  });
+  assert.deepEqual(plain(loopMeasureAttributes(secondPass, ["second-ending"])), {
+    "data-loop-end": "B", "data-loop-range": "true",
+  });
+});
+
 test("a range of measure numbers reads first–last", async () => {
   const { rangeLabel } = await loadBoxes();
   assert.equal(rangeLabel(12, 12), "12");

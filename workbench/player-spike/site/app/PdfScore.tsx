@@ -21,7 +21,7 @@ import {
 } from "./pageTurn";
 import { edgeOnPage, whiteOnPage } from "./pageInk";
 import { createRenderLedger, pageScrollToShow, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
-import { measureLabel, type DevBoxLayer } from "./measureBoxes";
+import { loopMeasureAttributes, measureLabel, type DevBoxLayer, type ScoreLoopMarks } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -32,6 +32,7 @@ type PdfScoreProps = {
   measures: MeasureRect[];
   currentMeasureId: string;
   currentMeasureNumber?: number;
+  loopMarks?: ScoreLoopMarks | null;
   /** The line that shows where playback is; it goes into the box of the current measure. */
   playheadLine?: ReactNode;
   displayMode: "page" | "continuous";
@@ -1108,6 +1109,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                           className={`measure-hotspot${active ? " is-current" : ""}`}
                           data-measure-id={measure.printedMeasureId}
                           data-measure-ids={measureIds(measure).join(" ")}
+                          {...loopMeasureAttributes(props.loopMarks, measureIds(measure))}
                           key={measure.printedMeasureId}
                           style={{
                             left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
@@ -1145,6 +1147,7 @@ function PdfPage({
   measures,
   currentMeasureId,
   playheadLine,
+  loopMarks,
   zoomed,
   onMeasureClick,
   devBoxes,
@@ -1154,6 +1157,7 @@ function PdfPage({
   measures: MeasureRect[];
   currentMeasureId: string;
   playheadLine?: ReactNode;
+  loopMarks?: ScoreLoopMarks | null;
   /** Zoomed pages are sized by CSS from their own shape, so the canvas is rendered for the page box itself. */
   zoomed: boolean;
   onMeasureClick: (measureId: string) => void;
@@ -1266,6 +1270,7 @@ function PdfPage({
               className={`measure-hotspot${active ? " is-current" : ""}`}
               data-measure-id={measure.printedMeasureId}
               data-measure-ids={measureIds(measure).join(" ")}
+              {...loopMeasureAttributes(loopMarks, measureIds(measure))}
               key={measure.printedMeasureId}
               style={{
                 left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
@@ -1537,6 +1542,7 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
             measures={props.measures.filter((measure) => measure.pageIndex === pageIndex)}
             currentMeasureId={props.currentMeasureId}
             playheadLine={props.playheadLine}
+            loopMarks={props.loopMarks}
             zoomed={props.zoom !== undefined && props.zoom !== 100}
             onMeasureClick={props.onMeasureClick}
             devBoxes={props.devBoxes}

@@ -1,4 +1,4 @@
-import type { MeasureRect } from "./testSong";
+import type { MeasureOccurrence, MeasureRect } from "./testSong";
 
 /** A rectangle in page fractions (0–1), as measure-map.json stores it. */
 export type BoxRect = { x: number; y: number; width: number; height: number };
@@ -24,6 +24,44 @@ export type DevBox = { key: string; pageIndex: number; rect: BoxRect; label: str
 
 /** A set of outlines drawn in one style: the measure rectangles in use ("after") or a baseline copy ("before"). */
 export type DevBoxLayer = { side: "after" | "before"; boxes: DevBox[] };
+
+export type ScoreLoopMarks = {
+  startId?: string;
+  endId?: string;
+  rangeIds: ReadonlySet<string>;
+};
+
+/** Project played occurrences back onto the parts of the score they share on paper. */
+export function scoreLoopMarks(
+  timeline: ReadonlyArray<MeasureOccurrence>,
+  startBeat: number | null,
+  endBeat: number | null,
+): ScoreLoopMarks | null {
+  if (startBeat === null && endBeat === null) return null;
+
+  const startId = startBeat === null ? undefined : timeline.find(
+    (measure) => measure.startBeat <= startBeat && startBeat < measure.endBeat,
+  )?.printedMeasureId;
+  const endId = endBeat === null ? undefined : timeline.find(
+    (measure) => measure.startBeat < endBeat && endBeat <= measure.endBeat,
+  )?.printedMeasureId;
+  const rangeIds = new Set<string>();
+  if (startBeat !== null && endBeat !== null && startBeat < endBeat) {
+    for (const measure of timeline) {
+      if (measure.endBeat > startBeat && measure.startBeat < endBeat) rangeIds.add(measure.printedMeasureId);
+    }
+  }
+  return { startId, endId, rangeIds };
+}
+
+export function loopMeasureAttributes(marks: ScoreLoopMarks | null | undefined, ids: string[]) {
+  if (!marks) return {};
+  return {
+    "data-loop-start": marks.startId !== undefined && ids.includes(marks.startId) ? "A" : undefined,
+    "data-loop-end": marks.endId !== undefined && ids.includes(marks.endId) ? "B" : undefined,
+    "data-loop-range": ids.some((id) => marks.rangeIds.has(id)) ? "true" : undefined,
+  };
+}
 
 /** Each measure id's printed number, from the first time the timeline plays it. */
 export function printedNumbers(timeline: Array<{ printedMeasureId: string; printedNumber: number }>): Record<string, number> {

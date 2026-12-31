@@ -122,6 +122,34 @@ async function giveBand(page: Page, song: FixtureSong): Promise<void> {
   }));
 }
 
+test("tempo presets use the original speed and a cancelled count-in never starts the band", async ({ page }) => {
+  const song = songWithPages(1);
+  await listen(page);
+  await giveBand(page, song);
+  await openSong(page, song);
+  await barOnScore(page, 3).click();
+  const presets = page.getByRole("group", { name: "練習速度預設" });
+  for (const [percent, bpm] of [[50, 45], [75, 68], [90, 81], [100, 90]]) {
+    await presets.getByRole("button", { name: new RegExp("^" + percent + "%") }).click();
+    await expect(bpmSlider(page)).toHaveValue(String(bpm));
+    await expect(timeline(page)).toHaveValue("8");
+  }
+  const count = page.getByRole("button", { name: "播放前預備拍" });
+  await expect(count).toHaveAttribute("aria-pressed", "false");
+  await count.click();
+  const play = visiblePlayButton(page);
+  await play.click();
+  await expect(play).toHaveAttribute("aria-label", "取消預備拍");
+  await expect(play).toHaveText(/[1-4]/);
+  await play.click();
+  const cancelled = await audioClock(page);
+  await expect.poll(() => audioClock(page)).toBeGreaterThan(cancelled + 3);
+  await expect(timeline(page)).toHaveValue("8");
+  expect(await soundsAfter(page, cancelled)).toEqual([]);
+  await startPlaying(page);
+  await expect.poll(async () => (await place(page)).beat).toBeGreaterThan(8);
+});
+
 test("pausing keeps the place, and play goes on from there", async ({ page }) => {
   await listen(page);
   await openSong(page, songWithPages(3)); // one beat a second
