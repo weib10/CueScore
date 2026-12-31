@@ -1,6 +1,6 @@
 :root {
   --ink: var(--dark-ink, #18343d);
-  --muted: var(--dark-muted, #6d7e82);
+  --muted: var(--dark-muted, #58696d);
   --teal: var(--dark-accent, #157f80);
   --teal-dark: var(--dark-accent-text, #0f6265);
   --mint: var(--dark-selected, #d9efea);
@@ -56,6 +56,7 @@ body {
 }
 
 button, input, select { font: inherit; }
+input::placeholder { color: var(--muted); opacity: 1; }
 button { color: inherit; touch-action: manipulation; }
 button:not(:disabled) { cursor: pointer; }
 @media (hover: hover) {
