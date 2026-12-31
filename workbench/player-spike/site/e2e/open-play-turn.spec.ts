@@ -133,6 +133,8 @@ test("next page shows page 2", async ({ page }, testInfo) => {
   await expectPageImageLoaded(page, 2);
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeHidden();
   await expect(page.locator(".page-return-button")).toBeVisible();
+  await expect(page.locator(".page-return-button")).toHaveText("回第 1 頁");
+  await expect(page.locator(".page-return-button")).toHaveAccessibleName("回第 1 頁");
   await expectZeroScoreOverlap("on preview page 2 with return button");
 
   const pillAfter = await page.locator(".page-turn-pill").boundingBox();
@@ -278,13 +280,15 @@ test("half-page look-ahead: the next page's top shows over the last two systems,
   await playButton.click();
   await expect(playButton).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
   await expect(upcoming).toBeVisible();
-  await expect(upcoming.locator(".half-turn-divider")).toHaveText("第 2 頁");
+  await expect(upcoming.locator(".half-turn-divider")).toHaveText("▲第 2 頁");
   await expect(page.getByRole("img", { name: "樂譜第 1 頁", exact: true })).toBeVisible();
   const first = await page.getByRole("img", { name: "樂譜第 1 頁", exact: true }).boundingBox();
   const early = await second.boundingBox();
   expect(early).toEqual(first);
-  const tag = await upcoming.locator(".half-turn-divider span").boundingBox();
-  expect(tag!.x, "the page number stands beside the paper").toBeGreaterThanOrEqual(first!.x + first!.width - 1);
+  const tag = await upcoming.locator(".half-turn-divider > span").boundingBox();
+  const barsEnd = await page.locator(".measure-hotspot:visible").evaluateAll((bars) => Math.max(...bars.map((bar) => bar.getBoundingClientRect().right)));
+  expect(tag!.x, "the page number stands beside the music").toBeGreaterThanOrEqual(barsEnd);
+  expect(await page.locator(".score-viewport").evaluate((view) => view.scrollWidth - view.clientWidth), "and adds no sideways scrolling").toBe(0);
   expect(tag!.x + tag!.width, "and inside the window").toBeLessThanOrEqual(page.viewportSize()!.width);
 
   await playButton.click();

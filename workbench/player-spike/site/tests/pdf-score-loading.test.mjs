@@ -14,7 +14,7 @@ function syntheticModule(context, exports) {
   }, { context });
 }
 
-async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [part] } = {}) {
+async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [part], edgeOnPage = () => null } = {}) {
   const querySelectors = [];
   const fakeWindow = {
     document: {
@@ -45,7 +45,7 @@ async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [p
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./pageTurn", await compilePageTurn(context)],
-    ["./pageInk", syntheticModule(context, { whiteOnPage })],
+    ["./pageInk", syntheticModule(context, { whiteOnPage, edgeOnPage })],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");
@@ -478,7 +478,7 @@ test("8. compact page pill opens quick-jump menu, return button snaps back, and 
   // Return button appears while viewing page 3 during playback on page 1.
   const returnBtn = findElement(p3, (node) => hasClass(node, "page-return-button"));
   assert.ok(returnBtn);
-  assert.equal(returnBtn.props["aria-label"], "回到播放中（第 1 頁）");
+  assert.equal(returnBtn.props["aria-label"], "回第 1 頁（播放中）");
   returnBtn.props.onClick({ detail: 1 });
   const backByBtn = rerender(props);
   assert.equal(findElement(visiblePageSlots(backByBtn)[0], (node) => hasClass(node, "image-score-page")).props["data-page"], 1);
@@ -604,7 +604,7 @@ test("11. half-page look-ahead lays the upcoming page over the top of this one, 
   const half = rerender({ ...base, halfPageTurn });
   const upcoming = upcomingOf(half);
   assert.equal(visiblePageSlots(half).length, 2);
-  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 -32px 55.00000000000001% 0)");
+  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 -64px 55.00000000000001% 0)");
   assert.equal(imageOf(upcoming, 3).props.style.clipPath, "inset(0 0 60% 0)");
   assert.deepEqual(barsOf(upcoming), ["m5", "m6"]);
   assert.ok(findElement(upcoming, (node) => node.type === "b" && [node.props.children].flat().join("") === "3"));
@@ -669,6 +669,21 @@ test("13. a page with no white space to split at, or a picture that cannot be re
   broken.rerender(props);
   await pixelsRead();
   assert.equal(upcoming(broken.rerender(props)), 0);
+});
+
+test("a page whose marks leave no straight way is shown down to a stepped edge between them", async () => {
+  const edge = [{ x: 0, y: 0.3 }, { x: 0.5, y: 0.3 }, { x: 0.5, y: 0.35 }, { x: 1, y: 0.35 }];
+  const here = { from: 0.45, to: 0.55 };
+  const uneven = { from: 0.28, to: 0.38 };
+  const { rerender } = await mountPdfScore({ whiteOnPage: (_image, part) => (part.from === here.from ? [part] : []), edgeOnPage: () => edge });
+  const props = threePageProps({ isPlaying: true, halfPageTurn: { key: "1>2", fromPage: 0, pageIndex: 1, currentGaps: [here], upcomingGaps: [uneven] } });
+  await loadPictures(rerender(props));
+  await loadPictures(rerender(props));
+  rerender(props);
+  await pixelsRead();
+  const upcoming = pageSlots(rerender(props)).find((slot) => hasClass(slot, "is-upcoming-page"));
+  const image = findElement(upcoming, (node) => node.type === "img");
+  assert.equal(image.props.style.clipPath, "polygon(0% 0%, 100% 0%, 100% 35%, 50% 35%, 50% 30%, 0% 30%)");
 });
 
 test("14. the pictures are read before the look-ahead is due, so it shows at once", async () => {

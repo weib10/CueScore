@@ -14,11 +14,12 @@ import {
   shouldTrackSwipePointer,
   type HalfPagePlan,
   type HalfPageTurn,
+  type PagePoint,
   type PageSpan,
   type PageTurnCommand,
   type SwipeStart,
 } from "./pageTurn";
-import { whiteOnPage } from "./pageInk";
+import { edgeOnPage, whiteOnPage } from "./pageInk";
 import { createRenderLedger, pageScrollToShow, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
 import type { DevBoxLayer } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
@@ -351,13 +352,13 @@ function PageTurnBar({
       <div className="page-return-slot">
         <span className="page-return-sizer" aria-hidden="true">
           <span className="page-return-dot" />
-          <span>{"回"}<span className="page-return-long">{"到"}</span>{`第 ${totalPages} 頁`}</span>
+          <span>{`回第 ${totalPages} 頁`}</span>
         </span>
         {isViewingOtherPage && (
           <button
             type="button"
             className={`page-return-button${isPlaying ? " is-playing" : ""}`}
-            aria-label={isPlaying ? `回到播放中（第 ${measurePageIndex + 1} 頁）` : `回到第 ${measurePageIndex + 1} 頁`}
+            aria-label={`回第 ${measurePageIndex + 1} 頁${isPlaying ? "（播放中）" : ""}`}
             onClick={(event) => {
               if (event?.detail > 0) event.currentTarget?.blur?.();
               setMenuOpen(false);
@@ -365,7 +366,7 @@ function PageTurnBar({
             }}
           >
             {isPlaying && <span className="page-return-dot" aria-hidden="true" />}
-            <span>{"回"}<span className="page-return-long">{"到"}</span>{`第 ${measurePageIndex + 1} 頁`}</span>
+            <span>{`回第 ${measurePageIndex + 1} 頁`}</span>
           </button>
         )}
       </div>
@@ -373,6 +374,13 @@ function PageTurnBar({
   );
   // Keep manual turns and preloading owned by the score, even when the controls share the toolbar.
   return host ? createPortal(bar, host) : bar;
+}
+
+/** What shows of the page picture shown early: down to a straight line, or to a stepped one between its marks. */
+function upcomingClip({ revealTo, edge }: HalfPageTurn): string {
+  if (!edge) return `inset(0 0 ${(1 - revealTo) * 100}% 0)`;
+  const corners = edge.map(({ x, y }) => `${x * 100}% ${y * 100}%`).reverse();
+  return `polygon(0% 0%, 100% 0%, ${corners.join(", ")})`;
 }
 
 function FollowReturnButton({
@@ -629,6 +637,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
   const [retryCounts, setRetryCounts] = useState<Record<number, number>>({});
   // Where each planned look-ahead splits its two pages, once their pictures have been read; null where they turn whole.
   const whitePartsRef = useRef(new Map<string, PageSpan[]>());
+  const edgesRef = useRef(new Map<string, PagePoint[] | null>());
   const [placedTurns, setPlacedTurns] = useState<Record<string, HalfPageTurn | null>>({});
   const [visitedPages, setVisitedPages] = useState<number[]>(() => (
     props.displayMode === "continuous" && props.pageNumber === undefined
@@ -834,8 +843,23 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
         timer = window.setTimeout(readNext, 0);
         return;
       }
-      const placed = placeHalfPageTurn(planToPlace, (pageIndex, part) => whitePartsRef.current.get(keyOf(pageIndex, part)) ?? []);
+      const uneven = planToPlace.upcomingGaps.find((part) => {
+        const key = keyOf(planToPlace.pageIndex, part);
+        return whitePartsRef.current.get(key)?.length === 0 && !edgesRef.current.has(key);
+      });
+      if (uneven) {
+        const image = imgNodesRef.current[`${pagesKey}:${planToPlace.pageIndex}`];
+        edgesRef.current.set(keyOf(planToPlace.pageIndex, uneven), image ? edgeOnPage(image, uneven) : null);
+        timer = window.setTimeout(readNext, 0);
+        return;
+      }
+      const placed = placeHalfPageTurn(
+        planToPlace,
+        (pageIndex, part) => whitePartsRef.current.get(keyOf(pageIndex, part)) ?? [],
+        (pageIndex, part) => edgesRef.current.get(keyOf(pageIndex, part)) ?? null,
+      );
       whitePartsRef.current.clear();
+      edgesRef.current.clear();
       setPlacedTurns((prev) => ({ ...prev, [planToPlace.key]: placed }));
     };
     timer = window.setTimeout(readNext, 0);
@@ -985,14 +1009,14 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 className={`pdf-page image-score-page${isLoading ? " is-loading" : ""}`}
                 data-page={pageIndex + 1}
                 aria-hidden={isLoading || undefined}
-                style={upcoming ? { clipPath: `inset(0 -32px ${(1 - upcoming.split) * 100}% 0)` } : undefined}
+                style={upcoming ? { clipPath: `inset(0 -64px ${(1 - upcoming.split) * 100}% 0)` } : undefined}
               >
                 <img
                   key={`${pageUrl}-${pageRetryCount}`}
                   ref={imgRefCallbacks[pageIndex]}
                   src={pageUrl}
                   alt={`樂譜第 ${pageIndex + 1} 頁`}
-                  style={upcoming ? { clipPath: `inset(0 0 ${(1 - upcoming.revealTo) * 100}% 0)` } : undefined}
+                  style={upcoming ? { clipPath: upcomingClip(upcoming) } : undefined}
                   onLoad={(event) => {
                     const img = event?.currentTarget;
                     if (img) noteAspect(img.parentElement, img.naturalWidth, img.naturalHeight);
@@ -1036,7 +1060,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 )}
                 {upcoming && (
                   <div className="half-turn-divider" style={{ top: `${upcoming.split * 100}%` }}>
-                    <span>第 <b>{pageIndex + 1}</b> 頁</span>
+                    <span><i aria-hidden="true">▲</i><span>第 <b>{pageIndex + 1}</b> 頁</span></span>
                   </div>
                 )}
               </div>

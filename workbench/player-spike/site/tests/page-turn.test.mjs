@@ -273,6 +273,41 @@ test("inkOfRows sees a hairline and the two sides of a box as strokes, and leave
   assert.deepEqual(page(span(3, (n) => [5 + n, 30])), rows(30, 1), "a staccato dot is wider than dust");
 });
 
+test("stepsThrough passes under a dynamic and over the boxed number beside it, touching neither", async () => {
+  const { stepsThrough } = await loadPageInk();
+  const width = 600;
+  const height = 60;
+  const page = (...boxes) => {
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (const [x, y, w, h] of boxes) for (let row = y; row < y + h; row += 1) data.fill(0, (row * width + x) * 4, (row * width + x + w) * 4);
+    return data;
+  };
+  const dynamic = [400, 8, 40, 24];
+  const number = [100, 26, 30, 30];
+  const steps = stepsThrough(page(dynamic, number), width, height);
+  assert.equal(steps[0].from, 0);
+  assert.equal(steps.at(-1).to, width);
+  steps.slice(1).forEach((step, index) => assert.equal(step.from, steps[index].to));
+  const rowAt = (x) => steps.find((step) => x >= step.from && x < step.to).row;
+  for (let x = 400; x < 440; x += 1) assert.ok(rowAt(x) > 32, `under the dynamic at ${x}`);
+  for (let x = 100; x < 130; x += 1) assert.ok(rowAt(x) < 26, `over the number at ${x}`);
+  // An edge has to turn between the marks, not along the side of one.
+  for (const step of steps.slice(1)) assert.ok(step.from >= 133 && step.from <= 397, `turns at ${step.from}`);
+  assert.equal(stepsThrough(page([90, 0, 30, 32], [118, 28, 30, 32]), width, height), null, "marks that meet leave no way");
+});
+
+test("placeHalfPageTurn takes a stepped edge where no straight line passes, if it stays above the systems being played", async () => {
+  const { placeHalfPageTurn } = await loadPageTurn();
+  const plan = { key: "k", fromPage: 0, pageIndex: 1, currentGaps: [{ from: 0.6, to: 0.7 }], upcomingGaps: [{ from: 0.2, to: 0.3 }, { from: 0.4, to: 0.5 }, { from: 0.62, to: 0.72 }, { from: 0.9, to: 1 }] };
+  const white = (page, part) => (page === 0 ? [{ from: 0.64, to: 0.68 }] : part.from === 0.2 ? [{ from: 0.24, to: 0.26 }] : []);
+  const edges = { 0.4: [{ x: 0, y: 0.44 }, { x: 0.5, y: 0.44 }, { x: 0.5, y: 0.46 }, { x: 1, y: 0.46 }], 0.62: [{ x: 0, y: 0.69 }, { x: 1, y: 0.69 }] };
+  const turn = placeHalfPageTurn(plan, white, (_page, part) => edges[part.from] ?? null);
+  near(turn.split, 0.66);
+  near(turn.revealTo, 0.46);
+  assert.equal(turn.edge, edges[0.4]);
+  near(placeHalfPageTurn(plan, white).revealTo, 0.25);
+});
+
 test("placeHalfPageTurn draws a short last page down to its foot", async () => {
   const { placeHalfPageTurn } = await loadPageTurn();
   const plan = { key: "k", fromPage: 0, pageIndex: 1, currentGaps: [{ from: 0.4, to: 0.5 }], upcomingGaps: [{ from: 0.2, to: 1 }] };

@@ -961,7 +961,7 @@ test("13. PdfScore page mode renders active page + page turn controls and Raster
     ["react/jsx-runtime", syntheticModule(context, jsxRuntime())],
     ["react-dom", syntheticModule(context, { createPortal: (bar) => bar })],
     ["./pageTurn", await compilePageTurn(context)],
-    ["./pageInk", syntheticModule(context, { whiteOnPage: () => [] })],
+    ["./pageInk", syntheticModule(context, { whiteOnPage: () => [], edgeOnPage: () => null })],
     ["./scoreZoom", await compileScoreZoom(context)],
   ]);
   const pdfMod = await compileTsModule(pdfScoreSourceUrl, "PdfScore.tsx", context, {

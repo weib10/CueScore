@@ -247,7 +247,12 @@ export type HalfPageTurn = {
   split: number;
   /** How far down the upcoming page is drawn (<= split), in white space of its own; from there to `split` stays blank. */
   revealTo: number;
+  /** The lower edge of the upcoming page where no straight line passes between its marks: corners from left to right. */
+  edge?: PagePoint[];
 };
+
+/** A place on a page, 0..1 of its width and height. */
+export type PagePoint = { x: number; y: number };
 
 /** A stretch of a page (0..1 of its height), from `from` down to `to`. */
 export type PageSpan = { from: number; to: number };
@@ -429,17 +434,19 @@ function whiteOverPlayed(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpa
 }
 
 /** The white stretch under the marks of the system over `gap`, on the page shown early. */
-function whiteUnderUpcoming(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
+export function whiteUnderUpcoming(spans: ReadonlyArray<PageSpan>, gap: PageSpan): PageSpan | undefined {
   return spans.find((_, at) => marksUnder(spans, at, gap) >= 0.5) ?? spans[spans.length - 1];
 }
 
 /**
  * Where to split so that neither page has a note, sign or word cut through; null when there is no such place and the
- * page turns whole. `whiteIn` gives the white stretches within a part of a page, top to bottom.
+ * page turns whole. `whiteIn` gives the white stretches within a part of a page, top to bottom; `edgeIn` a stepped way
+ * through a part that has none.
  */
 export function placeHalfPageTurn(
   plan: HalfPagePlan,
   whiteIn: (pageIndex: number, part: PageSpan) => ReadonlyArray<PageSpan>,
+  edgeIn: (pageIndex: number, part: PageSpan) => PagePoint[] | null = () => null,
 ): HalfPageTurn | null {
   for (const gap of plan.currentGaps) {
     const here = whiteOverPlayed(whiteIn(plan.fromPage, gap), gap);
@@ -451,7 +458,12 @@ export function placeHalfPageTurn(
       const spans = whiteIn(plan.pageIndex, part);
       const isFoot = index === plan.upcomingGaps.length - 1;
       const there = isFoot ? spans.filter((span) => span.from < here.to).pop() : whiteUnderUpcoming(spans, part);
-      if (!there) continue;
+      if (!there) {
+        const edge = edgeIn(plan.pageIndex, part);
+        const revealTo = edge ? Math.max(...edge.map((point) => point.y)) : 1;
+        if (!edge || revealTo + MIN_WHITE_SPAN > here.to) continue;
+        return { pageIndex: plan.pageIndex, split: Math.max(middleOf(here), revealTo), revealTo, edge };
+      }
       const shared = { from: Math.max(here.from, there.from), to: Math.min(here.to, there.to) };
       const room = shared.to - shared.from;
       const oneLine = { pageIndex: plan.pageIndex, split: middleOf(shared), revealTo: middleOf(shared) };

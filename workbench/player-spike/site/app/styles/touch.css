@@ -186,7 +186,6 @@
 .practice-app[data-layout="mobile"] .score-footer-host .page-turn-bar {
   width: 100%; margin: 0; column-gap: 6px;
 }
-.practice-app[data-layout="mobile"] .score-footer-host .page-return-long { display: none; }
 .practice-app[data-layout="mobile"] .score-footer-host .page-return-slot { max-width: 100%; }
 .practice-app[data-layout="mobile"] .score-footer-host .page-turn-step {
   flex: none; width: 44px; min-width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0;
@@ -331,7 +330,10 @@
 }
 .practice-app[data-layout="mobile"] .score-menu-summary { display: none; }
 .practice-app[data-layout="mobile"] .score-viewport { padding-top: 4px; padding-bottom: 12px; }
-.practice-app[data-layout="mobile"] .half-turn-divider span { width: 11px; padding: 4px 0; font-size: 9px; }
+.practice-app[data-layout="mobile"] .half-turn-divider > span {
+  left: calc(100% - 7px); width: 18px; padding: 4px 0; border-radius: 6px;
+}
+.practice-app[data-layout="mobile"] .half-turn-divider > span > span { writing-mode: vertical-rl; }
 .practice-app[data-layout="mobile"] .control-panel { height: 62%; padding-bottom: 12px; }
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }
