@@ -1051,6 +1051,38 @@ class SecurityBoundaryTransportTests(unittest.TestCase):
         self.assertEqual(range_resp.status, 401)
         self.assertIsNone(range_resp.getheader("Content-Range"))
 
+    def test_unknown_static_paths_return_chinese_404_page_with_headers(self) -> None:
+        fixture = _LoopbackServerFixture()
+        self.addCleanup(fixture.stop)
+        (fixture.site / "index.html").write_text("<!doctype html><title>CueScore</title>", encoding="utf-8")
+        fixture.start()
+
+        conn = fixture.connection()
+        self.addCleanup(conn.close)
+
+        for path in ("/songs/does-not-exist", "/nope/deep", "/missing/dir/"):
+            with self.subTest(path=path):
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                body = resp.read()
+                text = body.decode("utf-8")
+                self.assertEqual(resp.status, 404)
+                self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(resp.getheader("ETag"))
+                self.assertEqual(int(resp.getheader("Content-Length") or "-1"), len(body))
+                self.assertIn("text/html", resp.getheader("Content-Type") or "")
+                self.assertIn('href="/"', text)
+                self.assertIn("回曲庫", text)
+                self.assertIn("找不到這個頁面", text)
+                self.assertIsNotNone(resp.getheader("X-Content-Type-Options"))
+                self.assertNotEqual((resp.getheader("Connection") or "").lower(), "close")
+
+        # Keep-Alive socket remains usable after multiple 404 HTML responses.
+        conn.request("GET", "/")
+        ok_resp = conn.getresponse()
+        ok_resp.read()
+        self.assertEqual(ok_resp.status, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

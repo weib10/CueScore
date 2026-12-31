@@ -2232,3 +2232,43 @@ test("document.title follows the active song and restores CueScore on back", asy
   library.rerender();
   assert.equal(library.document.title, "CueScore", "returning to the library restores CueScore");
 });
+
+test("invalid and unready #song= hashes show Traditional Chinese feedback and clear the hash", async () => {
+  const songs = [
+    reviewedSong,
+    { ...reviewedSong, id: "queued-1", title: "排隊中的曲子", status: "queued", musicXml: null },
+    { ...reviewedSong, id: "error-1", title: "辨識失敗的曲子", status: "error", musicXml: null },
+    { ...reviewedSong, id: "cancelled-1", title: "已取消的曲子", status: "cancelled", musicXml: null },
+  ];
+  const handleRequest = async (url) => (String(url) === "/api/songs" ? jsonResponse({ songs, canWrite: true }) : jsonResponse({ ok: true }));
+
+  const missing = await renderLibrary({ handleRequest, hash: "#song=does-not-exist" });
+  await settled();
+  let tree = missing.rerender();
+  assert.ok(findByText(tree, "找不到這首曲子，可能已被刪除"), "initial missing hash shows Chinese error notice");
+  assert.equal(missing.fakeWindow.location.hash, "", "initial missing hash is cleared");
+
+  const queued = await renderLibrary({ handleRequest, hash: "#song=queued-1" });
+  await settled();
+  tree = queued.rerender();
+  assert.ok(findByText(tree, "「排隊中的曲子」尚未完成辨識，暫時無法開啟"), "initial queued hash shows status message");
+  assert.equal(queued.fakeWindow.location.hash, "", "initial queued hash is cleared");
+
+  const live = await renderLibrary({ handleRequest });
+  await settled();
+  live.rerender();
+  live.dispatchHashChange("#song=error-1");
+  tree = live.rerender();
+  assert.ok(findByText(tree, "「辨識失敗的曲子」辨識失敗，暫時無法開啟"), "hashchange to error song shows status message");
+  assert.equal(live.fakeWindow.location.hash, "", "hashchange clears invalid hash");
+
+  live.dispatchHashChange("#song=cancelled-1");
+  tree = live.rerender();
+  assert.ok(findByText(tree, "「已取消的曲子」已取消辨識，暫時無法開啟"), "hashchange to cancelled song shows status message");
+  assert.equal(live.fakeWindow.location.hash, "", "hashchange clears cancelled hash");
+
+  live.dispatchHashChange("#song=still-missing");
+  tree = live.rerender();
+  assert.ok(findByText(tree, "找不到這首曲子，可能已被刪除"), "hashchange to missing song shows Chinese message");
+  assert.equal(live.fakeWindow.location.hash, "", "hashchange clears missing hash");
+});

@@ -5953,7 +5953,11 @@ def static_cache_policy(canonical_path: str) -> tuple[str, bool]:
     lowered = canonical_path.lower()
     if lowered.startswith("/chunks/") and lowered.endswith(".js"):
         return "private, max-age=31536000, immutable", True
-    if (lowered.startswith("/audio/") and lowered.endswith(".wav")) or lowered == "/pdf.worker.min.mjs":
+    if (
+        (lowered.startswith("/audio/") and lowered.endswith(".wav"))
+        or lowered == "/pdf.worker.min.mjs"
+        or lowered.startswith("/pdfjs/")
+    ):
         return "private, max-age=86400", True
     return "no-store", False
 
@@ -5974,6 +5978,11 @@ class PracticeHandler(SimpleHTTPRequestHandler):
     server_version = APP_HTTP_AGENT
     protocol_version = "HTTP/1.1"
     timeout = 30
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".wasm": "application/wasm",
+        ".mjs": "text/javascript",
+    }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(SITE), **kwargs)
@@ -6082,11 +6091,51 @@ class PracticeHandler(SimpleHTTPRequestHandler):
         self._has_cache_control = False
         super().end_headers()
 
+    _NOT_FOUND_HTML = """<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>找不到這個頁面 · CueScore</title>
+    <script>
+      (() => {
+        let saved;
+        try { saved = window.localStorage.getItem("cuescore-theme"); } catch {}
+        document.documentElement.dataset.theme = saved === "light" || saved === "dark"
+          ? saved
+          : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      })();
+    </script>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, sans-serif; background: #f2eee4; color: #18343d; }
+      main { max-width: 520px; margin: 80px auto; padding: 24px; border-radius: 18px; border: 1px solid #d8dedb; background: #fffefb; text-align: center; }
+      h1 { margin: 0 0 12px; font-size: 22px; }
+      p { margin: 0 0 20px; color: #58696d; line-height: 1.6; }
+      a { display: inline-block; padding: 10px 20px; border-radius: 999px; background: #157f80; color: #fffefb; text-decoration: none; font-weight: 600; }
+      html[data-theme="dark"] body { background: #101c20; color: #edf6f3; }
+      html[data-theme="dark"] main { border-color: #3b5357; background: #192a2e; }
+      html[data-theme="dark"] p { color: #b2c6c3; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>找不到這個頁面</h1>
+      <p>這個網址不存在，或內容已經移動。</p>
+      <a href="/">回曲庫</a>
+    </main>
+  </body>
+</html>
+"""
+
+
     def send_error(
         self,
         code: int,
         message: str | None = None,
         explain: str | None = None,
+        *,
+        html_body: str | None = None,
     ) -> None:
         try:
             shortmsg, longmsg = self.responses[code]
@@ -6109,19 +6158,26 @@ class PracticeHandler(SimpleHTTPRequestHandler):
             HTTPStatus.RESET_CONTENT,
             HTTPStatus.NOT_MODIFIED,
         ):
-            content = self.error_message_format % {
-                "code": int(code),
-                "message": html.escape(message, quote=False),
-                "explain": html.escape(explain, quote=False),
-            }
-            body = content.encode("utf-8", "replace")
+            if html_body is not None:
+                body = html_body.encode("utf-8", "replace")
+                content_type = "text/html; charset=utf-8"
+            else:
+                content = self.error_message_format % {
+                    "code": int(code),
+                    "message": html.escape(message, quote=False),
+                    "explain": html.escape(explain, quote=False),
+                }
+                body = content.encode("utf-8", "replace")
+                content_type = self.error_content_type
+        else:
+            content_type = self.error_content_type
         try:
             self.send_response(code, message)
             self.send_header("Cache-Control", "no-store")
             if not keep_alive:
                 self.send_header("Connection", "close")
             if body is not None:
-                self.send_header("Content-Type", self.error_content_type)
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
             else:
                 self.send_header("Content-Length", "0")
@@ -6159,6 +6215,43 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 self.send_header(name, header_value)
             self.end_headers()
             if not getattr(self, "_head_only", False) and getattr(self, "command", "GET") != "HEAD":
+                self.wfile.write(body)
+        except _CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
+
+    def _serve_json_cached(
+        self,
+        value: Any,
+        *,
+        cache_control: str,
+        vary: str | None = None,
+        head_only: bool = False,
+    ) -> None:
+        raw_body = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        use_gzip = len(raw_body) >= GZIP_MIN_BYTES and accepts_gzip(self._get_header("Accept-Encoding"))
+        digest = hashlib.sha256(raw_body).hexdigest()[:32]
+        etag = f'W/"geom-{digest}{"-gz" if use_gzip else ""}"'
+        vary_header = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+        try:
+            if if_none_match_matches(self._get_header("If-None-Match"), etag):
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("Cache-Control", cache_control)
+                self.send_header("ETag", etag)
+                self.send_header("Vary", vary_header)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = gzip.compress(raw_body, compresslevel=GZIP_COMPRESS_LEVEL, mtime=0) if use_gzip else raw_body
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("ETag", etag)
+            self.send_header("Vary", vary_header)
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if not head_only and getattr(self, "command", "GET") != "HEAD":
                 self.wfile.write(body)
         except _CLIENT_DISCONNECT_ERRORS:
             self.close_connection = True
@@ -6370,7 +6463,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 and self._get_header("X-CueScore-Note-Geometry") == "1"):
             enriched = map_with_note_geometry(target)
             if enriched is not None:
-                self.json_response(enriched, headers={"Vary": "X-CueScore-Note-Geometry"})
+                self._serve_json_cached(
+                    enriched,
+                    cache_control="private, no-cache",
+                    vary="X-CueScore-Note-Geometry",
+                    head_only=head_only,
+                )
                 return
         mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         self._serve_file(
@@ -6425,7 +6523,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return
             if not candidate.is_relative_to(site_root):
-                self.send_error(HTTPStatus.NOT_FOUND)
+                self.send_error(HTTPStatus.NOT_FOUND, html_body=self._NOT_FOUND_HTML)
                 return
             if candidate.is_dir():
                 if not parsed.path.endswith("/"):
@@ -6446,12 +6544,12 @@ class PracticeHandler(SimpleHTTPRequestHandler):
                     return
                 target = (candidate / "index.html").resolve()
             elif unquoted.endswith("/") or unquoted.endswith("\\"):
-                self.send_error(HTTPStatus.NOT_FOUND)
+                self.send_error(HTTPStatus.NOT_FOUND, html_body=self._NOT_FOUND_HTML)
                 return
             else:
                 target = candidate
         if not target.is_relative_to(site_root) or not target.is_file():
-            self.send_error(HTTPStatus.NOT_FOUND)
+            self.send_error(HTTPStatus.NOT_FOUND, html_body=self._NOT_FOUND_HTML)
             return
         canonical = "/" + target.relative_to(site_root).as_posix()
         cache_control, allow_etag = static_cache_policy(canonical)

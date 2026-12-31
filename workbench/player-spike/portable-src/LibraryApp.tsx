@@ -352,6 +352,25 @@ const readSongHash = (): string | null => (
   typeof window !== "undefined" ? parseSongHash(window.location?.hash) : null
 );
 
+const clearSongHash = (): void => {
+  if (typeof window === "undefined" || !window.location || !parseSongHash(window.location.hash)) return;
+  const base = `${window.location.pathname ?? "/"}${window.location.search ?? ""}`;
+  if (typeof window.history?.replaceState === "function") {
+    window.history.replaceState(null, "", base);
+  } else if (typeof window.history?.pushState === "function") {
+    window.history.pushState(null, "", base);
+  } else {
+    try { window.location.hash = ""; } catch { /* ignore */ }
+  }
+};
+
+const unopenableSongMessage = (existing: SongManifest | undefined): string => {
+  if (!existing) return "找不到這首曲子，可能已被刪除";
+  if (existing.status === "error") return `「${existing.title}」辨識失敗，暫時無法開啟`;
+  if (existing.status === "cancelled") return `「${existing.title}」已取消辨識，暫時無法開啟`;
+  return `「${existing.title}」尚未完成辨識，暫時無法開啟`;
+};
+
 /**
  * Developer mode is on while the URL has `?dev` or `?dev=1` and off for no `dev` or `dev=0`/`dev=false`.  It is read
  * once and kept nowhere, so a normal visit never shows developer-only views such as the recognized score.
@@ -878,7 +897,12 @@ export function LibraryApp() {
     const match = librarySongs.find((song) => (
       song.id === targetId && Boolean(song.musicXml) && ["review", "confirmed"].includes(song.status)
     ));
-    if (!match) return;
+    if (!match) {
+      const existing = librarySongs.find((song) => song.id === targetId);
+      setError(unopenableSongMessage(existing));
+      clearSongHash();
+      return;
+    }
     chooseInstrument(match.instrument);
     void openImportedSong(match);
   }, [chooseInstrument, libraryLoaded, librarySongs, openImportedSong, pairingRequired]);
@@ -901,7 +925,10 @@ export function LibraryApp() {
         chooseInstrument(match.instrument);
         void openImportedSong(match);
       } else {
+        const existing = songsRef.current.find((song) => song.id === targetId);
         setActiveSong(null);
+        setError(unopenableSongMessage(existing));
+        clearSongHash();
       }
     };
     window.addEventListener("hashchange", handleHashChange);
@@ -1402,16 +1429,7 @@ export function LibraryApp() {
   const exitActiveSong = useCallback(() => {
     cancelPendingOpen();
     setActiveSong(null);
-    if (typeof window !== "undefined" && window.location && parseSongHash(window.location.hash)) {
-      const base = `${window.location.pathname ?? "/"}${window.location.search ?? ""}`;
-      if (typeof window.history?.replaceState === "function") {
-        window.history.replaceState(null, "", base);
-      } else if (typeof window.history?.pushState === "function") {
-        window.history.pushState(null, "", base);
-      } else {
-        try { window.location.hash = ""; } catch { /* ignore */ }
-      }
-    }
+    clearSongHash();
     if (!pendingRef.current) void refreshSongs();
   }, [cancelPendingOpen, refreshSongs]);
 
