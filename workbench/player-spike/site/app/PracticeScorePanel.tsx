@@ -113,7 +113,7 @@ export function PracticeScorePanel({
           <div className="section-heading"><span>樂譜顯示</span></div>
           <div className="segmented drawer-segmented" role="group" aria-label="樂譜顯示模式">
             <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
-            <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>符合寬度</button>
+            <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>連續</button>
           </div>
           {halfTurnSwitch}
         </section>

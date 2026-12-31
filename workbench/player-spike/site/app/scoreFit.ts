@@ -2,7 +2,7 @@ import type { LayoutMode } from "./useLayoutMode";
 
 /**
  * How the score fits the screen: "page" shows one whole page at a time (整頁); "continuous" stacks the pages at
- * the width of the score area and scrolls up and down (符合寬度; the desktop calls it 連續).
+ * the width of the score area and scrolls up and down (連續).
  */
 export type DisplayMode = "page" | "continuous";
 

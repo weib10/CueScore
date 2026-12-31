@@ -210,7 +210,7 @@
 .score-viewport[data-score-zoom="75"] { --score-zoom: .75; }
 .score-viewport[data-score-zoom="125"] { --score-zoom: 1.25; }
 .score-viewport[data-score-zoom="150"] { --score-zoom: 1.5; }
-/* 符合寬度 fills the score area: the desktop's 870px cap would leave an iPad held sideways with wide margins. */
+/* 連續 fills the score area: the desktop's 870px cap would leave an iPad held sideways with wide margins. */
 .practice-app:not([data-layout="desktop"]) .score-viewport .pdf-document.mode-continuous { width: 100%; }
 .practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-continuous { width: calc(100% * var(--score-zoom)); }
 .practice-app:not([data-layout="desktop"]) .score-viewport[data-score-zoom] .pdf-document.mode-page .pdf-page {

@@ -123,8 +123,8 @@ test.describe("the iPad and phone player", () => {
     const menu = await openScoreMenu(page);
     const fit = menu.getByRole("group", { name: "譜面顯示", exact: true });
     await expect(fit.getByRole("button", { name: "整頁", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await fit.getByRole("button", { name: "符合寬度", exact: true }).click();
-    await expect(fit.getByRole("button", { name: "符合寬度", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await fit.getByRole("button", { name: "連續", exact: true }).click();
+    await expect(fit.getByRole("button", { name: "連續", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(scoreDocument(page)).toHaveClass(/mode-continuous/);
     await menu.getByRole("button", { name: "完成", exact: true }).click();
     await expect(scoreMenu(page)).toHaveCount(0);
@@ -135,7 +135,7 @@ test.describe("the iPad and phone player", () => {
     // The drawer's 練習與譜面 tab shows the same state, and changing it there changes the menu.
     await openDrawerTab(page, "練習與譜面");
     const drawerFit = drawer(page).getByRole("group", { name: "樂譜顯示模式", exact: true });
-    await expect(drawerFit.getByRole("button", { name: "符合寬度", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(drawerFit.getByRole("button", { name: "連續", exact: true })).toHaveAttribute("aria-pressed", "true");
     await drawerFit.getByRole("button", { name: "整頁", exact: true }).click();
     await page.getByRole("button", { name: "關閉控制抽屜", exact: true }).filter({ visible: true }).click();
     await expect(scoreDocument(page)).toHaveClass(/mode-page/);
@@ -441,7 +441,7 @@ test.describe("whole page or fit width without a choice", () => {
         area: (document.querySelector(".score-viewport") as HTMLElement).clientWidth,
       }));
       expect(widths.page, "the page is as wide as the score area allows").toBeGreaterThan(Math.min(870, widths.area - 40));
-      await expect(menuButton(page)).toContainText("符合寬度");
+      await expect(menuButton(page)).toContainText("連續");
     }
     expect(await horizontalScrollers(page)).toEqual([]);
   });
@@ -565,14 +565,14 @@ test.describe("the desktop player", () => {
   test("the score toolbar offers the score source only in developer mode", async ({ page }) => {
     const song = songWithPages(3);
     await openSong(page, song);
-    await expect(page.getByRole("button", { name: "真實樂譜", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "原始 PDF", exact: true })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "樂譜來源切換", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "辨識樂譜", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "辨識譜", exact: true })).toHaveCount(0);
 
     await openSong(page, song, { path: "/?dev=1" });
     const source = page.getByRole("group", { name: "樂譜來源切換", exact: true });
-    await expect(source.getByRole("button", { name: "真實樂譜", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await source.getByRole("button", { name: "辨識樂譜", exact: true }).click();
+    await expect(source.getByRole("button", { name: "原始 PDF", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await source.getByRole("button", { name: "辨識譜", exact: true }).click();
     await expect(page.locator(".recognized-score-document")).toBeVisible();
   });
 });

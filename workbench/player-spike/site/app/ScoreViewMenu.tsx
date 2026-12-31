@@ -61,7 +61,7 @@ export function ScoreViewMenu({
               <span className="popover-label">顯示</span>
               <div className="segmented" role="group" aria-label="譜面顯示">
                 <button type="button" className={displayMode === "page" ? "active" : ""} aria-pressed={displayMode === "page"} onClick={() => onDisplayModeChange("page")}>整頁</button>
-                <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>符合寬度</button>
+                <button type="button" className={displayMode === "continuous" ? "active" : ""} aria-pressed={displayMode === "continuous"} onClick={() => onDisplayModeChange("continuous")}>連續</button>
               </div>
             </div>
             <div className="popover-row">

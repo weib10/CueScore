@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 
-// Whole page (整頁) or fit width (符合寬度): the person's choice per song, else the screen's default.
+// Whole page (整頁) or continuous (連續): the person's choice per song, else the screen's default.
 
 async function compile(file, link = () => { throw new Error(`${file} must not import anything at run time`); }, globals = {}) {
   const url = new URL(`../app/${file}`, import.meta.url);

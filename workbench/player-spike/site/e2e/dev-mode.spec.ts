@@ -138,7 +138,7 @@ test.describe("measure boxes", () => {
         await expectAligned(page, `at ${size}`);
       }
       await page.getByRole("button", { name: /^譜面/ }).click();
-      await scoreMenu(page).getByRole("group", { name: "譜面顯示", exact: true }).getByRole("button", { name: "符合寬度", exact: true }).click();
+      await scoreMenu(page).getByRole("group", { name: "譜面顯示", exact: true }).getByRole("button", { name: "連續", exact: true }).click();
       await page.keyboard.press("Escape");
       await expectAligned(page, "in fit width");
       await expectTapThrough(page, touch, "5");
@@ -255,7 +255,7 @@ test.describe("before/after comparison", () => {
   });
 
   /** The name this layout gives the original score in its source switch: the toolbar's (desktop) or the 譜面 menu's (iPad, phone). */
-  const originalName = (touch: boolean) => (touch ? "原始 PDF" : "真實樂譜");
+  const originalName = () => "原始 PDF";
   const scoreMenu = (page: Page) => page.getByRole("dialog", { name: "譜面設定" });
 
   /** Switch the score source with the control this layout has; the 譜面 menu stays open (touch) for the caller to look at. */
@@ -266,7 +266,7 @@ test.describe("before/after comparison", () => {
         .getByRole("button", { name: source === "original" ? "原始 PDF" : "辨識譜", exact: true }).click();
     } else {
       await page.getByRole("group", { name: "樂譜來源切換", exact: true })
-        .getByRole("button", { name: source === "original" ? "真實樂譜" : "辨識樂譜", exact: true }).click();
+        .getByRole("button", { name: source === "original" ? "原始 PDF" : "辨識譜", exact: true }).click();
     }
   }
 
@@ -300,7 +300,7 @@ test.describe("before/after comparison", () => {
       await expect(views).toHaveCount(0);
       await expect(strip(page).locator(".dev-compare-legend")).toHaveCount(0);
       await expect(changeList(page, "框有變的小節")).toHaveCount(0);
-      await expect(strip(page).locator(".dev-compare-note")).toHaveText(`小節框的比對要切回「${originalName(touch)}」才看得到。`);
+      await expect(strip(page).locator(".dev-compare-note")).toHaveText(`小節框的比對要切回「${originalName()}」才看得到。`);
       await expect(strip(page)).not.toContainText("框有變");
       await expect(page.locator(".dev-box")).toHaveCount(0);
       await expect(changeList(page, "內容有變的小節")).toContainText("內容有變 4");
@@ -347,7 +347,7 @@ test.describe("before/after comparison", () => {
 
   test("with no usable baseline the recognized score's strip does not claim to draw boxes", async ({ page }, testInfo) => {
     const touch = isTouchProject(testInfo);
-    const view = `「${originalName(touch)}」`;
+    const view = `「${originalName()}」`;
     // No baseline files at all (the one-page song has none), then a baseline file the server cannot give.
     await openSong(page, songWithPages(1), { path: "/?dev=1" });
     await expect(strip(page)).toHaveText("沒有改動前的基準檔，只畫目前的小節框。");

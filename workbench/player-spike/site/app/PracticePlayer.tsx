@@ -1478,7 +1478,7 @@ export function PracticePlayer({
             <DevComparePanel
               baseline={devBaseline}
               recognized={recognizedShown}
-              originalName={touchLayout ? "原始 PDF" : "真實樂譜"}
+              originalName="原始 PDF"
               view={devCompareView}
               boxRanges={devCompare.boxRanges}
               boxCount={devCompare.boxChanges.length}

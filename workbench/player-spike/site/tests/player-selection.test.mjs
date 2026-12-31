@@ -743,7 +743,7 @@ test("player without developer mode offers no score-source switch, even when Mus
   assert.equal(findElement(rendered.tree, (node) => node.type === rendered.recognizedScoreType), null);
   assert.equal(findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜來源切換"), null);
   assert.equal(
-    findElement(rendered.tree, (node) => node.type === "button" && node.props.children === "辨識樂譜"),
+    findElement(rendered.tree, (node) => node.type === "button" && node.props.children === "辨識譜"),
     null,
   );
   assert.ok(findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜顯示模式"));
@@ -762,7 +762,7 @@ test("player in developer mode defaults to real score, switches to recognized no
 
   const sourceSwitch = findElement(rendered.tree, (node) => node.props?.["aria-label"] === "樂譜來源切換");
   const recognizedButton = findElement(sourceSwitch, (node) => (
-    node.type === "button" && node.props.children === "辨識樂譜"
+    node.type === "button" && node.props.children === "辨識譜"
   ));
   assert.ok(recognizedButton, "shows toggle when MusicXML is present");
   recognizedButton.props.onClick();

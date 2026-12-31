@@ -18,12 +18,12 @@ type ScoreHeaderProps = {
 };
 
 /**
- * What the 譜面 button says is on screen now: "符合寬度 · 125%"; in developer mode, where there is a second score
- * to pick, "原始 PDF · 符合寬度 · 125%" or "辨識譜".
+ * What the 譜面 button says is on screen now: "連續 · 125%"; in developer mode, where there is a second score
+ * to pick, "原始 PDF · 連續 · 125%" or "辨識譜".
  */
 export function scoreViewSummary(scoreView: "real" | "recognized", hasRecognizedScore: boolean, displayMode: DisplayMode, zoom: number): string {
   if (scoreView === "recognized" && hasRecognizedScore) return "辨識譜";
-  return [...(hasRecognizedScore ? ["原始 PDF"] : []), displayMode === "continuous" ? "符合寬度" : "整頁", ...(zoom !== 100 ? [`${zoom}%`] : [])].join(" · ");
+  return [...(hasRecognizedScore ? ["原始 PDF"] : []), displayMode === "continuous" ? "連續" : "整頁", ...(zoom !== 100 ? [`${zoom}%`] : [])].join(" · ");
 }
 
 /**

@@ -263,7 +263,7 @@ export async function openSongFromLibrary(page: Page, song: FixtureSong): Promis
 
 /**
  * Before the page loads, store a whole-page (整頁) choice for this song unless one is stored already: for tests
- * about whole-page mode, because without a choice an iPad held sideways opens a score in fit width (符合寬度).
+ * about whole-page mode, because without a choice an iPad held sideways opens a score in continuous mode (連續).
  */
 export async function chooseWholePage(page: Page, song: FixtureSong): Promise<void> {
   await page.addInitScript((id) => {

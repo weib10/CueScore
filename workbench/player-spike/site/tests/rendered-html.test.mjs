@@ -99,8 +99,8 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
   assert.match(player, /videoSongIds\(youtubeLibrary\.videos\[videoId\]\)\.includes\(song\.songId\)/);
   assert.match(player, /可和樂譜同時播放/);
   assert.match(player, /搜尋 YouTube 影片/);
-  assert.match(player, /真實樂譜/);
-  assert.match(player, /辨識樂譜/);
+  assert.match(player, /原始 PDF/);
+  assert.match(player, /辨識譜/);
   assert.doesNotMatch(player, /scoreSync|startYouTubeGuideAt|save-segment|設定練習片段/);
   assert.match(library, /加入總譜/);
   assert.match(library, /\.musicxml,\.xml,\.mxl/);

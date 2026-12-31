@@ -70,13 +70,13 @@ export function ScoreToolbar({
               className={scoreView === "real" ? "active" : ""}
               aria-pressed={scoreView === "real"}
               onClick={() => onScoreViewChange("real")}
-            >真實樂譜</button>
+            >原始 PDF</button>
             <button
               type="button"
               className={scoreView === "recognized" ? "active" : ""}
               aria-pressed={scoreView === "recognized"}
               onClick={() => onScoreViewChange("recognized")}
-            >辨識樂譜</button>
+            >辨識譜</button>
           </div>
         )}
         {onMeasureBoxesChange && (scoreView === "real" || !hasRecognizedScore) && (

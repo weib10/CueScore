@@ -62,7 +62,7 @@ for (const view of ["original", "recognized"] as const) {
     const hasWebAudio = await page.evaluate(() => typeof window.AudioContext === "function");
     test.skip(!hasWebAudio, "this browser build has no Web Audio (AudioContext is undefined), so nothing can play");
     if (view === "recognized") {
-      await page.getByRole("group", { name: "樂譜來源切換", exact: true }).getByRole("button", { name: "辨識樂譜", exact: true }).click();
+      await page.getByRole("group", { name: "樂譜來源切換", exact: true }).getByRole("button", { name: "辨識譜", exact: true }).click();
       await expect(page.locator(".recognized-score-document .playhead-line")).toBeAttached();
     }
     const start = await playhead(page);
