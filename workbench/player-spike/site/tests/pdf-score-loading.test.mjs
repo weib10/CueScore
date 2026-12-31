@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
 import { createHookRuntime, findByText, findElement, findElements, jsxRuntime } from "./hookRuntime.mjs";
-import { compilePageTurn, compileScoreZoom } from "./playerParts.mjs";
+import { compileMeasureBoxes, compilePageTurn, compileScoreZoom } from "./playerParts.mjs";
 
 const pdfScoreSourceUrl = new URL("../app/PdfScore.tsx", import.meta.url);
 
@@ -47,6 +47,7 @@ async function mountPdfScore({ querySelector, whiteOnPage = (_image, part) => [p
     ["./pageTurn", await compilePageTurn(context)],
     ["./pageInk", syntheticModule(context, { whiteOnPage, edgeOnPage })],
     ["./scoreZoom", await compileScoreZoom(context)],
+    ["./measureBoxes", await compileMeasureBoxes(context)],
   ]);
   const source = await readFile(pdfScoreSourceUrl, "utf8");
   const javascript = ts.transpileModule(source, {

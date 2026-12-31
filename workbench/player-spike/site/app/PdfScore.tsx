@@ -21,7 +21,7 @@ import {
 } from "./pageTurn";
 import { edgeOnPage, whiteOnPage } from "./pageInk";
 import { createRenderLedger, pageScrollToShow, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
-import type { DevBoxLayer } from "./measureBoxes";
+import { measureLabel, type DevBoxLayer } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -404,8 +404,8 @@ function FollowReturnButton({
   measureNumber?: number;
   onReturn: () => void;
 }) {
-  const label = measureNumber && measureNumber > 0
-    ? `回到播放中（第 ${measureNumber} 小節）`
+  const label = measureNumber !== undefined && measureNumber >= 0
+    ? `回到播放中（${measureLabel(measureNumber)}）`
     : "回到播放中";
   const button = (
     <button
@@ -1062,7 +1062,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                             if (event?.detail > 0) event.currentTarget?.blur?.();
                             props.onMeasureClick(measure.printedMeasureId, Boolean(upcoming));
                           }}
-                          aria-label={`跳到第 ${measure.printedNumber} 小節`}
+                          aria-label={`跳到${measureLabel(measure.printedNumber)}`}
                         >
                           {active && props.playheadLine}
                         </button>
@@ -1180,7 +1180,7 @@ function PdfPage({
                 if (event?.detail > 0) event.currentTarget?.blur?.();
                 onMeasureClick(measure.printedMeasureId);
               }}
-              aria-label={`跳到第 ${measure.printedNumber} 小節`}
+              aria-label={`跳到${measureLabel(measure.printedNumber)}`}
             >
               {active && playheadLine}
             </button>

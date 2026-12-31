@@ -66,3 +66,10 @@ test("a range of measure numbers reads first–last", async () => {
   assert.equal(rangeLabel(12, 12), "12");
   assert.equal(rangeLabel(12, 15), "12–15");
 });
+
+test("measureLabel formats pickup measure 0 as 弱起小節 and positive numbers as 第 N 小節", async () => {
+  const { measureLabel } = await loadBoxes();
+  assert.equal(measureLabel(0), "弱起小節");
+  assert.equal(measureLabel(1), "第 1 小節");
+  assert.equal(measureLabel(12), "第 12 小節");
+});

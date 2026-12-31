@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { MeasureReport } from "./apiClient";
 import { formatSeconds } from "./formatTime";
 import { measuresText } from "./heardMeasures";
+import { measureLabel } from "./measureBoxes";
 import { usePlayheadBeat, type PlayheadBeat } from "./playheadBeat";
 import type { MeasureOccurrence } from "./testSong";
 
@@ -42,11 +43,12 @@ export function PositionSlider({ idPrefix, playhead, totalBeats, onSeek }: Pick<
 }
 
 /** The card's one line of news, with its class. The report button itself says whether a press was kept; this line, of which measures. */
-function statusLine({ reportPress, audioLoading, pendingPlay, audioReady }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady">) {
+function statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying }: Pick<LocalTransportCardProps, "reportPress" | "audioLoading" | "pendingPlay" | "audioReady" | "localPlaying">) {
   if (audioLoading) return ["is-loading", pendingPlay ? "載入完成就會自動開始播放" : "正在載入樂器聲音，請稍候…"];
   if (reportPress?.state === "kept") return ["is-ready", `記下了：${measuresText(reportPress.report.measures)}`];
   if (reportPress?.state === "lost") return ["is-lost", `沒記到${measuresText(reportPress.report.measures)}，請再按一次`];
-  return audioReady ? ["is-ready", "樂譜聲音已啟動"] : ["", "聲音已準備好，按 ▶ 開始"];
+  if (!audioReady) return ["", "聲音已準備好，按 ▶ 開始"];
+  return localPlaying ? ["is-ready", "樂譜播放中"] : ["", "已暫停"];
 }
 
 export function ReportButton({ onReport, reportPress }: { onReport: () => void; reportPress: ReportPress | null }) {
@@ -83,10 +85,10 @@ export function LocalTransportCard({
   reportButton,
   reportPress,
 }: LocalTransportCardProps) {
-  const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady });
+  const [status, statusText] = statusLine({ reportPress, audioLoading, pendingPlay, audioReady, localPlaying });
   return (
     <section className="now-card local-transport-card">
-      <div className="now-copy"><span>樂譜播放</span><strong>第 {currentOccurrence.printedNumber} 小節</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
+      <div className="now-copy"><span>樂譜播放</span><strong>{measureLabel(currentOccurrence.printedNumber)}</strong><small>{currentOccurrence.pass > 1 ? `第 ${currentOccurrence.pass} 次` : partLabel}</small></div>
       {reportButton}
       <div className="time-readout">
         <ElapsedTime playhead={playhead} secondsAt={secondsAt} />

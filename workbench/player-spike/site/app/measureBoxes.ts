@@ -32,6 +32,11 @@ export function printedNumbers(timeline: Array<{ printedMeasureId: string; print
   return numberOf;
 }
 
+/** "弱起小節" for a pickup measure (printed number 0), "第 N 小節" otherwise. */
+export const measureLabel = (printedNumber: number): string => (
+  printedNumber === 0 ? "弱起小節" : `第 ${printedNumber} 小節`
+);
+
 /** "12" for one measure, "12–15" for a range. */
 export const rangeLabel = (first: number, last: number): string => (first === last ? String(first) : `${first}–${last}`);
 

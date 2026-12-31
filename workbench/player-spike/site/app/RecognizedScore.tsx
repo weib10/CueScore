@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { PlayheadLine } from "./PlayheadLine";
+import { measureLabel } from "./measureBoxes";
 import type { PlayheadBeat } from "./playheadBeat";
 import { measureOccurrenceSpan, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
@@ -215,7 +216,7 @@ export function RecognizedScore({
                   if (event?.detail > 0) event.currentTarget?.blur?.();
                   onMeasureClick(measure.printedMeasureId);
                 }}
-                aria-label={`跳到辨識樂譜第 ${measure.printedNumber} 小節`}
+                aria-label={`跳到辨識樂譜${measureLabel(measure.printedNumber)}`}
               >
                 {active && <PlayheadLine playhead={playhead} progressAt={progressAt} />}
               </button>

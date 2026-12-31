@@ -1,4 +1,5 @@
 import type { ReactNode, RefObject } from "react";
+import { measureLabel } from "./measureBoxes";
 
 type PlayerBarControlsProps = {
   measureNumber: number;
@@ -83,7 +84,9 @@ export function PlayerBarControls({
           {/* The slot is as wide as the worst case (a three-digit bar), so 9 → 10 moves nothing in the bar. */}
           <span className="bar-measure-slot">
             <span className="bar-measure-sizer" aria-hidden="true"><span className="bar-word">第 </span>888<span className="bar-word"> 小節</span></span>
-            <span className="bar-measure"><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></span>
+            <span className="bar-measure">{measureNumber === 0
+              ? <>弱起<span className="bar-word">小節</span></>
+              : <><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></>}</span>
           </span>
           <button type="button" onClick={onNextMeasure} aria-label="下一小節"><span aria-hidden="true">›</span></button>
         </div>
@@ -109,16 +112,16 @@ export function PlayerBarControls({
           type="button"
           className={loopStartMeasure !== null ? "marked" : ""}
           aria-pressed={loopStartMeasure !== null}
-          aria-label={loopStartMeasure === null ? "A 設為起點" : `A 起點第 ${loopStartMeasure} 小節`}
+          aria-label={loopStartMeasure === null ? "A 設為起點" : `A 起點${measureLabel(loopStartMeasure)}`}
           onClick={onSetA}
-        >A{loopStartMeasure !== null && !loopSet && <small>{loopStartMeasure}</small>}</button>
+        >A{loopStartMeasure !== null && !loopSet && <small>{loopStartMeasure === 0 ? "弱起" : loopStartMeasure}</small>}</button>
         <button
           type="button"
           className={loopEndMeasure !== null ? "marked" : ""}
           aria-pressed={loopEndMeasure !== null}
-          aria-label={loopEndMeasure === null ? "B 設為終點" : `B 終點第 ${loopEndMeasure} 小節`}
+          aria-label={loopEndMeasure === null ? "B 設為終點" : `B 終點${measureLabel(loopEndMeasure)}`}
           onClick={onSetB}
-        >B{loopEndMeasure !== null && !loopSet && <small>{loopEndMeasure}</small>}</button>
+        >B{loopEndMeasure !== null && !loopSet && <small>{loopEndMeasure === 0 ? "弱起" : loopEndMeasure}</small>}</button>
         <button
           type="button"
           className="bar-loop-clear"
@@ -135,7 +138,11 @@ export function PlayerBarControls({
           <span className="bar-loop-range-sizer" aria-hidden="true"><span><span className="bar-word">第 </span>888–888<span className="bar-word"> 小節</span></span></span>
           {loopSet ? (
             <span className="bar-loop-range">
-              <span><span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span></span>
+              <span>{loopStartMeasure === 0 && loopEndMeasure === 0
+                ? <>弱起<span className="bar-word">小節</span></>
+                : loopStartMeasure === 0
+                  ? <>弱起–{loopEndMeasure}<span className="bar-word"> 小節</span></>
+                  : <><span className="bar-word">第 </span>{loopRangeNumbers(loopStartMeasure, loopEndMeasure)}<span className="bar-word"> 小節</span></>}</span>
             </span>
           ) : (
             // A tap does what the hint says, like the button it names; the hint stays aria-hidden and out of the tab

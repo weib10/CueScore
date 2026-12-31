@@ -1541,3 +1541,63 @@ test("a tap on the page shown early goes to its next time through, one on the pa
   score().onMeasureClick("measure-0", false);
   assert.equal(beat(), 0);
 });
+
+test("LocalTransportCard status line distinguishes loading, idle, playing, and paused", async () => {
+  const loading = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+  const statusOf = (tree) => findElement(tree, (node) => String(node.props?.className).startsWith("audio-status"));
+  assert.equal(statusOf(loading.rerender()).props.className.trim(), "audio-status is-loading");
+  assert.equal(statusOf(loading.rerender()).props.children[1], "正在載入樂器聲音，請稍候…");
+  loading.releasePrepare();
+  await settled();
+  assert.equal(statusOf(loading.rerender()).props.className.trim(), "audio-status");
+  assert.equal(statusOf(loading.rerender()).props.children[1], "聲音已準備好，按 ▶ 開始");
+
+  const player = await renderForReports();
+  await player.togglePlay();
+  assert.equal(statusOf(player.rerender()).props.className.trim(), "audio-status is-ready");
+  assert.equal(statusOf(player.rerender()).props.children[1], "樂譜播放中");
+
+  await player.togglePlay();
+  assert.equal(statusOf(player.rerender()).props.className.trim(), "audio-status");
+  assert.equal(statusOf(player.rerender()).props.children[1], "已暫停");
+});
+
+test("pickup measure (printedNumber 0) renders as 弱起小節 in transport, bar, loop buttons, and aria-labels", async () => {
+  const pickupScore = {
+    song: { songId: "pickup", title: "弱起合成曲", subtitle: "Clarinet 3", instrument: "clarinet3", bpm: 80, totalBeats: 12, pdfUrl: "/score.pdf", pageUrls: ["/1.png"] },
+    timeline: [
+      { occurrenceId: "play-0", printedMeasureId: "measure-0", printedNumber: 0, startBeat: 0, endBeat: 4, pass: 1 },
+      { occurrenceId: "play-1", printedMeasureId: "measure-1", printedNumber: 1, startBeat: 4, endBeat: 8, pass: 1 },
+      { occurrenceId: "play-2", printedMeasureId: "measure-2", printedNumber: 2, startBeat: 8, endBeat: 12, pass: 1 },
+    ],
+    measureRects: [
+      { printedMeasureId: "measure-0", printedNumber: 0, pageIndex: 0, rect: { x: .1, y: .1, width: .2, height: .1 } },
+      { printedMeasureId: "measure-1", printedNumber: 1, pageIndex: 0, rect: { x: .3, y: .1, width: .2, height: .1 } },
+      { printedMeasureId: "measure-2", printedNumber: 2, pageIndex: 0, rect: { x: .5, y: .1, width: .2, height: .1 } },
+    ],
+    partEvents: [], backgroundEvents: [], metronomeEvents: [],
+  };
+  const textOf = (node) => {
+    if (node == null || typeof node === "boolean") return "";
+    if (Array.isArray(node)) return node.map(textOf).join("");
+    if (typeof node === "object") return textOf(node.props?.children);
+    return String(node);
+  };
+  const player = await renderForReports({ data: pickupScore });
+  const nowStrong = () => findElement(player.rerender(), (node) => node.type === "strong" && textOf(node).includes("小節"));
+  const barMeasure = () => findElement(player.rerender(), (node) => node.props?.className === "bar-measure");
+  const loopButton = (label) => findElement(player.rerender(), (node) => node.type === "button" && findElement(node, (part) => part.type === "b" && part.props.children === label));
+  const barLoopA = () => findElement(player.rerender(), (node) => node.type === "button" && String(node.props?.["aria-label"] ?? "").startsWith("A "));
+
+  assert.equal(textOf(nowStrong()), "弱起小節");
+  assert.equal(textOf(barMeasure()), "弱起小節");
+
+  loopButton("A").props.onClick();
+  assert.equal(textOf(loopButton("A")), "A弱起小節");
+  assert.equal(barLoopA().props["aria-label"], "A 起點弱起小節");
+  assert.equal(textOf(barLoopA()), "A弱起");
+
+  player.moveTo(4);
+  assert.equal(textOf(nowStrong()), "第 1 小節");
+  assert.equal(textOf(barMeasure()), "第 1 小節");
+});
