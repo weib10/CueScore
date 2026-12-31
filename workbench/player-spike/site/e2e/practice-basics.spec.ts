@@ -14,7 +14,7 @@ test.skip(({ browserName }) => browserName !== "chromium", "one Chromium window 
 test.skip(({ isMobile }) => isMobile, "one Chromium window is enough");
 
 /** A note or click and the audio time it starts at. One that is stopped before that is never heard. */
-type Sound = { at: number; stopped: number };
+type Sound = { at: number; stopped: number; frequency?: number };
 type Heard = { context: BaseAudioContext; sounds: Sound[]; meter: AnalyserNode };
 type HeardWindow = { __heard: Heard };
 
@@ -27,7 +27,7 @@ async function listen(page: Page): Promise<void> {
     const plan = (node: AudioScheduledSourceNode, at: number) => {
       // The metronome that follows the score is planned with the notes even while it is switched off.
       if (node instanceof OscillatorNode && node.type === "square") return;
-      const sound = { at, stopped: Infinity };
+      const sound = { at, stopped: Infinity, frequency: node instanceof OscillatorNode ? node.frequency.value : undefined };
       heard.context = node.context;
       heard.sounds.push(sound);
       planned.set(node, sound);
@@ -113,13 +113,16 @@ function eightBars(part: { name: string; program: number; step: string; octave: 
 }
 
 /** This test's browser gets the song with a band of violins behind it. The library on the server stays as it is. */
-async function giveBand(page: Page, song: FixtureSong): Promise<void> {
+async function giveBand(page: Page, song: FixtureSong, ready?: Promise<void>): Promise<void> {
   await rewriteSongsResponse(page, (body) => {
     body.songs.find(({ id }) => id === song.id)!.totalMusicXml = "band.musicxml";
   });
-  await page.route(`**/library/${song.id}/band.musicxml`, (route) => route.fulfill({
-    contentType: "application/xml", body: eightBars({ name: "Violin I", program: 41, step: "A", octave: 4 }),
-  }));
+  await page.route(`**/library/${song.id}/band.musicxml`, async (route) => {
+    await ready;
+    await route.fulfill({
+      contentType: "application/xml", body: eightBars({ name: "Violin I", program: 41, step: "A", octave: 4 }),
+    });
+  });
 }
 
 test("tempo presets use the original speed and a cancelled count-in never starts the band", async ({ page }) => {
@@ -148,6 +151,45 @@ test("tempo presets use the original speed and a cancelled count-in never starts
   expect(await soundsAfter(page, cancelled)).toEqual([]);
   await startPlaying(page);
   await expect.poll(async () => (await place(page)).beat).toBeGreaterThan(8);
+});
+
+test("a band loaded during the count-in plays the first downbeat with the part", async ({ page }) => {
+  const song = songWithPages(1);
+  let releaseBand!: () => void;
+  const bandReady = new Promise<void>((resolve) => { releaseBand = resolve; });
+  await listen(page);
+  await giveBand(page, song, bandReady);
+
+  const play = visiblePlayButton(page);
+  try {
+    await openSong(page, song);
+    await barOnScore(page, 3).click();
+    await bpmSlider(page).fill("60");
+    await page.getByRole("button", { name: "播放前預備拍" }).click();
+    await play.click();
+    await expect(play).toHaveText("4");
+    await expect(bandVolume(page)).toBeHidden();
+  } finally {
+    releaseBand();
+  }
+  await expect(bandVolume(page)).toBeVisible();
+  await expect(play).toHaveAttribute("aria-label", "取消預備拍");
+
+  const downbeat = await page.evaluate(() => {
+    const clicks = (window as unknown as HeardWindow).__heard.sounds
+      .filter(({ frequency }) => frequency === 1430 || frequency === 960);
+    return clicks[0].at + 4; // four quarter notes at 60 BPM
+  });
+  await expect.poll(() => audioClock(page), { timeout: 10_000 }).toBeGreaterThan(downbeat + .2);
+  const attacks = await page.evaluate((firstBeat) => (
+    (window as unknown as HeardWindow).__heard.sounds
+      .filter(({ at, stopped }) => Math.abs(at - firstBeat) < .2 && stopped > at)
+  ), downbeat);
+
+  expect(attacks, "one attack from each track at the first downbeat").toHaveLength(2);
+  expect(attacks.map(({ frequency }) => frequency)).toContain(undefined); // sampled clarinet
+  expect(attacks.map(({ frequency }) => frequency)).toContain(440); // Violin I's A
+  for (const { at } of attacks) expect(at).toBeCloseTo(downbeat, 3);
 });
 
 test("pausing keeps the place, and play goes on from there", async ({ page }) => {

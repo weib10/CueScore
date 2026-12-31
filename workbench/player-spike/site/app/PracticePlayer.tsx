@@ -682,7 +682,7 @@ export function PracticePlayer({
   }, [allEvents]);
 
   const syncedBackgroundRef = useRef(backgroundEvents);
-  const backgroundArrivedDuringCountIn = useRef(false);
+  const preparedCountInEvents = useRef<NoteEvent[] | null>(null);
   const startEngineAtRef = useRef<((beat: number, nextSpeed?: number) => Promise<boolean>) | null>(null);
   const waitForInitialPage = !recognizedShown && Boolean(song.pageUrls?.length || song.pdfUrl);
   useEffect(() => {
@@ -705,7 +705,8 @@ export function PracticePlayer({
       if (backgroundEvents.length > 0 && syncedBackgroundRef.current !== backgroundEvents) {
         syncedBackgroundRef.current = backgroundEvents;
         if (countInActiveRef.current) {
-          backgroundArrivedDuringCountIn.current = true;
+          preparedCountInEvents.current = allEvents;
+          engine.updateCountInScore(allEvents);
         } else if (localPlayingRef.current) {
           void startEngineAtRef.current?.(engine.currentBeat());
         }
@@ -785,6 +786,10 @@ export function PracticePlayer({
       tempoMap: song.tempoMap,
       countIn: countIn ? { timeSignature: occurrenceAt(startBeat).timeSignature } : undefined,
     });
+    // A band can finish loading while play() itself is awaiting the audio context.
+    if (countIn && request === scorePlayRequest.current && preparedCountInEvents.current && preparedCountInEvents.current !== allEvents) {
+      engine.updateCountInScore(preparedCountInEvents.current);
+    }
     return request === scorePlayRequest.current;
   }, [allEvents, ensureEngine, occurrenceAt, song.bpm, song.tempoMap, song.totalBeats]);
   startEngineAtRef.current = startEngineAt;
@@ -808,10 +813,7 @@ export function PracticePlayer({
       }
       countInActiveRef.current = false;
       beginLocalPlayback();
-      if (backgroundArrivedDuringCountIn.current) {
-        backgroundArrivedDuringCountIn.current = false;
-        void startEngineAtRef.current?.(engine.currentBeat());
-      }
+      preparedCountInEvents.current = null;
     }
     if (!localPlayingRef.current) return;
     const beat = engine.currentBeat();
@@ -832,7 +834,7 @@ export function PracticePlayer({
     pendingPlayRef.current = false;
     setPendingPlay(false);
     countInActiveRef.current = false;
-    backgroundArrivedDuringCountIn.current = false;
+    preparedCountInEvents.current = null;
     setCountInRemaining(null);
     const engine = engineRef.current;
     if (localPlayingRef.current && engine) playhead.set(Math.min(engine.currentBeat(), song.totalBeats));

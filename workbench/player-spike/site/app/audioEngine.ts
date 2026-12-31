@@ -247,7 +247,7 @@ export class PracticeAudioEngine {
   private anchorTime = 0;
   private anchorBeat = 0;
   private anchorScoreSeconds = 0;
-  private countIn: { start: number; pulses: number; interval: number } | null = null;
+  private countIn: { clicks: Set<AudioScheduledSourceNode>; start: number; pulses: number; interval: number } | null = null;
   private loop: { startBeat: number; endBeat: number; startSeconds: number; endSeconds: number } | null = null;
   /** The lap being scheduled, which can be ahead of the one being heard: when it starts, and where in the score. */
   private lapTime = 0;
@@ -582,9 +582,11 @@ export class PracticeAudioEngine {
         startBeat, options.countIn.timeSignature, options.tempoMap, options.bpm, options.speed,
       );
       const start = this.anchorTime + Math.max(0, leadSeconds / this.speed - pulses * interval);
-      this.countIn = { start, pulses, interval };
+      this.countIn = { start, pulses, interval, clicks: new Set() };
       for (let pulse = 0; pulse < pulses; pulse++) {
-        this.trackNode(scheduleMetronomeClick(this.context, this.context.destination, start + pulse * interval, pulse === 0 ? 2 : 0, .65));
+        const click = scheduleMetronomeClick(this.context, this.context.destination, start + pulse * interval, pulse === 0 ? 2 : 0, .65);
+        this.countIn.clicks.add(click);
+        this.trackNode(click);
       }
       this.anchorTime = start + pulses * interval;
     } else {
@@ -593,6 +595,21 @@ export class PracticeAudioEngine {
     this.startLap(startBeat, this.anchorTime, this.anchorScoreSeconds);
     this.scheduleWindow();
     this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
+  }
+
+  /** Fit a newly loaded band into the countdown already under way, keeping the original downbeat. */
+  updateCountInScore(events: NoteEvent[]): void {
+    if (!this.countIn || !this.context) return;
+    const { clicks } = this.countIn;
+    for (const node of this.activeNodes) {
+      if (clicks.has(node)) continue;
+      node.stop();
+      this.activeNodes.delete(node);
+    }
+    this.queuedEvents = [...events].sort((a, b) => a.startBeat - b.startBeat);
+    this.startLap(this.anchorBeat, this.anchorTime, this.anchorScoreSeconds);
+    this.scheduleWindow();
+    if (this.schedulerTimer === null) this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
   }
 
   /** The grace notes that lead to the note on this beat. */

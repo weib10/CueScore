@@ -499,6 +499,30 @@ test("a count-in uses the starting meter and tempo, and the loop starts both tra
   audio.disposeSharedAudioEngine();
 });
 
+test("a band arriving during the count-in joins the original downbeat without restarting the count", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const song = makeSongData("late-count-in", [fluteEvent]);
+  const events = [...song.partEvents, ...song.backgroundEvents];
+  await engine.prepare(events);
+  await engine.play({
+    bpm: 60, speed: 1, startBeat: 0, stopBeat: 4, events: song.partEvents,
+    countIn: { timeSignature: { beats: 4, beatType: 4 } },
+  });
+  const [context] = harness.contexts;
+  const first = context.bufferSources[0];
+  context.currentTime = 1.5;
+  engine.updateCountInScore(events);
+  assert.equal(engine.countInRemaining(), 3);
+  assert.equal(context.oscillators.length, 4);
+  assert.ok(context.oscillators.every((click) => click.immediateStopCalls === 0));
+  assert.equal(first.immediateStopCalls, 1);
+  const sounding = context.bufferSources.filter((node) => node.immediateStopCalls === 0);
+  assert.deepEqual(sounding.map((node) => node.startTime), [first.startTime, first.startTime]);
+  audio.disposeSharedAudioEngine();
+});
+
 test("the player displays and cancels the count-in, and plays straight away when it is off", async () => {
   const harness = createAudioHarness();
   const audio = await loadAudioModule(harness);
