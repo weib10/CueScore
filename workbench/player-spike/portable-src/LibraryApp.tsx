@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { pcConnectionError } from "../site/app/appBrand";
 import {
@@ -121,9 +121,12 @@ type SongCacheEntry = {
   manifestSignature: string;
   xmlEtag: string | null;
   xmlFingerprint: string;
+  xmlText: string;
   mapPresent: boolean;
   mapEtag: string | null;
   mapFingerprint: string | null;
+  measureMap: OmrMeasureMap | null;
+  bgLoaded: boolean;
   bgPresent: boolean;
   bgEtag: string | null;
   bgFingerprint: string | null;
@@ -258,6 +261,13 @@ function cancelResponseBody(response: Response | null): void {
   const body = response?.body;
   if (body && typeof body.cancel === "function") {
     void body.cancel().catch(() => undefined);
+  }
+}
+
+function drainResponseBody(response: Response | null): void {
+  if (!response || response.bodyUsed) return;
+  if (typeof response.arrayBuffer === "function") {
+    void response.arrayBuffer().catch(() => undefined);
   }
 }
 
@@ -497,6 +507,11 @@ export function LibraryApp() {
   const openingSongIdRef = useRef<string | null>(null);
   const openGenerationRef = useRef(0);
   const openAbortRef = useRef<AbortController | null>(null);
+  const bgGenerationRef = useRef(0);
+  const bgAbortRef = useRef<AbortController | null>(null);
+  const pendingBackgroundRef = useRef<SongManifest | null>(null);
+  const libraryScrollYRef = useRef(0);
+  const wasInPlayerRef = useRef(false);
   const songCacheRef = useRef<SongDataLruCache<SongCacheEntry> | null>(null);
   if (!songCacheRef.current) {
     songCacheRef.current = new SongDataLruCache<SongCacheEntry>(DEFAULT_SONG_CACHE_LIMIT);
@@ -508,14 +523,22 @@ export function LibraryApp() {
     songCacheRef.current?.delete(songId);
   }, []);
 
+  const cancelPendingBackground = useCallback(() => {
+    pendingBackgroundRef.current = null;
+    bgGenerationRef.current += 1;
+    bgAbortRef.current?.abort();
+    bgAbortRef.current = null;
+  }, []);
+
   const cancelPendingOpen = useCallback(() => {
     openGenerationRef.current += 1;
     openAbortRef.current?.abort();
     openAbortRef.current = null;
+    cancelPendingBackground();
     openingRef.current = false;
     openingSongIdRef.current = null;
     setOpeningSongId(null);
-  }, []);
+  }, [cancelPendingBackground]);
 
   /** A confirmation at the bottom of the screen that hides itself (BUG-4: it never moves the cards). */
   const showToast = useCallback((text: string) => {
@@ -579,10 +602,11 @@ export function LibraryApp() {
   }, []);
 
   const openImportModal = useCallback(() => {
+    cancelPendingOpen();
     setImportError("");
     setImportFolderId(defaultImportFolderId(folderSelection, folders.folders));
     setShowImport(true);
-  }, [folderSelection, folders.folders]);
+  }, [cancelPendingOpen, folderSelection, folders.folders]);
 
   const closeImportModal = useCallback(() => {
     setShowImport(false);
@@ -601,9 +625,10 @@ export function LibraryApp() {
   }, []);
 
   const openYouTubeSourceModal = useCallback(() => {
+    cancelPendingOpen();
     setYouTubeSourceError("");
     setShowYouTubeSource(true);
-  }, []);
+  }, [cancelPendingOpen]);
 
   const refreshSongs = useCallback(async () => {
     try {
@@ -722,36 +747,111 @@ export function LibraryApp() {
     return () => window.clearInterval(timer);
   }, [hasBusySong, refreshSongs]);
 
+  const loadBackgroundSongData = useCallback(async (manifest: SongManifest) => {
+    const totalMusicXmlUrl = manifest.totalMusicXml ? resolveSongAssetUrl(manifest.id, manifest.totalMusicXml) : "";
+    if (!totalMusicXmlUrl) return;
+    cancelPendingBackground();
+    const bgGeneration = bgGenerationRef.current;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    bgAbortRef.current = controller;
+    const isCurrent = () => bgGenerationRef.current === bgGeneration && activeSongIdRef.current === manifest.id;
+    const manifestSignature = manifestParseSignature(manifest);
+    try {
+      const bgResponse = await fetchSongAsset(totalMusicXmlUrl, controller?.signal).catch(() => null);
+      if (!isCurrent()) {
+        cancelResponseBody(bgResponse);
+        return;
+      }
+      const cache = songCacheRef.current;
+      const cached = cache?.peek(manifest.id);
+      if (!cached || cached.manifestSignature !== manifestSignature) {
+        cancelResponseBody(bgResponse);
+        return;
+      }
+      if (!bgResponse?.ok) {
+        cancelResponseBody(bgResponse);
+        if (!cached.bgLoaded) {
+          const cleared: PracticeSongData = {
+            ...cached.data,
+            song: {
+              ...cached.data.song,
+              backgroundLoading: false,
+              backgroundStatus: "總譜背景載入失敗",
+            },
+          };
+          cached.bgLoaded = true;
+          cached.bgPresent = false;
+          cached.data = cleared;
+          setActiveSong((current) => (
+            current && current.manifest?.id === manifest.id
+              ? { ...current, data: syncPracticeStatus(cleared, current.manifest.practiceStatus) }
+              : current
+          ));
+        }
+        return;
+      }
+      const bgEtag = readResponseEtag(bgResponse);
+      if (cached.bgLoaded && cached.bgPresent && bgEtag !== null && cached.bgEtag === bgEtag) {
+        drainResponseBody(bgResponse);
+        return;
+      }
+      const backgroundXmlText = await readTextSafe(bgResponse);
+      if (!isCurrent()) return;
+      const bgFingerprint = backgroundXmlText !== null ? contentFingerprint(backgroundXmlText) : null;
+      if (cached.bgLoaded && cached.bgPresent && cached.bgFingerprint === bgFingerprint) {
+        cached.bgEtag = bgEtag;
+        return;
+      }
+      await nextPaint();
+      if (!isCurrent()) return;
+      const merged = songDataFromMusicXml(cached.xmlText, manifest, {
+        measureMap: cached.measureMap,
+        backgroundXmlText,
+      });
+      const nextData: PracticeSongData = {
+        ...merged,
+        song: { ...merged.song, backgroundLoading: false },
+      };
+      cached.bgLoaded = true;
+      cached.bgPresent = true;
+      cached.bgEtag = bgEtag;
+      cached.bgFingerprint = bgFingerprint;
+      cached.data = nextData;
+      setActiveSong((current) => (
+        current && current.manifest?.id === manifest.id
+          ? { ...current, data: syncPracticeStatus(nextData, current.manifest.practiceStatus) }
+          : current
+      ));
+    } finally {
+      if (bgGenerationRef.current === bgGeneration) bgAbortRef.current = null;
+    }
+  }, [cancelPendingBackground]);
+
   const loadSongData = useCallback(async (
     manifest: SongManifest,
     options?: { signal?: AbortSignal; isCurrent?: () => boolean },
-  ): Promise<PracticeSongData | null> => {
+  ): Promise<{ data: PracticeSongData; needsBackgroundLoad: boolean } | null> => {
     if (!manifest.musicXml || !["review", "confirmed"].includes(manifest.status)) {
       throw new Error(withPart("這份譜尚未完成{part}辨識", manifest.instrument));
     }
     const isCurrent = options?.isCurrent ?? (() => true);
     const musicXmlUrl = resolveSongAssetUrl(manifest.id, manifest.musicXml);
     const measureMapUrl = manifest.measureMap ? resolveSongAssetUrl(manifest.id, manifest.measureMap) : "";
-    const totalMusicXmlUrl = manifest.totalMusicXml ? resolveSongAssetUrl(manifest.id, manifest.totalMusicXml) : "";
+    const hasTotalXml = Boolean(manifest.totalMusicXml);
 
-    const [xmlResponse, mapResponse, bgResponse] = await Promise.all([
+    const [xmlResponse, mapResponse] = await Promise.all([
       fetchSongAsset(musicXmlUrl, options?.signal),
       measureMapUrl
         ? fetchSongAsset(measureMapUrl, options?.signal, true).catch(() => null)
-        : Promise.resolve(null),
-      totalMusicXmlUrl
-        ? fetchSongAsset(totalMusicXmlUrl, options?.signal).catch(() => null)
         : Promise.resolve(null),
     ]);
     if (!isCurrent()) {
       cancelResponseBody(xmlResponse);
       cancelResponseBody(mapResponse);
-      cancelResponseBody(bgResponse);
       return null;
     }
     if (!xmlResponse.ok) {
       cancelResponseBody(mapResponse);
-      cancelResponseBody(bgResponse);
       throw new Error("無法讀取辨識結果");
     }
 
@@ -760,9 +860,7 @@ export function LibraryApp() {
     const cached = cache?.peek(manifest.id);
     const xmlEtag = readResponseEtag(xmlResponse);
     const mapPresent = Boolean(mapResponse?.ok);
-    const bgPresent = Boolean(bgResponse?.ok);
     const mapEtag = mapPresent ? readResponseEtag(mapResponse) : null;
-    const bgEtag = bgPresent ? readResponseEtag(bgResponse) : null;
 
     const etagFastHit = Boolean(
       cached
@@ -770,48 +868,40 @@ export function LibraryApp() {
       && xmlEtag !== null
       && cached.xmlEtag === xmlEtag
       && mapPresent === cached.mapPresent
-      && (!mapPresent || (mapEtag !== null && cached.mapEtag === mapEtag))
-      && bgPresent === cached.bgPresent
-      && (!bgPresent || (bgEtag !== null && cached.bgEtag === bgEtag)),
+      && (!mapPresent || (mapEtag !== null && cached.mapEtag === mapEtag)),
     );
     if (etagFastHit && cached && cache) {
-      cancelResponseBody(xmlResponse);
-      cancelResponseBody(mapResponse);
-      cancelResponseBody(bgResponse);
+      drainResponseBody(xmlResponse);
+      drainResponseBody(mapResponse);
       cache.get(manifest.id);
       const synced = syncPracticeStatus(cached.data, manifest.practiceStatus);
       cached.data = synced;
-      return synced;
+      return { data: synced, needsBackgroundLoad: hasTotalXml };
     }
 
-    const [xmlText, mapText, backgroundXmlText] = await Promise.all([
+    const [xmlText, mapText] = await Promise.all([
       xmlResponse.text(),
       mapPresent && mapResponse ? readTextSafe(mapResponse) : Promise.resolve(null),
-      bgPresent && bgResponse ? readTextSafe(bgResponse) : Promise.resolve(null),
     ]);
     if (!isCurrent()) return null;
 
     const xmlFingerprint = contentFingerprint(xmlText);
     const mapFingerprint = mapText !== null ? contentFingerprint(mapText) : null;
-    const bgFingerprint = backgroundXmlText !== null ? contentFingerprint(backgroundXmlText) : null;
 
     const contentHit = Boolean(
       cached
       && cached.manifestSignature === manifestSignature
       && cached.xmlFingerprint === xmlFingerprint
       && cached.mapPresent === mapPresent
-      && cached.mapFingerprint === mapFingerprint
-      && cached.bgPresent === bgPresent
-      && cached.bgFingerprint === bgFingerprint,
+      && cached.mapFingerprint === mapFingerprint,
     );
     if (contentHit && cached && cache) {
       cached.xmlEtag = xmlEtag;
       cached.mapEtag = mapEtag;
-      cached.bgEtag = bgEtag;
       cache.get(manifest.id);
       const synced = syncPracticeStatus(cached.data, manifest.practiceStatus);
       cached.data = synced;
-      return synced;
+      return { data: synced, needsBackgroundLoad: hasTotalXml };
     }
 
     let measureMap: OmrMeasureMap | null = null;
@@ -825,24 +915,41 @@ export function LibraryApp() {
 
     await nextPaint();
     if (!isCurrent()) return null;
-    const data = songDataFromMusicXml(xmlText, manifest, { measureMap, backgroundXmlText });
+    const parsed = songDataFromMusicXml(xmlText, manifest, { measureMap, backgroundXmlText: null });
+    const data: PracticeSongData = hasTotalXml
+      ? {
+        ...parsed,
+        song: {
+          ...parsed.song,
+          backgroundLoading: true,
+          backgroundStatus: "正在載入總譜背景…",
+        },
+      }
+      : parsed;
     cache?.set(manifest.id, {
       manifestSignature,
       xmlEtag,
       xmlFingerprint,
+      xmlText,
       mapPresent,
       mapEtag,
       mapFingerprint,
-      bgPresent,
-      bgEtag,
-      bgFingerprint,
+      measureMap,
+      bgLoaded: !hasTotalXml,
+      bgPresent: false,
+      bgEtag: null,
+      bgFingerprint: null,
       data,
     });
-    return data;
+    return { data, needsBackgroundLoad: hasTotalXml };
   }, []);
 
   const openImportedSong = useCallback(async (manifest: SongManifest) => {
-    if (openingRef.current || pendingRef.current) return;
+    if (pendingRef.current) return;
+    if (openingRef.current) {
+      if (openingSongIdRef.current === manifest.id) return;
+      cancelPendingOpen();
+    }
     const generation = openGenerationRef.current + 1;
     openGenerationRef.current = generation;
     openingRef.current = true;
@@ -853,16 +960,21 @@ export function LibraryApp() {
     setError("");
     try {
       // Developer mode reads the baseline before the player opens, so its comparison strip never appears late.
-      const [data, devBaseline] = await Promise.all([
+      const [loaded, devBaseline] = await Promise.all([
         loadSongData(manifest, {
           signal: controller?.signal,
           isCurrent: () => openGenerationRef.current === generation,
         }),
         devMode ? loadDevBaseline(manifest, controller?.signal) : null,
       ]);
-      if (!data || openGenerationRef.current !== generation) return;
+      if (!loaded || openGenerationRef.current !== generation) return;
+      if (!activeSongIdRef.current && typeof window !== "undefined") {
+        libraryScrollYRef.current = window.scrollY ?? 0;
+      }
+      activeSongIdRef.current = manifest.id;
+      pendingBackgroundRef.current = loaded.needsBackgroundLoad ? manifest : null;
       setActiveSong({
-        data,
+        data: loaded.data,
         manifest,
         videoId: null,
         devBaseline,
@@ -886,7 +998,14 @@ export function LibraryApp() {
         setOpeningSongId(null);
       }
     }
-  }, [devMode, loadSongData]);
+  }, [cancelPendingOpen, devMode, loadSongData]);
+
+  const handlePlayerInitialPageReady = useCallback(() => {
+    const manifest = pendingBackgroundRef.current;
+    if (!manifest || activeSongIdRef.current !== manifest.id) return;
+    pendingBackgroundRef.current = null;
+    void loadBackgroundSongData(manifest);
+  }, [loadBackgroundSongData]);
 
   useEffect(() => {
     if (!libraryLoaded || pairingRequired || initialHashAppliedRef.current) return;
@@ -1009,7 +1128,10 @@ export function LibraryApp() {
     onDone: (result: Partial<T>) => string,
     fallbackError: string,
   ) => {
-    if (pendingRef.current || openingRef.current) return;
+    if (pendingRef.current) return;
+    if (openingRef.current && openingSongIdRef.current === songId) {
+      cancelPendingOpen();
+    }
     pendingRef.current = true;
     setPendingAction({ songId, label });
     setError("");
@@ -1025,7 +1147,7 @@ export function LibraryApp() {
       pendingRef.current = false;
       setPendingAction(null);
     }
-  }, [refreshSongs, showToast]);
+  }, [cancelPendingOpen, refreshSongs, showToast]);
 
   const setPracticeStatus = (manifest: SongManifest, nextStatus: PracticeStatus) => runSongAction(
     manifest.id,
@@ -1103,11 +1225,14 @@ export function LibraryApp() {
   );
 
   const manageSong = (manifest: SongManifest, action: "cancel" | "delete") => {
-    if (pendingRef.current || openingRef.current) return Promise.resolve();
+    if (pendingRef.current) return Promise.resolve();
     const question = action === "cancel"
       ? `要取消「${manifest.title}」的辨識嗎？`
       : `要刪除「${manifest.title}」與它的 PDF、辨識結果嗎？`;
     if (!window.confirm(question)) return Promise.resolve();
+    if (openingRef.current && openingSongIdRef.current === manifest.id) {
+      cancelPendingOpen();
+    }
     return runSongAction(
       manifest.id,
       action === "cancel" ? "正在取消辨識，可能要等幾秒…" : "正在刪除曲目…",
@@ -1155,7 +1280,10 @@ export function LibraryApp() {
   };
 
   const importBackground = async (manifest: SongManifest, file: File) => {
-    if (pendingRef.current || openingRef.current) return;
+    if (pendingRef.current) return;
+    if (openingRef.current && openingSongIdRef.current === manifest.id) {
+      cancelPendingOpen();
+    }
     pendingRef.current = true;
     setImportingBackgroundId(manifest.id); setError("");
     invalidateSongCache(manifest.id);
@@ -1231,6 +1359,13 @@ export function LibraryApp() {
     if (typeof document === "undefined") return;
     document.title = activeSongTitle ? `${formatDisplayTitle(activeSongTitle)} · CueScore` : "CueScore";
   }, [activeSongTitle]);
+  useLayoutEffect(() => {
+    const inPlayer = Boolean(activeSong);
+    if (wasInPlayerRef.current && !inPlayer && typeof window !== "undefined") {
+      window.scrollTo?.({ top: libraryScrollYRef.current, behavior: "instant" });
+    }
+    wasInPlayerRef.current = inPlayer;
+  }, [activeSong]);
   const otherInstrumentSongIds = useMemo(
     () => new Set(librarySongs.filter((song) => song.instrument !== activeInstrument).map((song) => song.id)),
     [activeInstrument, librarySongs],
@@ -1413,10 +1548,12 @@ export function LibraryApp() {
 
   // One place decides whether the screen is busy, so no async path can leave
   // the buttons live while work is still running.
-  const busyMessage = openingSongId ? "正在開啟樂譜，請稍候…"
-    : importingBackgroundId ? "正在匯入總譜…"
+  const blockingTaskMessage = importingBackgroundId ? "正在匯入總譜…"
     : pendingAction?.label ?? "";
-  const anyTaskRunning = Boolean(busyMessage);
+  const otherTaskRunning = Boolean(blockingTaskMessage);
+  const openingMessage = openingSongId ? "正在開啟樂譜，請稍候…" : "";
+  const busyMessage = openingMessage || blockingTaskMessage;
+  const anyTaskRunning = otherTaskRunning;
 
   // A ⋯ button that is disabled (a task is running) cannot take the focus, so this waits for the task to end.
   // Without scrolling the page: BUG-4 (the rows hold still).
@@ -1451,6 +1588,7 @@ export function LibraryApp() {
         selectedVideoId={activeSong.videoId}
         onSelectVideo={selectVideo}
         onYouTubeAction={youtubeAction}
+        onInitialPageReady={handlePlayerInitialPageReady}
         onBack={exitActiveSong}
         layoutMode={layoutMode}
         devMode={devMode}
@@ -1505,6 +1643,15 @@ export function LibraryApp() {
       />
 
       <section className="library-content">
+        {openingSongId && !otherTaskRunning && (
+          <div className="opening-banner" role="status" aria-live="polite">
+            <span className="opening-banner-status">
+              <span className="busy-spinner" aria-hidden="true" />
+              <span>{openingMessage}</span>
+            </span>
+            <button type="button" className="quiet-button opening-banner-cancel" onClick={cancelPendingOpen}>取消</button>
+          </div>
+        )}
         {!libraryLoaded && !failedLoads && <div className="notice loading" role="status"><span className="busy-spinner" aria-hidden="true" />正在載入曲庫…</div>}
         {!apiAvailable && <div className="notice error" role="alert">連不上曲庫，正在自動重試。如果一直連不上，請在 Windows 通知區右鍵點選 C 圖示「啟動播放器」，或在工作排程器啟動 CueScore Player。</div>}
         {[songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
@@ -1628,13 +1775,11 @@ export function LibraryApp() {
 
       <footer className="app-footer"><span>私人曲庫</span> PDF 留在 PC · YouTube 播放需要網路 · <a href="/LICENSE.txt" target="_blank" rel="noreferrer">AGPL-3.0-only，無擔保</a> · <a href="/cuescore-source.tar.gz" download>原始碼</a></footer>
 
-      {anyTaskRunning && (
-        // Present from the first millisecond so stray taps land here rather
-        // than on the app; the CSS only fades it in if the wait is real.
+      {otherTaskRunning && (
         <div className="busy-overlay" role="status" aria-live="polite">
           <div className="busy-card">
             <span className="busy-spinner" aria-hidden="true" />
-            <strong>{busyMessage}</strong>
+            <strong>{blockingTaskMessage}</strong>
             <small>請稍等一下，不用重複點</small>
           </div>
         </div>

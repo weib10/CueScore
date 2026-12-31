@@ -27,7 +27,6 @@ body:has(.total-score-review[open]) { overflow: hidden; }
 .processing-line span { display: block; width: 35%; height: 100%; border-radius: inherit; background: var(--teal); animation: processing 1.4s ease-in-out infinite alternate; }
 @keyframes processing { to { transform: translateX(185%); } }
 @keyframes busy-pulse { to { opacity: .3; } }
-@keyframes busy-appear { to { opacity: 1; } }
 
 /* Shared spinners.  Anything that can take a moment shows one of these. */
 .busy-spinner, .button-spinner {
@@ -60,15 +59,24 @@ body:has(.total-score-review[open]) { overflow: hidden; }
 }
 
 /*
- * A full-screen shield during a blocking task.  It swallows taps from the
- * first millisecond, but the delayed fade means a fast action never flashes a
- * message on screen.
+ * A full-screen shield during a blocking task (e.g. importing background score or deleting).
+ * Shown immediately so there is no invisible tap-swallowing delay.
  */
 .busy-overlay {
   position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 18px;
   background: rgba(18, 37, 41, .5); backdrop-filter: blur(4px);
-  opacity: 0; animation: busy-appear .22s ease .35s both;
+  opacity: 1;
 }
+.opening-banner {
+  position: fixed; top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  z-index: 70; width: min(460px, calc(100vw - 32px));
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border: 1px solid var(--dark-border, #b9ccc5);
+  border-radius: 12px; background: var(--paper); color: var(--teal-dark); font-weight: 750;
+  box-shadow: 0 10px 30px rgba(15, 34, 39, .2);
+}
+.opening-banner-status { display: flex; align-items: center; gap: 8px; }
+.opening-banner-cancel { flex: none; padding: 4px 10px; font-size: 13px; }
 .busy-card {
   display: grid; justify-items: center; gap: 10px; padding: 26px 32px; border: 1px solid var(--line); border-radius: 20px;
   background: var(--paper); box-shadow: 0 24px 80px rgba(15, 34, 39, .3); text-align: center;
@@ -81,7 +89,6 @@ body:has(.total-score-review[open]) { overflow: hidden; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
   .busy-spinner, .button-spinner, .frame-loading span, .score-loading span { animation-duration: 1.6s; }
   .audio-status.is-loading span, .processing-line span { animation: none; }
-  .busy-overlay { animation-delay: .35s; animation-duration: .01s; }
 }
 
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 18px; background: rgba(18, 37, 41, .48); backdrop-filter: blur(5px); }

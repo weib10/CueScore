@@ -1083,6 +1083,60 @@ class SecurityBoundaryTransportTests(unittest.TestCase):
         ok_resp.read()
         self.assertEqual(ok_resp.status, 200)
 
+    def test_note_geometry_measure_map_supports_etag_and_304(self) -> None:
+        fixture = _LoopbackServerFixture()
+        self.addCleanup(fixture.stop)
+        song_dir = fixture.library / "synth-geom-01"
+        song_dir.mkdir(parents=True)
+        (song_dir / "measure-map.json").write_text(
+            json.dumps({"source": "pdf-vector-v1", "pages": [1], "measures": []}),
+            encoding="utf-8",
+        )
+        enriched_payload = {
+            "source": "pdf-vector-v1",
+            "pages": [1],
+            "measures": [{"sequenceIndex": 0, "pageIndex": 0, "rect": [0, 0, 1, 1], "noteStops": [0.1, 0.5]}],
+        }
+        fixture.start()
+        conn = fixture.connection()
+        self.addCleanup(conn.close)
+
+        with mock.patch.object(server, "map_with_note_geometry", return_value=enriched_payload):
+            path = "/library/synth-geom-01/measure-map.json"
+            conn.request("GET", path, headers={"X-CueScore-Note-Geometry": "1"})
+            first = conn.getresponse()
+            body = first.read()
+            self.assertEqual(first.status, 200)
+            self.assertEqual(first.getheader("Cache-Control"), "private, no-cache")
+            vary = first.getheader("Vary") or ""
+            self.assertIn("X-CueScore-Note-Geometry", vary)
+            etag = first.getheader("ETag")
+            self.assertTrue(etag and etag.startswith('W/"geom-'), f"unexpected ETag: {etag!r}")
+            self.assertEqual(json.loads(body.decode("utf-8")), enriched_payload)
+
+            conn.request(
+                "GET",
+                path,
+                headers={"X-CueScore-Note-Geometry": "1", "If-None-Match": etag},
+            )
+            second = conn.getresponse()
+            second_body = second.read()
+            self.assertEqual(second.status, 304)
+            self.assertEqual(second_body, b"")
+            self.assertEqual(second.getheader("ETag"), etag)
+            self.assertEqual(second.getheader("Cache-Control"), "private, no-cache")
+            self.assertIn("X-CueScore-Note-Geometry", second.getheader("Vary") or "")
+
+            conn.request(
+                "GET",
+                path,
+                headers={"X-CueScore-Note-Geometry": "1", "If-None-Match": '"stale-etag"'},
+            )
+            third = conn.getresponse()
+            third_body = third.read()
+            self.assertEqual(third.status, 200)
+            self.assertEqual(json.loads(third_body.decode("utf-8")), enriched_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

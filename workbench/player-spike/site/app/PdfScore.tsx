@@ -45,6 +45,8 @@ type PdfScoreProps = {
   /** Include inline prev/next buttons inside the pager bar (used by the mobile footer bar). */
   inlinePageButtons?: boolean;
   onPageCount?: (count: number) => void;
+  /** Called once the initial page image/PDF finishes loading (or fails) so audio preload does not contend with it. */
+  onInitialPageReady?: () => void;
   /** Percent (75, 100, 125, 150). CSS sizes the page boxes; here it re-centres the current bar and sizes PDF canvases for the zoomed box. */
   zoom?: number;
   /** Developer mode: measure outlines to draw over each page, under the tap targets and the playing highlight. */
@@ -777,6 +779,16 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     setPageStatuses((prev) => (prev[pageIndex] === nextStatus ? prev : { ...prev, [pageIndex]: nextStatus }));
   }, []);
 
+  const initialReadyKeyRef = useRef<string | null>(null);
+  const onInitialPageReady = props.onInitialPageReady;
+  useEffect(() => {
+    if (!onInitialPageReady) return;
+    if (currentPageStatus !== "loaded" && currentPageStatus !== "error") return;
+    if (initialReadyKeyRef.current === pagesKey) return;
+    initialReadyKeyRef.current = pagesKey;
+    onInitialPageReady();
+  }, [currentPageStatus, onInitialPageReady, pagesKey]);
+
   const syncImageState = useCallback((pageIndex: number, img: HTMLImageElement | null) => {
     if (!img || !img.complete) return;
     noteAspect(img.parentElement, img.naturalWidth, img.naturalHeight);
@@ -1395,6 +1407,16 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
     }
     scrollMeasureIntoView(hotspot, props.zoom, behavior);
   }, [document, followPaused, followRevision, props.currentMeasureId, props.displayMode, props.measures, props.pageNumber, props.zoom]);
+
+  const onInitialPageReady = props.onInitialPageReady;
+  const initialReadyUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!onInitialPageReady) return;
+    if (!document && !error) return;
+    if (initialReadyUrlRef.current === props.pdfUrl) return;
+    initialReadyUrlRef.current = props.pdfUrl;
+    onInitialPageReady();
+  }, [document, error, onInitialPageReady, props.pdfUrl]);
 
   if (error) return <div className="score-error" role="alert">樂譜載入失敗：{error}</div>;
   if (!document) return <div className="score-loading"><span />正在準備原譜…</div>;

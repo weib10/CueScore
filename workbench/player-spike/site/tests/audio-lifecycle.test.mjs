@@ -382,7 +382,8 @@ async function createPlayerSession(harness, audioNamespace) {
   });
 
   return {
-    mount(props) {
+    mount(props, options = {}) {
+      const autoReadyPage = options.autoReadyPage !== false;
       const runtime = createMountableHookRuntime();
       let currentProps = props;
       const rerender = (nextProps = currentProps) => {
@@ -390,10 +391,19 @@ async function createPlayerSession(harness, audioNamespace) {
         activeHooks = runtime.hooks;
         return runtime.render(playerModule.namespace.PracticePlayer, currentProps);
       };
-      const tree = rerender(props);
+      let tree = rerender(props);
+      const notifyPageReady = () => {
+        const pdfNode = findElement(tree, (node) => typeof node.props?.onInitialPageReady === "function");
+        if (pdfNode) {
+          pdfNode.props.onInitialPageReady();
+          tree = rerender(currentProps);
+        }
+      };
+      if (autoReadyPage) notifyPageReady();
       return {
         tree,
         rerender,
+        notifyPageReady,
         unmount() {
           activeHooks = runtime.hooks;
           runtime.unmount();
@@ -451,6 +461,86 @@ const trumpetEvent = {
   partName: "Trumpet",
   instrumentFamily: "brass",
 };
+
+test("audio preload waits for initial page ready and fetches primary instrument before background", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const song = makeSongData("page-first", [fluteEvent]);
+
+  const mounted = session.mount({ data: song }, { autoReadyPage: false });
+  const initialBtn = findElement(mounted.tree, (node) => node.type === "button" && node.props["aria-label"] === "載入完成後開始播放");
+  assert.ok(initialBtn, "audioLoading stays true on first render before page 1 is ready when primary voice is not prepared");
+  assert.equal(initialBtn.props["aria-busy"], true, "play button stays busy while waiting for page 1");
+  await flushMicrotasks();
+  assert.deepEqual(harness.fetchCalls, [], "no WAV preload before the first page finishes loading");
+  assert.equal(
+    findElement(mounted.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "載入完成後開始播放")?.props["aria-busy"],
+    true,
+    "audioLoading must not flicker to false while waiting for page 1",
+  );
+
+  mounted.notifyPageReady();
+  await flushMicrotasks();
+  assert.deepEqual(
+    harness.fetchCalls.map((call) => call.url),
+    ["/audio/instruments/clarinet-recorded.wav", "/audio/instruments/flute.wav"],
+    "solo instrument sample loads before accompaniment samples",
+  );
+  mounted.unmount();
+  audio.disposeSharedAudioEngine();
+});
+
+test("audioLoading clears as soon as primaryEvents finishes even while background WAV preload is still pending", async () => {
+  let releaseFlute = () => {};
+  const fluteGate = new Promise((resolve) => { releaseFlute = resolve; });
+  const harness = createAudioHarness({
+    fetchImpl(url) {
+      if (url === "/audio/instruments/flute.wav") {
+        return fluteGate.then(() => ({
+          ok: true,
+          status: 200,
+          async arrayBuffer() { return new ArrayBuffer(16); },
+        }));
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        async arrayBuffer() { return new ArrayBuffer(16); },
+      });
+    },
+  });
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const song = makeSongData("unlock-primary", [fluteEvent]);
+
+  const mounted = session.mount({ data: song });
+  await flushMicrotasks();
+  const treeWhileBgPending = mounted.rerender();
+  const playBtn = findElement(treeWhileBgPending, (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+  assert.ok(playBtn, "play button must unlock as soon as primaryEvents completes");
+  assert.equal(playBtn.props["aria-busy"], false, "audioLoading must be false while accompaniment WAV is still pending");
+  assert.equal(
+    audio.getSharedAudioEngine().isPrepared(song.partEvents),
+    true,
+    "primary voice should be prepared",
+  );
+  assert.equal(
+    audio.getSharedAudioEngine().isPrepared([...song.partEvents, ...song.backgroundEvents]),
+    false,
+    "background accompaniment should still be pending",
+  );
+
+  releaseFlute();
+  await flushMicrotasks();
+  assert.equal(
+    audio.getSharedAudioEngine().isPrepared([...song.partEvents, ...song.backgroundEvents]),
+    true,
+    "background accompaniment finishes loading asynchronously",
+  );
+  mounted.unmount();
+  audio.disposeSharedAudioEngine();
+});
 
 test("10 consecutive song switches reuse one AudioContext and decode each bank once", async () => {
   const harness = createAudioHarness();

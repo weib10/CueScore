@@ -95,6 +95,7 @@ export type PracticeSongData = {
     musicXml?: string;
     practiceStatus?: PracticeStatus;
     hasBackground?: boolean;
+    backgroundLoading?: boolean;
     backgroundStatus?: string;
   };
   timeline: MeasureOccurrence[];
@@ -121,6 +122,8 @@ type PracticePlayerProps = {
   selectedVideoId?: string | null;
   onSelectVideo?: (videoId: string | null) => void;
   onYouTubeAction?: (action: string, payload: Record<string, unknown>) => Promise<YouTubeLibrary>;
+  /** Fires once the first score page is ready (or immediately when there are no score page images). */
+  onInitialPageReady?: () => void;
   /** From useLayoutMode(), which LibraryApp calls once for both screens; written as data-layout. */
   layoutMode?: LayoutMode;
   /**
@@ -275,6 +278,7 @@ export function PracticePlayer({
   selectedVideoId = null,
   onSelectVideo,
   onYouTubeAction,
+  onInitialPageReady,
   layoutMode = "desktop",
   devMode = false,
   devBuild = null,
@@ -287,6 +291,10 @@ export function PracticePlayer({
   const idPrefix = useId();
   const activePracticeStatus = normalizePracticeStatus(practiceStatus ?? song.practiceStatus);
   const hasRecognizedScore = devMode && Boolean(song.musicXml?.trim());
+  const primaryEvents = useMemo(
+    () => [...partEvents, ...metronomeEvents],
+    [partEvents, metronomeEvents],
+  );
   const allEvents = useMemo(
     () => [...partEvents, ...backgroundEvents, ...metronomeEvents],
     [partEvents, backgroundEvents, metronomeEvents],
@@ -301,7 +309,8 @@ export function PracticePlayer({
   const loopRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
   const speedRef = useRef(1);
   const playlistSyncRef = useRef("");
-  const audioLoadingRef = useRef(false);
+  const needsInitialAudioLoad = primaryEvents.length > 0 && !getSharedAudioEngine().isPrepared(primaryEvents);
+  const audioLoadingRef = useRef(needsInitialAudioLoad);
   const pendingPlayRef = useRef(false);
   const scorePlayRequest = useRef(0);
   const youtubeLoadingRef = useRef(false);
@@ -359,7 +368,18 @@ export function PracticePlayer({
   const [devCompareView, setDevCompareView] = useState<CompareView>("after");
   const [showTotalScore, setShowTotalScore] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
-  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(needsInitialAudioLoad);
+  const [firstPageReady, setFirstPageReady] = useState(false);
+  const onInitialPageReadyRef = useRef(onInitialPageReady);
+  onInitialPageReadyRef.current = onInitialPageReady;
+  const initialPageNotifiedRef = useRef(false);
+  const handleInitialPageReady = useCallback(() => {
+    setFirstPageReady(true);
+    if (!initialPageNotifiedRef.current) {
+      initialPageNotifiedRef.current = true;
+      onInitialPageReadyRef.current?.();
+    }
+  }, []);
   const [pendingPlay, setPendingPlay] = useState(false);
   const [youtubeLoading, setYouTubeLoading] = useState(false);
   // The person has pressed play on the video, or the iframe reports it playing or buffering, until it reports
@@ -637,6 +657,8 @@ export function PracticePlayer({
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
+    const initialVolumes = volumesRef.current;
+    engine.setVolumes(initialVolumes.part, initialVolumes.background, initialVolumes.metronome);
     // Only the first preparation downloads megabytes of samples.  Later calls
     // (seek, tempo change) resolve immediately and must not flash a spinner.
     const downloading = !engine.isPrepared(allEvents);
@@ -652,30 +674,75 @@ export function PracticePlayer({
     return engine;
   }, [allEvents]);
 
+  const syncedBackgroundRef = useRef(backgroundEvents);
+  const startEngineAtRef = useRef<((beat: number, nextSpeed?: number) => Promise<boolean>) | null>(null);
+  const waitForInitialPage = !recognizedShown && Boolean(song.pageUrls?.length || song.pdfUrl);
   useEffect(() => {
-    // Warm the instrument samples while the score is being read, so the first
-    // tap on play does not sit silent for several seconds on the iPad.
+    if (!waitForInitialPage && !initialPageNotifiedRef.current) {
+      initialPageNotifiedRef.current = true;
+      onInitialPageReadyRef.current?.();
+    }
+  }, [waitForInitialPage]);
+  useEffect(() => {
     const engine = getSharedAudioEngine();
     engineRef.current = engine;
     engine.setClarinetVoice(clarinetVoice);
+    const { part, background, metronome } = volumesRef.current;
+    engine.setVolumes(part, background, metronome);
+    // Wait until the first page image finishes loading so multi-megabyte WAV
+    // preloads do not compete with the visible score on HTTP/1.1 connections.
+    if (waitForInitialPage && !firstPageReady) return;
     engine.cancelUnusedPreloads(allEvents);
+    const syncLateBackground = () => {
+      if (backgroundEvents.length > 0 && syncedBackgroundRef.current !== backgroundEvents) {
+        syncedBackgroundRef.current = backgroundEvents;
+        if (localPlayingRef.current) {
+          void startEngineAtRef.current?.(engine.currentBeat());
+        }
+      }
+    };
     if (engine.isPrepared(allEvents)) {
       // Also clears the flag if an earlier score's preload was cancelled after
       // it had already finished, which would otherwise strand the spinner.
       audioLoadingRef.current = false;
       setAudioLoading(false);
+      syncLateBackground();
       return;
     }
     let cancelled = false;
-    audioLoadingRef.current = true;
-    setAudioLoading(true);
-    void engine.preload(allEvents).finally(() => {
-      if (cancelled) return;
+    const needsPrimary = !engine.isPrepared(primaryEvents);
+    if (needsPrimary) {
+      audioLoadingRef.current = true;
+      setAudioLoading(true);
+    } else if (audioLoadingRef.current) {
       audioLoadingRef.current = false;
       setAudioLoading(false);
-    });
+    }
+    void (async () => {
+      try {
+        if (needsPrimary) {
+          await engine.preload(primaryEvents);
+          if (cancelled) return;
+          // Unlock playback immediately once the primary voice and metronome are ready
+          // instead of waiting for multi-megabyte accompaniment WAVs.
+          audioLoadingRef.current = false;
+          setAudioLoading(false);
+        }
+        if (backgroundEvents.length > 0 && !engine.isPrepared(allEvents)) {
+          await engine.preload(allEvents);
+        }
+        if (!cancelled) {
+          syncLateBackground();
+        }
+      } finally {
+        if (!cancelled) {
+          audioLoadingRef.current = false;
+          setAudioLoading(false);
+        }
+      }
+    })();
     return () => { cancelled = true; };
-  }, [allEvents, clarinetVoice]);
+  }, [allEvents, backgroundEvents, clarinetVoice, firstPageReady, primaryEvents, waitForInitialPage]);
 
   const stopAnimation = useCallback(() => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -708,6 +775,7 @@ export function PracticePlayer({
     });
     return request === scorePlayRequest.current;
   }, [allEvents, ensureEngine, song.bpm, song.tempoMap, song.totalBeats]);
+  startEngineAtRef.current = startEngineAt;
 
   const animate = useCallback(function tick() {
     const engine = engineRef.current;
@@ -1353,6 +1421,7 @@ export function PracticePlayer({
       partVolume={partVolume}
       backgroundVolume={backgroundVolume}
       hasBackground={song.hasBackground}
+      backgroundLoading={song.backgroundLoading}
       automaticLead={automaticLead}
       reportButton={touchLayout ? reportButton : undefined}
       metronomeOn={metronomeOn}
@@ -1518,6 +1587,7 @@ export function PracticePlayer({
                   showSideButtons={layoutMode !== "mobile"}
                   inlinePageButtons={layoutMode === "mobile"}
                   onPageCount={setPdfPageCount}
+                  onInitialPageReady={handleInitialPageReady}
                   devBoxes={devBoxLayers}
                   isPlaying={localPlaying}
                   followRevision={followRevision}

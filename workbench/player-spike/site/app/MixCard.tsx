@@ -8,6 +8,8 @@ type MixCardProps = {
   partVolume: number;
   backgroundVolume: number;
   hasBackground?: boolean;
+  /** True while the full-score background XML is still loading after opening the song. */
+  backgroundLoading?: boolean;
   /** Undefined outside developer mode, null for an ensemble passage. */
   automaticLead?: string | null;
   reportButton?: ReactNode;
@@ -29,6 +31,7 @@ export function MixCard({
   partVolume,
   backgroundVolume,
   hasBackground,
+  backgroundLoading = false,
   automaticLead,
   reportButton,
   metronomeOn,
@@ -95,6 +98,8 @@ export function MixCard({
           </div>
           {automaticLead !== undefined && <div className="auto-lead-status"><span>自動突出旋律</span><b>{automaticLead ?? "此段為合奏"}</b></div>}
         </>
+      ) : backgroundLoading ? (
+        <div className="track-unavailable" role="status">正在載入總譜背景…</div>
       ) : <div className="track-unavailable">此曲尚未匯入樂團總譜</div>}
       <button type="button" className={`toggle-row${metronomeOn ? " is-on" : ""}`} onClick={onToggleMetronome} aria-pressed={metronomeOn}><span>跟譜打拍</span><b>{metronomeOn ? "開" : "關"}</b></button>
       {instrument === "clarinet3" && (
