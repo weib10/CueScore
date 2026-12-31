@@ -376,6 +376,18 @@ function PageTurnBar({
   return host ? createPortal(bar, host) : bar;
 }
 
+/** The paper of the page shown early ends at the split; its page number stands beside it, and may reach lower. */
+function paperClip(split: number): string {
+  const beside = "calc(100% + 64px)";
+  return `polygon(0% 0%, ${beside} 0%, ${beside} 100%, 100% 100%, 100% ${split * 100}%, 0% ${split * 100}%)`;
+}
+
+/** The page buttons stand halfway down beside the paper: near them the page number moves out of their way, under the line or a little up. */
+function besidePageButton(split: number): string {
+  if (split < 0.4 || split >= 0.66) return "";
+  return split < 0.5 ? " is-raised" : " is-lowered";
+}
+
 /** What shows of the page picture shown early: down to a straight line, or to a stepped one between its marks. */
 function upcomingClip({ revealTo, edge }: HalfPageTurn): string {
   if (!edge) return `inset(0 0 ${(1 - revealTo) * 100}% 0)`;
@@ -1009,7 +1021,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                 className={`pdf-page image-score-page${isLoading ? " is-loading" : ""}`}
                 data-page={pageIndex + 1}
                 aria-hidden={isLoading || undefined}
-                style={upcoming ? { clipPath: `inset(0 -64px ${(1 - upcoming.split) * 100}% 0)` } : undefined}
+                style={upcoming ? { clipPath: paperClip(upcoming.split) } : undefined}
               >
                 <img
                   key={`${pageUrl}-${pageRetryCount}`}
@@ -1059,7 +1071,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                   </div>
                 )}
                 {upcoming && (
-                  <div className="half-turn-divider" style={{ top: `${upcoming.split * 100}%` }}>
+                  <div className={`half-turn-divider${besidePageButton(upcoming.split)}`} style={{ top: `${upcoming.split * 100}%` }}>
                     <span><i aria-hidden="true">▲</i><span>第 <b>{pageIndex + 1}</b> 頁</span></span>
                   </div>
                 )}

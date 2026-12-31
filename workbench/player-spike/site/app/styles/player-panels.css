@@ -31,6 +31,8 @@
   display: grid; justify-items: center; gap: 1px; background: var(--teal); color: var(--dark-panel, #fff);
   font-size: 13px; line-height: 1.2; font-weight: 800; white-space: nowrap;
 }
+.practice-app:not([data-layout="mobile"]) .half-turn-divider.is-raised > span { bottom: 16px; }
+.practice-app:not([data-layout="mobile"]) .half-turn-divider.is-lowered > span { top: 0; bottom: auto; }
 .pdf-page-slot .pdf-page.is-loading { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .page-turn-bar {
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;

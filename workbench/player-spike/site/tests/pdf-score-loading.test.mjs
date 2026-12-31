@@ -604,8 +604,9 @@ test("11. half-page look-ahead lays the upcoming page over the top of this one, 
   const half = rerender({ ...base, halfPageTurn });
   const upcoming = upcomingOf(half);
   assert.equal(visiblePageSlots(half).length, 2);
-  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "inset(0 -64px 55.00000000000001% 0)");
+  assert.equal(findElement(upcoming, (node) => hasClass(node, "pdf-page")).props.style.clipPath, "polygon(0% 0%, calc(100% + 64px) 0%, calc(100% + 64px) 100%, 100% 100%, 100% 44.99999999999999%, 0% 44.99999999999999%)");
   assert.equal(imageOf(upcoming, 3).props.style.clipPath, "inset(0 0 60% 0)");
+  assert.ok(findElement(upcoming, (node) => hasClass(node, "is-raised")), "clear of the page button halfway down");
   assert.deepEqual(barsOf(upcoming), ["m5", "m6"]);
   assert.ok(findElement(upcoming, (node) => node.type === "b" && [node.props.children].flat().join("") === "3"));
   const playing = visiblePageSlots(half).find((slot) => slot !== upcoming);
