@@ -131,43 +131,33 @@
   .measure-hotspot:hover { border-color: rgba(21, 127, 128, .45); background: rgba(47, 174, 168, .08); }
 }
 .measure-hotspot[data-loop-range] {
-  background-image: linear-gradient(rgba(83, 91, 177, .16), rgba(83, 91, 177, .16));
+  border: 0; border-radius: 0; background-color: rgba(36, 123, 216, .085);
 }
-/* Leave space for rehearsal numbers at the barline. Blend with the ink if a mark crosses the badge. */
+/* Leave room for printed rehearsal numbers and let the ink show through the letters. */
 .measure-hotspot[data-loop-start]::before,
 .measure-hotspot[data-loop-end]::after {
   position: absolute;
-  z-index: 1;
   top: -13px;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border-radius: 4px;
-  background: #d6d1ff;
-  color: #372c86;
-  box-shadow: inset 0 0 0 1px #786cc1;
+  width: 14px;
+  color: #145da7;
   mix-blend-mode: multiply;
-  font: 800 11px/1 system-ui, sans-serif;
+  font: 800 12px/14px system-ui, sans-serif;
+  text-align: center;
   pointer-events: none;
 }
-.measure-hotspot[data-loop-start]::before { left: clamp(0px, 50% - 15px, 10px); content: attr(data-loop-start); }
-.measure-hotspot[data-loop-end]::after { right: clamp(0px, 50% - 15px, 10px); content: attr(data-loop-end); }
+.measure-hotspot[data-loop-start]::before { left: clamp(0px, 50% - 14px, 9px); content: attr(data-loop-start); }
+.measure-hotspot[data-loop-end]::after { right: clamp(0px, 50% - 14px, 9px); content: attr(data-loop-end); }
 .measure-hotspot[data-loop-start][data-loop-end]::before,
-.measure-hotspot[data-loop-start][data-loop-end]::after { width: min(15px, 50%); }
-/* The paper stays light in either theme. Let the ink show through the beat marker. */
+.measure-hotspot[data-loop-start][data-loop-end]::after { width: min(14px, 50%); }
 .playhead-line {
   position: absolute; top: -3px; bottom: -3px; width: 3px; transform: translateX(-50%);
-  background: rgba(0, 83, 212, .82); border-radius: 2px; pointer-events: none;
+  background: rgba(0, 96, 204, .82); border-radius: 2px; pointer-events: none;
 }
-/* Keep the edges inside the bar without shrinking the coordinate system for note positions. */
+/* Use the full rectangle so the cursor remains aligned with the printed note heads. */
 .measure-hotspot.is-current {
-  border: 0; border-radius: 3px; box-shadow: none;
-  background-color: rgba(17, 184, 131, .20);
-  background-image: linear-gradient(to bottom, rgba(0, 119, 92, .8) 2px, transparent 2px,
-    transparent calc(100% - 2px), rgba(0, 119, 92, .8) calc(100% - 2px));
+  border: 0; border-radius: 3px; box-shadow: none; background-color: rgba(36, 123, 216, .19);
 }
-:root[data-theme="dark"] .measure-hotspot.is-current { background-color: rgba(0, 178, 118, .29); }
+:root[data-theme="dark"] .measure-hotspot.is-current { background-color: rgba(20, 105, 205, .24); }
 .note-cursor { position: absolute; inset: 0; pointer-events: none; }
 /* Keep the mask's gaps aligned with the printed note heads. */
 .note-cursor .playhead-line { top: 0; bottom: 0; }
