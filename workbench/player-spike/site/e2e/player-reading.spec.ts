@@ -291,7 +291,10 @@ test.describe("the iPad and phone player", () => {
     await expect(loop.getByRole("button", { name: "A 起點第 3 小節", exact: true })).toBeVisible();
     await expect(loop.getByRole("button", { name: "B 終點第 3 小節", exact: true })).toBeVisible();
     const score = page.locator(".score-viewport");
-    await expect(score.locator("[data-loop-end]:visible")).toHaveCount(1);
+    const endpoint = score.locator("[data-loop-end]:visible");
+    await expect(endpoint).toHaveCount(1);
+    // A badge can overlap printed rehearsal marks on a dense score. Keep their ink visible.
+    expect(await endpoint.evaluate((el) => getComputedStyle(el, "::after").mixBlendMode)).toBe("multiply");
     await expect(score.locator("[data-loop-start], [data-loop-range]")).toHaveCount(0);
   });
 
