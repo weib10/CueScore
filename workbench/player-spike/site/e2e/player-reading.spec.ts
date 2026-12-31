@@ -575,4 +575,29 @@ test.describe("the desktop player", () => {
     await source.getByRole("button", { name: "辨識譜", exact: true }).click();
     await expect(page.locator(".recognized-score-document")).toBeVisible();
   });
+
+  test("switching to continuous or recognized score at a later measure lands there immediately without jumping to top", async ({ page }) => {
+    const song = songWithPages(3);
+    await openSong(page, song, { path: "/?dev=1" });
+    await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+    await goToMeasure20(page);
+
+    // Whole page -> continuous: check immediately (without waiting for smooth scroll animation).
+    await page.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "連續", exact: true }).click();
+    await expect(scoreDocument(page)).toHaveClass(/mode-continuous/);
+    const contScroll = await scoreViewport(page).evaluate((el) => el.scrollTop);
+    expect(contScroll, "continuous mode must not start at scrollTop = 0").toBeGreaterThan(0);
+    expect(await currentMeasureInView(page), "current measure is already in view after switching to continuous").toBe(true);
+
+    // Switch back to whole page, then original -> recognized score.
+    await page.getByRole("group", { name: "樂譜顯示模式", exact: true }).getByRole("button", { name: "整頁", exact: true }).click();
+    await expect(scoreDocument(page)).toHaveClass(/mode-page/);
+    await expect(page.locator(".bar-measure")).toHaveText("第 20 小節");
+
+    await page.getByRole("group", { name: "樂譜來源切換", exact: true }).getByRole("button", { name: "辨識譜", exact: true }).click();
+    await expect(page.locator(".recognized-score-page:not(.is-loading)")).toBeVisible();
+    const recScroll = await scoreViewport(page).evaluate((el) => el.scrollTop);
+    expect(recScroll, "recognized score must not start at scrollTop = 0").toBeGreaterThan(0);
+    expect(await currentMeasureInView(page), "current measure is already in view when recognized score finishes rendering").toBe(true);
+  });
 });

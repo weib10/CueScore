@@ -228,3 +228,29 @@ test("scrollMeasureIntoView scrolls the .score-viewport itself, sideways only wh
   scrollMeasureIntoView({ scrollIntoView: (options) => scrolled.push(options) }, 125);
   assert.deepEqual(scrolled.map((options) => ({ ...options })), [{ block: "center", behavior: "smooth", inline: "center" }]);
 });
+
+
+test("scrollMeasureIntoView forwards behavior instant to viewport, desktop window, and fallback scrollIntoView", async () => {
+  const winScrolled = [];
+  const window = { innerHeight: 700, scrollBy: (options) => winScrolled.push({ ...options }) };
+  const { scrollMeasureIntoView } = await loadZoom({ window });
+  const calls = [];
+  const viewport = {
+    scrollTop: 100, scrollLeft: 40, clientTop: 0, clientLeft: 0, clientHeight: 400, clientWidth: 300,
+    scrollHeight: 2000, scrollWidth: 900,
+    getBoundingClientRect: () => ({ top: 900, bottom: 1300, left: 0 }),
+    scrollTo: (options) => calls.push({ ...options }),
+    closest: (selector) => (selector === "[data-layout]" ? { getAttribute: () => "desktop" } : null),
+  };
+  const target = {
+    closest: (selector) => (selector === ".score-viewport" ? viewport : null),
+    getBoundingClientRect: () => ({ top: 1300, left: 600, height: 100, width: 100 }),
+  };
+  scrollMeasureIntoView(target, 150, "instant");
+  assert.equal(calls.pop().behavior, "instant");
+  assert.deepEqual(winScrolled, [{ top: 600, behavior: "instant" }]);
+
+  const fallback = [];
+  scrollMeasureIntoView({ scrollIntoView: (options) => fallback.push({ ...options }) }, 125, "instant");
+  assert.deepEqual(fallback, [{ block: "center", behavior: "instant", inline: "center" }]);
+});

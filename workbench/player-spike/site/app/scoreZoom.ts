@@ -142,10 +142,10 @@ export function pageScrollToShow(top: number, bottom: number, windowHeight: numb
  * can be out of the window when the person has scrolled down to the cards, so there the page also scrolls, the least
  * it takes to bring the score area back into the window. The iPad and phone layouts never scroll the page.
  */
-export function scrollMeasureIntoView(target: Element, zoom?: number): void {
+export function scrollMeasureIntoView(target: Element, zoom?: number, behavior: "smooth" | "instant" = "smooth"): void {
   const viewport = typeof target.closest === "function" ? target.closest<HTMLElement>(".score-viewport") : null;
   if (!viewport) {
-    target.scrollIntoView({ block: "center", behavior: "smooth", ...(zoom !== undefined && zoom !== 100 ? { inline: "center" } : {}) });
+    target.scrollIntoView({ block: "center", behavior, ...(zoom !== undefined && zoom !== 100 ? { inline: "center" } : {}) });
     return;
   }
   const area = viewport.getBoundingClientRect();
@@ -158,11 +158,11 @@ export function scrollMeasureIntoView(target: Element, zoom?: number): void {
       viewport.scrollLeft, box.left, box.width, area.left + viewport.clientLeft, viewport.clientWidth, viewport.scrollWidth - viewport.clientWidth,
     )
     : viewport.scrollLeft;
-  viewport.scrollTo({ top, left, behavior: "smooth" });
+  viewport.scrollTo({ top, left, behavior });
   if (viewport.closest?.("[data-layout]")?.getAttribute("data-layout") === "desktop" && typeof window !== "undefined") {
     const shown = viewport.getBoundingClientRect();
     const move = pageScrollToShow(shown.top, shown.bottom, window.innerHeight);
-    if (move !== 0) window.scrollBy({ top: move, behavior: "smooth" });
+    if (move !== 0) window.scrollBy({ top: move, behavior });
   }
 }
 

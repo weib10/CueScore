@@ -74,7 +74,7 @@ export function createHookRuntime() {
   // A store is read again at every render here; nothing re-renders by itself, so there is nothing to subscribe.
   const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
 
-  const hooks = { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore };
+  const hooks = { useCallback, useEffect, useLayoutEffect: useEffect, useMemo, useRef, useState, useSyncExternalStore };
 
   /** Render until the effects stop producing new state, the way React settles. */
   const render = (component, props) => {

@@ -1,7 +1,7 @@
 "use client";
 /* Rasterized local scans are the intentional stable iPad path, so this renders plain <img> elements. */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
@@ -86,6 +86,7 @@ function scrollContinuousMeasureIntoView(
   measures: ReadonlyArray<MeasureRect>,
   currentMeasureId: string,
   zoom?: number,
+  behavior: "smooth" | "instant" = "smooth",
 ): boolean {
   const area = viewport.getBoundingClientRect?.();
   if (!area) return false;
@@ -132,7 +133,7 @@ function scrollContinuousMeasureIntoView(
     viewport.scrollTo({
       top: nextTop ?? viewport.scrollTop,
       left: nextLeft ?? viewport.scrollLeft,
-      behavior: "smooth",
+      behavior,
     });
     scrolled = true;
   }
@@ -143,7 +144,7 @@ function scrollContinuousMeasureIntoView(
   ) {
     const shown = viewport.getBoundingClientRect();
     const move = pageScrollToShow(shown.top, shown.bottom, window.innerHeight);
-    if (move !== 0) window.scrollBy({ top: move, behavior: "smooth" });
+    if (move !== 0) window.scrollBy({ top: move, behavior });
   }
   return scrolled;
 }
@@ -909,37 +910,79 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     onSelectPage: selectPage,
   });
 
-  useEffect(() => {
-    if (currentPageStatus !== "loaded") return;
-    if (props.displayMode === "continuous" && props.pageNumber === undefined && followPaused) return;
+  const scrollStateRef = useRef({
+    displayMode: props.displayMode,
+    pagesKey,
+    measureId: props.currentMeasureId,
+    followRevision,
+    settledPages,
+    pendingInstant: false,
+  });
+
+  useLayoutEffect(() => {
+    const prev = scrollStateRef.current;
+    const modeChanged = prev.displayMode !== props.displayMode;
+    const songChanged = prev.pagesKey !== pagesKey;
+    const measureChanged = prev.measureId !== props.currentMeasureId || prev.followRevision !== followRevision;
+    const settledChanged = prev.settledPages !== settledPages;
+    const isContinuous = props.displayMode === "continuous" && props.pageNumber === undefined;
+    const allPagesSettled = !isContinuous || settledPages >= pages.length;
+
+    let pendingInstant = prev.pendingInstant;
+    if (modeChanged || songChanged) {
+      pendingInstant = true;
+    } else if (measureChanged && !settledChanged) {
+      pendingInstant = false;
+    }
+
+    prev.displayMode = props.displayMode;
+    prev.pagesKey = pagesKey;
+    prev.measureId = props.currentMeasureId;
+    prev.followRevision = followRevision;
+    prev.settledPages = settledPages;
+
+    if (currentPageStatus !== "loaded") {
+      prev.pendingInstant = pendingInstant;
+      return;
+    }
+    if (isContinuous && followPaused) {
+      prev.pendingInstant = false;
+      return;
+    }
     const selector = activeMeasureSelector(props.currentMeasureId);
     const activeSlot = slotNodesRef.current[`${pagesKey}:${currentPageIndex}`];
     let hotspot: Element | null | undefined;
     if (activeSlot && !activeSlot.hidden && typeof activeSlot.querySelector === "function") {
       hotspot = activeSlot.querySelector(selector);
     }
-    if (!hotspot && (props.displayMode === "continuous" && props.pageNumber === undefined || !activeSlot)) {
+    if (!hotspot && (isContinuous || !activeSlot)) {
       const visibleSelector = `.pdf-page-slot:not(.is-hidden-page):not([hidden]) .pdf-page:not(.is-loading) ${selector}`;
       hotspot = documentRef.current?.querySelector?.(visibleSelector)
         ?? window.document?.querySelector?.(visibleSelector);
     }
-    if (!hotspot) return;
-    if (props.displayMode === "continuous" && props.pageNumber === undefined) {
+    if (!hotspot) {
+      prev.pendingInstant = pendingInstant;
+      return;
+    }
+    const behavior: "smooth" | "instant" = pendingInstant ? "instant" : "smooth";
+    prev.pendingInstant = pendingInstant && !allPagesSettled;
+    if (isContinuous) {
       const viewport = (
         typeof hotspot.closest === "function" ? hotspot.closest<HTMLElement>(".score-viewport") : null
       ) ?? (documentRef.current?.closest?.(".score-viewport") as HTMLElement | null);
       if (viewport) {
         programmaticScrollUntilRef.current = nowMs() + 900;
-        scrollContinuousMeasureIntoView(hotspot, viewport, props.measures, props.currentMeasureId, props.zoom);
+        scrollContinuousMeasureIntoView(hotspot, viewport, props.measures, props.currentMeasureId, props.zoom, behavior);
         return;
       }
     }
-    scrollMeasureIntoView(hotspot, props.zoom);
+    scrollMeasureIntoView(hotspot, props.zoom, behavior);
   }, [
     currentPageIndex,
     currentPageStatus,
     followPaused,
     followRevision,
+    pages.length,
     pagesKey,
     props.currentMeasureId,
     props.displayMode,
@@ -1308,23 +1351,49 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
     onSelectPage: selectPage,
   });
 
-  useEffect(() => {
-    if (!document) return;
-    if (props.displayMode === "continuous" && props.pageNumber === undefined && followPaused) return;
+  const scrollStateRef = useRef({
+    displayMode: props.displayMode,
+    measureId: props.currentMeasureId,
+    followRevision,
+    pendingInstant: false,
+  });
+
+  useLayoutEffect(() => {
+    const prev = scrollStateRef.current;
+    const modeChanged = prev.displayMode !== props.displayMode;
+    const measureChanged = prev.measureId !== props.currentMeasureId || prev.followRevision !== followRevision;
+    const pendingInstant = modeChanged ? true : (measureChanged ? false : prev.pendingInstant);
+    prev.displayMode = props.displayMode;
+    prev.measureId = props.currentMeasureId;
+    prev.followRevision = followRevision;
+
+    if (!document) {
+      prev.pendingInstant = pendingInstant;
+      return;
+    }
+    if (props.displayMode === "continuous" && props.pageNumber === undefined && followPaused) {
+      prev.pendingInstant = false;
+      return;
+    }
     const hotspot = documentRef.current?.querySelector?.(activeMeasureSelector(props.currentMeasureId))
       ?? window.document?.querySelector?.(activeMeasureSelector(props.currentMeasureId));
-    if (!hotspot) return;
+    if (!hotspot) {
+      prev.pendingInstant = pendingInstant;
+      return;
+    }
+    const behavior: "smooth" | "instant" = pendingInstant ? "instant" : "smooth";
+    prev.pendingInstant = false;
     if (props.displayMode === "continuous" && props.pageNumber === undefined) {
       const viewport = (
         typeof hotspot.closest === "function" ? hotspot.closest<HTMLElement>(".score-viewport") : null
       ) ?? (documentRef.current?.closest?.(".score-viewport") as HTMLElement | null);
       if (viewport) {
         programmaticScrollUntilRef.current = nowMs() + 900;
-        scrollContinuousMeasureIntoView(hotspot, viewport, props.measures, props.currentMeasureId, props.zoom);
+        scrollContinuousMeasureIntoView(hotspot, viewport, props.measures, props.currentMeasureId, props.zoom, behavior);
         return;
       }
     }
-    scrollMeasureIntoView(hotspot, props.zoom);
+    scrollMeasureIntoView(hotspot, props.zoom, behavior);
   }, [document, followPaused, followRevision, props.currentMeasureId, props.displayMode, props.measures, props.pageNumber, props.zoom]);
 
   if (error) return <div className="score-error" role="alert">樂譜載入失敗：{error}</div>;

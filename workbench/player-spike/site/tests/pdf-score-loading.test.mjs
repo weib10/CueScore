@@ -714,3 +714,73 @@ test("15. a page the music jumps to is loaded once this one is, before the look-
   await loadPictures(rerender(props));
   assert.ok(loading().includes("樂譜第 3 頁"));
 });
+
+
+test("16. switching displayMode uses instant scroll through settledPages, then smooth on measure steps", async () => {
+  const { rerender } = await mountPdfScore();
+  const scrollCalls = [];
+  const fakeViewport = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientTop: 0,
+    clientLeft: 0,
+    clientHeight: 500,
+    clientWidth: 400,
+    scrollHeight: 2400,
+    scrollWidth: 400,
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 400, height: 500 }),
+    scrollTo: (opts) => scrollCalls.push({ ...opts }),
+    closest: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const makeHotspot = (top = 1500) => ({
+    closest: (sel) => {
+      if (sel === ".score-viewport") return fakeViewport;
+      if (sel === ".pdf-page") return { getBoundingClientRect: () => ({ top: 1200, left: 0, width: 400, height: 800 }) };
+      return null;
+    },
+    getBoundingClientRect: () => ({ top, left: 40, width: 120, height: 80, bottom: top + 80, right: 160 }),
+  });
+  const props = threePageProps({ currentMeasureId: "m4", displayMode: "page" });
+
+  // Initial mount on page 3 (m4) and mark page 3 loaded (pages 1 & 2 not loaded yet).
+  const t0 = rerender(props);
+  const slot3 = visiblePageSlots(t0)[0];
+  slot3.props.ref({ hidden: false, querySelector: () => makeHotspot(1500) });
+  findElement(slot3, (node) => node.type === "img").props.onLoad();
+  rerender(props);
+
+  // Switch page -> continuous while pages 1 & 2 are still loading: must scroll instantly.
+  scrollCalls.length = 0;
+  const contLoading = rerender({ ...props, displayMode: "continuous" });
+  pageSlots(contLoading)[1].props.ref({ hidden: false, querySelector: () => makeHotspot(1600) });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, "instant", "mode switch scrolls instantly");
+
+  // Page 1 finishes loading (settledPages increases, still not all settled): stays instant.
+  scrollCalls.length = 0;
+  findElement(contLoading, (node) => node.type === "img" && node.props.src === props.pageUrls[0]).props.onLoad();
+  const contOneSettled = rerender({ ...props, displayMode: "continuous" });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, "instant", "settledPages update during initial switch stays instant");
+
+  // Page 2 finishes loading (all pages settled): final stabilization is still instant.
+  scrollCalls.length = 0;
+  findElement(contOneSettled, (node) => node.type === "img" && node.props.src === props.pageUrls[1]).props.onLoad();
+  rerender({ ...props, displayMode: "continuous" });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, "instant", "final settledPages stabilization stays instant");
+
+  // Once settled, stepping to another measure uses smooth scrolling.
+  scrollCalls.length = 0;
+  rerender({ ...props, displayMode: "continuous", currentMeasureId: "m3" });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, "smooth", "measure stepping scrolls smoothly");
+
+  // Switching back continuous -> page uses instant scrolling.
+  scrollCalls.length = 0;
+  rerender({ ...props, displayMode: "page", currentMeasureId: "m4" });
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, "instant", "switching back to page mode scrolls instantly");
+});

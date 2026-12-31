@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { PlayheadLine } from "./PlayheadLine";
 import { measureLabel } from "./measureBoxes";
@@ -180,12 +180,17 @@ export function RecognizedScore({
   }, [activeHotspot, currentOccurrence, timeline]);
   const progressAt = (beat: number) => (beat - activeSpan.startBeat) / Math.max(0.001, activeSpan.endBeat - activeSpan.startBeat);
 
-  useEffect(() => {
+  const lastHotspotsRef = useRef<RecognizedHotspot[] | null>(null);
+  useLayoutEffect(() => {
     if (!hotspots.length) return;
     const stage = stageRef.current;
     const active = stage?.querySelector(`[data-measure-ids~="${currentOccurrence.printedMeasureId}"]`);
-    if (active) scrollMeasureIntoView(active);
-  }, [currentOccurrence.printedMeasureId, hotspots.length]);
+    const hotspotsChanged = hotspots !== lastHotspotsRef.current;
+    if (active) {
+      scrollMeasureIntoView(active, undefined, hotspotsChanged ? "instant" : "smooth");
+      lastHotspotsRef.current = hotspots;
+    }
+  }, [currentOccurrence.printedMeasureId, hotspots]);
 
   if (error) {
     return <div className="score-error">辨識樂譜繪製失敗：{error}</div>;
