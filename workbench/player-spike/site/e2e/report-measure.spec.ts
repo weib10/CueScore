@@ -22,6 +22,9 @@ async function openCard(page: Page, testInfo: TestInfo): Promise<void> {
 
 /** One press: nothing on the panel moves, the button ends up saying `answer` and the line `says`. Returns the server's answer. */
 async function press(page: Page, says: RegExp, message: string, answer = "✓ 記下了"): Promise<Response> {
+  // The drawer's sticky tabs can cover a button that counts as in view. A trial click makes Playwright scroll it clear
+  // before the first snapshot, so that its own scrolling is not taken for the panel moving.
+  await button(page).click({ trial: true });
   const answered = page.waitForResponse((response) => response.url().endsWith(`/api/songs/${song().id}/report`));
   await expectHoldsStill(drawer(page), () => button(page).click(), {
     message, target: button(page), until: async () => { await expect(button(page)).toHaveText(answer); await expect(line(page)).toHaveText(says); },
