@@ -223,6 +223,8 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         (site / "app.js").write_text("// synthetic app\n" + ("const x = 1;\n" * 200), encoding="utf-8")
         (site / "app.css").write_text("body { margin: 0; }\n" * 100, encoding="utf-8")
         (site / "pdf.worker.min.mjs").write_text("export const worker = true;\n" * 150, encoding="utf-8")
+        (site / "pdfjs" / "wasm").mkdir(parents=True)
+        (site / "pdfjs" / "wasm" / "jbig2.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00" + b"\x00" * 128)
         (site / "cuescore-source.tar.gz").write_bytes(gzip.compress(b"synthetic archive content" * 200, mtime=0))
         (site / "chunks").mkdir(parents=True)
         (site / "chunks" / "chunk-ABC.js").write_text("export const chunk = 1;\n" * 150, encoding="utf-8")
@@ -341,6 +343,7 @@ class HttpTransportIntegrationTests(unittest.TestCase):
             ("/audio/clarinet-sprite.wav", "private, max-age=86400", True),
             ("/audio/instruments/flute.wav", "private, max-age=86400", True),
             ("/pdf.worker.min.mjs", "private, max-age=86400", True),
+            ("/pdfjs/wasm/jbig2.wasm", "private, max-age=86400", True),
             ("/library/synth-song-01/pages/page-1.png", "private, no-cache", True),
             ("/library/synth-song-01/clarinet3.musicxml", "private, no-cache", True),
         ]
@@ -356,6 +359,19 @@ class HttpTransportIntegrationTests(unittest.TestCase):
                     self.assertTrue(resp.getheader("ETag"))
                 else:
                     self.assertIsNone(resp.getheader("ETag"))
+
+        # Verify MIME types for ES modules and WebAssembly are explicit (safe under nosniff).
+        conn.request("GET", "/pdf.worker.min.mjs")
+        mjs_resp = conn.getresponse()
+        mjs_resp.read()
+        self.assertEqual(mjs_resp.status, 200)
+        self.assertEqual(mjs_resp.getheader("Content-Type"), "text/javascript")
+        conn.request("GET", "/pdfjs/wasm/jbig2.wasm")
+        wasm_resp = conn.getresponse()
+        wasm_resp.read()
+        self.assertEqual(wasm_resp.status, 200)
+        self.assertEqual(wasm_resp.getheader("Content-Type"), "application/wasm")
+        self.assertEqual(wasm_resp.getheader("X-Content-Type-Options"), "nosniff")
 
         # Verify no-store assets never turn into 304 even with If-None-Match: *.
         for path in ("/", "/app.js", "/api/songs", "/cuescore-source.tar.gz"):
@@ -673,6 +689,7 @@ class HttpTransportIntegrationTests(unittest.TestCase):
             ("/chunks/chunk-ABC.js", "private, max-age=31536000, immutable", True),
             ("/audio/clarinet-sprite.wav", "private, max-age=86400", False),
             ("/pdf.worker.min.mjs", "private, max-age=86400", True),
+            ("/pdfjs/wasm/jbig2.wasm", "private, max-age=86400", False),
         ):
             with self.subTest(static_304=path):
                 conn.request("GET", path, headers={"Accept-Encoding": "gzip"})

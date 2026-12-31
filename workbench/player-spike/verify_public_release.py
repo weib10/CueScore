@@ -19,6 +19,13 @@ SITE_FILES = (
     | frozenset(_RELEASE["concatenatedSiteFiles"])
     | frozenset(_RELEASE["generatedSiteFiles"])
 )
+SITE_ASSET_DIRECTORIES = {
+    name: (
+        frozenset(s.lower() for s in spec.get("suffixes", ())),
+        frozenset(spec.get("files", ())),
+    )
+    for name, spec in _RELEASE.get("siteAssetDirectories", {}).items()
+}
 PACKAGE_FILES = frozenset(_RELEASE["packageFiles"])
 REQUIRED_FILES = (
     frozenset(_RELEASE["runtimeFiles"])
@@ -51,12 +58,19 @@ def _allowed(relative: Path) -> bool:
         return False
     if parts[0] != "public-site":
         return False
+    site_rel = Path(*parts[1:]).as_posix()
+    if site_rel in SITE_FILES:
+        return True
     if len(parts) == 2:
-        return parts[1] in SITE_FILES
+        return False
     if parts[1] == "chunks":
         return len(parts) == 3 and relative.suffix == ".js"
     if parts[1] == "audio":
         return relative.suffix.lower() in {".wav", ".md"}
+    parent_rel = Path(*parts[1:-1]).as_posix()
+    if parent_rel in SITE_ASSET_DIRECTORIES:
+        allowed_suffixes, allowed_files = SITE_ASSET_DIRECTORIES[parent_rel]
+        return relative.suffix.lower() in allowed_suffixes or relative.name in allowed_files
     return False
 
 
@@ -84,6 +98,7 @@ def release_violations(root: Path) -> list[str]:
         if (
             relative.parts[0] == "homr-runtime"
             or label == "public-site/pdf.worker.min.mjs"
+            or label.startswith("public-site/pdfjs/")
             or path.suffix.lower() not in TEXT_SUFFIXES
         ):
             continue

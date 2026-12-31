@@ -573,8 +573,10 @@ test("independent metronome seeds from the selected measure and keeps changes on
 
 test("independent metronome cancels queued score play and ignores audio unlock after close", async () => {
   const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true, deferMetronome: true });
+  findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType)?.props?.onInitialPageReady?.();
+  const readyTree = rendered.rerender();
   const panel = () => findElement(rendered.rerender(), (node) => node.type === rendered.metronomeType);
-  findElement(rendered.tree, (node) => node.props?.["aria-label"] === "載入完成後開始播放").props.onClick();
+  findElement(readyTree, (node) => node.props?.["aria-label"] === "載入完成後開始播放").props.onClick();
   findElement(rendered.rerender(), (node) => node.props?.children === "獨立節拍器").props.onClick();
   panel().props.onToggle();
   assert.equal(panel().props.status, "starting");
@@ -635,16 +637,18 @@ test("independent metronome waits for YouTube pause, then yields to native play"
 
 test("the score play button reports the sample download instead of looking idle", async () => {
   const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+  findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType)?.props?.onInitialPageReady?.();
+  const loadingTree = rendered.rerender();
 
-  assert.equal(rendered.audioEngines.length, 1, "opening a score warms the samples straight away");
+  assert.equal(rendered.audioEngines.length, 1, "opening a score warms the samples once the first page is ready");
   assert.equal(rendered.audioEngines[0].preloadCalls, 1);
 
-  const status = findElement(rendered.tree, (node) => (
+  const status = findElement(loadingTree, (node) => (
     typeof node.props?.className === "string" && node.props.className.includes("audio-status is-loading")
   ));
   assert.ok(status, "the wait for the instrument samples must be stated on screen");
 
-  const play = findElement(rendered.tree, (node) => (
+  const play = findElement(loadingTree, (node) => (
     node.type === "button" && node.props["aria-label"] === "載入完成後開始播放"
   ));
   assert.ok(play, "the play button should say what a tap will do while loading");
@@ -662,8 +666,10 @@ test("the score play button reports the sample download instead of looking idle"
 
 test("a tap during the sample download starts playback once, when it is ready", async () => {
   const rendered = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+  findElement(rendered.tree, (node) => node.type === rendered.pdfScoreType)?.props?.onInitialPageReady?.();
+  const loadingTree = rendered.rerender();
 
-  findElement(rendered.tree, (node) => (
+  findElement(loadingTree, (node) => (
     node.type === "button" && node.props["aria-label"] === "載入完成後開始播放"
   )).props.onClick();
   const queuedTree = rendered.rerender();
@@ -1544,6 +1550,8 @@ test("a tap on the page shown early goes to its next time through, one on the pa
 
 test("LocalTransportCard status line distinguishes loading, idle, playing, and paused", async () => {
   const loading = await renderPracticePlayer({ data: soloScore }, { deferPrepare: true });
+  findElement(loading.tree, (node) => node.type === loading.pdfScoreType)?.props?.onInitialPageReady?.();
+  loading.rerender();
   const statusOf = (tree) => findElement(tree, (node) => String(node.props?.className).startsWith("audio-status"));
   assert.equal(statusOf(loading.rerender()).props.className.trim(), "audio-status is-loading");
   assert.equal(statusOf(loading.rerender()).props.children[1], "正在載入樂器聲音，請稍候…");

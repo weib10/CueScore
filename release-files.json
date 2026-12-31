@@ -45,7 +45,27 @@
       "使用說明.txt": "workbench/player-spike/portable-src/使用說明.txt",
       "LICENSE.txt": "LICENSE",
       "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
-      "pdf.worker.min.mjs": "workbench/player-spike/site/node_modules/pdfjs-dist/build/pdf.worker.min.mjs"
+      "pdf.worker.min.mjs": "workbench/player-spike/site/node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+      "pdfjs/wasm/jbig2.wasm": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/jbig2.wasm",
+      "pdfjs/wasm/jbig2_nowasm_fallback.js": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/jbig2_nowasm_fallback.js",
+      "pdfjs/wasm/openjpeg.wasm": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/openjpeg.wasm",
+      "pdfjs/wasm/openjpeg_nowasm_fallback.js": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/openjpeg_nowasm_fallback.js",
+      "pdfjs/wasm/qcms_bg.wasm": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/qcms_bg.wasm",
+      "pdfjs/wasm/LICENSE_JBIG2": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/LICENSE_JBIG2",
+      "pdfjs/wasm/LICENSE_OPENJPEG": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/LICENSE_OPENJPEG",
+      "pdfjs/wasm/LICENSE_QCMS": "workbench/player-spike/site/node_modules/pdfjs-dist/wasm/LICENSE_QCMS"
+    },
+    "siteAssetDirectories": {
+      "pdfjs/cmaps": {
+        "source": "workbench/player-spike/site/node_modules/pdfjs-dist/cmaps",
+        "suffixes": [".bcmap"],
+        "files": ["LICENSE"]
+      },
+      "pdfjs/standard_fonts": {
+        "source": "workbench/player-spike/site/node_modules/pdfjs-dist/standard_fonts",
+        "suffixes": [".pfb", ".ttf"],
+        "files": ["LICENSE_FOXIT", "LICENSE_LIBERATION"]
+      }
     },
     "concatenatedSiteFiles": {
       "app.css": [

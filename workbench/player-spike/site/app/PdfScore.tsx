@@ -1161,6 +1161,9 @@ function PdfPage({
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const shell = shellRef.current;
@@ -1174,12 +1177,15 @@ function PdfPage({
       const cssWidth = Math.max(300, (zoomed ? shell.clientWidth : shell.parentElement?.clientWidth) || shell.clientWidth);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const size = `${cssWidth}x${dpr}`;
-      // Zoomed, the page box is observed too and its own size changes re-enter here: keep the render already made or under
-      // way at this size. A size is remembered only once it has rendered, so a failed or cancelled one is tried again.
-      const version = ledger.start(size, zoomed);
+      // Keep the render already made or under way at this size so ResizeObserver callbacks triggered by updating
+      // canvas dimensions or aspect-ratio never cancel and restart an identical render. A size is remembered only
+      // once it has rendered, so a failed or cancelled one is tried again.
+      const version = ledger.start(size, true);
       if (version === null) return;
       renderTask?.cancel();
       renderTask = null;
+      setStatus("loading");
+      setError("");
       try {
         const page = await document.getPage(pageIndex + 1);
         const baseViewport = page.getViewport({ scale: 1 });
@@ -1196,7 +1202,14 @@ function PdfPage({
           if (!(reason instanceof Error) || reason.name !== "RenderingCancelledException") throw reason;
           return;
         }
+        if (cancelled || !ledger.current(version)) return;
         ledger.finish(version, size);
+        setStatus("ready");
+      } catch (reason) {
+        if (cancelled || !ledger.current(version)) return;
+        if (reason instanceof Error && reason.name === "RenderingCancelledException") return;
+        setError(reason instanceof Error ? reason.message : "無法繪製這一頁");
+        setStatus("error");
       } finally {
         ledger.settle(version);
       }
@@ -1211,11 +1224,38 @@ function PdfPage({
       renderTask?.cancel();
       observer.disconnect();
     };
-  }, [document, pageIndex, zoomed]);
+  }, [document, pageIndex, zoomed, retry]);
+
+  const isLoading = status === "loading";
+  const isError = status === "error";
 
   return (
-    <div className="pdf-page" ref={shellRef} data-page={pageIndex + 1}>
-      <canvas ref={canvasRef} aria-label={`樂譜第 ${pageIndex + 1} 頁`} />
+    <>
+      {isError && (
+        <div className="score-error" role="alert">
+          <p>第 {pageIndex + 1} 頁載入失敗：{error}</p>
+          <button
+            type="button"
+            className="quiet-button"
+            onClick={() => {
+              setError("");
+              setStatus("loading");
+              setRetry((current) => current + 1);
+            }}
+          >重新載入樂譜</button>
+        </div>
+      )}
+      {isLoading && (
+        <div className="score-loading" role="status"><span />正在載入第 {pageIndex + 1} 頁…</div>
+      )}
+      <div
+        className={`pdf-page${isLoading ? " is-loading" : ""}`}
+        ref={shellRef}
+        data-page={pageIndex + 1}
+        aria-hidden={isLoading || isError || undefined}
+        style={isError ? { display: "none" } : undefined}
+      >
+        <canvas ref={canvasRef} aria-label={`樂譜第 ${pageIndex + 1} 頁`} />
       <div className="measure-layer">
         <DevBoxOverlay layers={devBoxes} pageIndex={pageIndex} />
         {measures.map((measure) => {
@@ -1243,6 +1283,7 @@ function PdfPage({
         })}
       </div>
     </div>
+    </>
   );
 }
 
@@ -1259,6 +1300,7 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
   const { onPageCount } = props;
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [prevDisplayMode, setPrevDisplayMode] = useState(props.displayMode);
   const [prevFollowRevision, setPrevFollowRevision] = useState(followRevision);
   const [pageOverride, setPageOverride] = useState<{ forMeasurePage: number; forFollowRevision: number; page: number } | null>(null);
@@ -1285,18 +1327,28 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
       try {
         const pdfjs = await import("pdfjs-dist");
         pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-        loadingTask = pdfjs.getDocument({ url: props.pdfUrl });
+        loadingTask = pdfjs.getDocument({
+          url: props.pdfUrl,
+          wasmUrl: "/pdfjs/wasm/",
+          cMapUrl: "/pdfjs/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "/pdfjs/standard_fonts/",
+        });
         const loaded = await loadingTask.promise;
         if (!cancelled) setDocument(loaded);
       } catch (reason) {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : "無法開啟樂譜");
+        if (!cancelled) {
+          const raw = reason instanceof Error ? reason.message : "";
+          const isNetwork = reason instanceof TypeError || /failed to fetch|load failed|network/i.test(raw);
+          setError(isNetwork || !raw ? "總譜 PDF 載入失敗，請確認網路連線後重試。" : `無法開啟樂譜：${raw}`);
+        }
       }
     })();
     return () => {
       cancelled = true;
       void loadingTask?.destroy();
     };
-  }, [props.pdfUrl]);
+  }, [props.pdfUrl, retry]);
 
   useEffect(() => {
     if (document) onPageCount?.(document.numPages);
@@ -1418,7 +1470,20 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
     onInitialPageReady();
   }, [document, error, onInitialPageReady, props.pdfUrl]);
 
-  if (error) return <div className="score-error" role="alert">樂譜載入失敗：{error}</div>;
+  if (error) return (
+    <div className="score-error" role="alert">
+      <p>{error}</p>
+      <button
+        type="button"
+        className="quiet-button"
+        onClick={() => {
+          setError("");
+          setDocument(null);
+          setRetry((current) => current + 1);
+        }}
+      >重新載入樂譜</button>
+    </div>
+  );
   if (!document) return <div className="score-loading"><span />正在準備原譜…</div>;
 
   const pages = props.pageNumber !== undefined

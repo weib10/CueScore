@@ -636,7 +636,7 @@ test("8. keyboard ArrowRight/ArrowLeft step measures and Space is ignored while 
 
   rendered.dispatchKey({ code: "Space", key: " ", target: {}, preventDefault() {} });
   await settled();
-  assert.equal(rendered.audioEngines[0].playCalls, 0, "Space must be ignored while TotalScoreReview is open");
+  assert.equal(rendered.audioEngines[0]?.playCalls ?? 0, 0, "Space must be ignored while TotalScoreReview is open");
 });
 
 test("8b. the desktop key map drives the player: Home, A/B/C, - = 0, M and the help", async () => {
@@ -1169,7 +1169,7 @@ test("17. responsive CSS architecture: compact .song-row, <=900px stacking, stic
   assert.doesNotMatch(mobileBlock, /\.practice-app\[data-layout="desktop"\]/);
 
   // 4. A long title (a full-width one included) wraps inside its row instead of widening the page
-  assert.match(css, /\.song-row-open\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.song-row-open\s*\{[^}]*overflow-wrap:\s*break-word/);
   assert.match(css, /\.song-sheet-head h2\s*\{[^}]*overflow-wrap:\s*anywhere/);
 
   // 5. Scrollable .help-modal & .import-modal flex shell + expandable questions

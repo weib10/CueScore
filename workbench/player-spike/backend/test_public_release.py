@@ -36,6 +36,10 @@ class PublicReleaseTests(unittest.TestCase):
             "server.py", "run-windows.py", "start-windows.cmd", "build-info.json", "tray-windows.ps1",
             "test_source_archive.py", "LICENSE", "使用說明.txt", "public-site/app.js", "public-site/app.css",
             "public-site/index.html", "public-site/pdf.worker.min.mjs", "public-site/cuescore-source.tar.gz",
+            "public-site/pdfjs/wasm/jbig2.wasm", "public-site/pdfjs/wasm/jbig2_nowasm_fallback.js",
+            "public-site/pdfjs/wasm/openjpeg.wasm", "public-site/pdfjs/wasm/openjpeg_nowasm_fallback.js",
+            "public-site/pdfjs/wasm/qcms_bg.wasm", "public-site/pdfjs/wasm/LICENSE_JBIG2",
+            "public-site/pdfjs/wasm/LICENSE_OPENJPEG", "public-site/pdfjs/wasm/LICENSE_QCMS",
             "read_vector_part.py", "vector_read/read.py", "vector_read/signs.json",
         ):
             self.assertIn(required, release_audit.REQUIRED_FILES)
@@ -63,6 +67,8 @@ class PublicReleaseTests(unittest.TestCase):
         for extra in (
             "extra.py", "start-windows.ps1", "windows/server.py", "public-site/extra.js",
             "public-site/chunks/nested/app.js", "public-site/audio/notes.txt", "bin/tool.exe",
+            "public-site/pdfjs/wasm/quickjs-eval.wasm", "public-site/pdfjs/cmaps/extra.txt",
+            "public-site/pdfjs/standard_fonts/nested/font.ttf", "public-site/pdfjs/other/file.bin",
             "vector_read/extra.py", "vector_read/nested/read.py",
         ):
             with self.subTest(extra=extra), tempfile.TemporaryDirectory(prefix="clarinet-release-") as directory:

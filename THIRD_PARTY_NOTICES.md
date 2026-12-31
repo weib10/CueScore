@@ -48,8 +48,17 @@ transitive dependencies.
 - Purpose: local rendering of the original score PDF in the browser.
 - Source: <https://github.com/mozilla/pdf.js>
 - License: Apache License 2.0.
-- The portable `site/pdf.worker.min.mjs` file is copied from the `pdfjs-dist`
+- The portable `public-site/pdf.worker.min.mjs` file is copied from the `pdfjs-dist`
   package without source modifications.
+- The portable `public-site/pdfjs/wasm/`, `public-site/pdfjs/cmaps/`, and
+  `public-site/pdfjs/standard_fonts/` assets are copied from `pdfjs-dist` without
+  source modifications (excluding `quickjs-eval.*`). Their bundled licenses are
+  retained alongside them:
+  - `LICENSE_JBIG2` (PDFium BSD 3-Clause and Apache License 2.0) for `jbig2.wasm` and `jbig2_nowasm_fallback.js`.
+  - `LICENSE_OPENJPEG` (BSD 2-Clause License) for `openjpeg.wasm` and `openjpeg_nowasm_fallback.js`.
+  - `LICENSE_QCMS` (MIT License) for `qcms_bg.wasm`.
+  - `cmaps/LICENSE` for packed Adobe CMap files.
+  - `standard_fonts/LICENSE_FOXIT` and `standard_fonts/LICENSE_LIBERATION` for fallback standard fonts.
 
 ## OpenSheetMusicDisplay 3.0.0
 

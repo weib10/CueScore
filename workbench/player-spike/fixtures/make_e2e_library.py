@@ -42,6 +42,8 @@ class FixtureSong:
     # The instrument whose library the song is in (an id of INSTRUMENTS in backend/server.py).
     instrument: str = "clarinet3"
     dotted_quarters: int = 0  # the tempo as printed, where it is not in plain quarters
+    # Write a small 2-page CCITTFaxDecode total-score.pdf for TotalScoreReview E2E checks.
+    total_pdf: bool = False
 
 
 # A slow tempo keeps the playhead on page 1 for the first ~30 seconds, so a
@@ -50,7 +52,7 @@ READ_ONLY_SONGS = (
     FixtureSong("e2e0000000000003", "Synthetic Etude in Three Pages", pages=3, bpm=60, dotted_quarters=40,
                 created_at="2026-01-02T00:00:00+00:00", baseline=True),
     FixtureSong("e2e0000000000001", "Synthetic Etude on One Page", pages=1, bpm=90,
-                created_at="2026-01-01T00:00:00+00:00"),
+                created_at="2026-01-01T00:00:00+00:00", total_pdf=True),
     # The 大提琴 library's one read-only song, in a folder of its own (SYNTHETIC_FOLDERS).
     FixtureSong("e2e0000000000002", "Synthetic Cello Study on Two Pages", pages=2, bpm=72,
                 created_at="2026-01-01T12:00:00+00:00", instrument="cello"),
@@ -310,6 +312,35 @@ def baseline_files(song: FixtureSong, measures: int) -> tuple[str, dict]:
     return xml, mapping
 
 
+def write_ccitt_total_pdf(path: Path) -> None:
+    """Write a small 2-page PDF with /CCITTFaxDecode monochrome scan images."""
+    pages = []
+    for page_index in range(2):
+        image = Image.new("1", (600, 800), 1)
+        draw = ImageDraw.Draw(image)
+        top = 120 if page_index == 0 else 280
+        for staff in range(2):
+            y0 = top + staff * 160
+            for line in range(5):
+                draw.line([60, y0 + line * 14, 540, y0 + line * 14], fill=0, width=3)
+            for bar in range(5):
+                x = 60 + bar * 120
+                draw.line([x, y0, x, y0 + 56], fill=0, width=3)
+            for note in range(4):
+                nx = 100 + note * 120
+                ny = y0 + 14 * ((note + page_index) % 4)
+                draw.ellipse([nx - 10, ny - 7, nx + 10, ny + 7], fill=0)
+        pages.append(image)
+    pages[0].save(
+        path,
+        format="PDF",
+        save_all=True,
+        append_images=pages[1:],
+        resolution=100.0,
+        compression="group4",
+    )
+
+
 def write_song(library: Path, song: FixtureSong) -> None:
     project = library / song.song_id
     pages_dir = project / "pages"
@@ -329,6 +360,10 @@ def write_song(library: Path, song: FixtureSong) -> None:
         before_xml, before_map = baseline_files(song, measures)
         (project / "clarinet3.before.musicxml").write_text(before_xml, encoding="utf-8")
         (project / "measure-map.before.json").write_text(json.dumps(before_map, indent=2), encoding="utf-8")
+    total_pdf_name: str | None = None
+    if song.total_pdf:
+        total_pdf_name = "total-score.pdf"
+        write_ccitt_total_pdf(project / total_pdf_name)
     manifest = {
         "schemaVersion": 1,
         "id": song.song_id,
@@ -343,7 +378,7 @@ def write_song(library: Path, song: FixtureSong) -> None:
         "sourcePageStart": 1,
         "sourcePageEnd": song.pages,
         "sourcePageCount": song.pages,
-        "totalPdf": None,
+        "totalPdf": total_pdf_name,
         "pageUrls": page_urls,
         "musicXml": "clarinet3.musicxml",
         "measureMap": "measure-map.json",

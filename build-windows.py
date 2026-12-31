@@ -91,7 +91,23 @@ def main():
         '--minify', '--entry-names=app', '--chunk-names=chunks/[name]-[hash]',
         '--outdir=' + str(site)], check=True, cwd=source)
     for name, relative in release_files['siteFiles'].items():
-        shutil.copyfile(source / relative, site / name)
+        target = site / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+    for name, spec in release_files.get('siteAssetDirectories', {}).items():
+        asset_dir = source / spec['source']
+        if not asset_dir.is_dir():
+            raise RuntimeError('Missing public site asset directory: ' + spec['source'])
+        allowed_suffixes = {s.lower() for s in spec.get('suffixes', ())}
+        allowed_files = set(spec.get('files', ()))
+        for path in sorted(asset_dir.iterdir()):
+            if not path.is_file():
+                continue
+            if path.is_symlink() or (path.suffix.lower() not in allowed_suffixes and path.name not in allowed_files):
+                raise RuntimeError(f'Unexpected public site asset in {name}: {path.name}')
+            target = site / name / path.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
     for name, parts in release_files['concatenatedSiteFiles'].items():
         # Joined byte for byte in the listed order (for app.css, the cascade order).
         (site / name).write_bytes(b''.join((source / relative).read_bytes() for relative in parts))
