@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test as base, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { formatDisplayTitle } from "../app/libraryFilter";
 import { knownIssues, type KnownIssueCheck } from "./knownIssues";
 
 export { expect };
@@ -256,7 +257,7 @@ export async function openSong(page: Page, song: FixtureSong, { path }: { path?:
 /** Like openSong, for a page that already shows the library (no reload). */
 export async function openSongFromLibrary(page: Page, song: FixtureSong): Promise<void> {
   await songCard(page, song).getByRole("button", { name: song.title, exact: true }).click();
-  await expect(page.getByRole("heading", { level: 1, name: song.title, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: formatDisplayTitle(song.title), exact: true })).toBeVisible();
   await expectPageImageLoaded(page, 1);
 }
 

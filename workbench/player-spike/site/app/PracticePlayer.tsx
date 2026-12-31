@@ -14,6 +14,7 @@ import { createHeardMeasures } from "./heardMeasures";
 import { useDrawerDrag } from "./useDrawerDrag";
 import { IndependentMetronome } from "./IndependentMetronome";
 import { INSTRUMENTS, type InstrumentId } from "./instruments";
+import { formatDisplayTitle } from "./libraryFilter";
 import { LocalTransportCard, ReportButton } from "./LocalTransportCard";
 import type { ReportPress } from "./LocalTransportCard";
 import { LoopCard } from "./LoopCard";
@@ -280,6 +281,7 @@ export function PracticePlayer({
   devBaseline = null,
 }: PracticePlayerProps) {
   const { song, timeline, measureRects, partEvents, backgroundEvents, metronomeEvents } = data;
+  const displayTitle = useMemo(() => formatDisplayTitle(song.title), [song.title]);
   const instrument = INSTRUMENTS[song.instrument];
   const recognizedSubtitle = `${instrument.subtitle} · 辨識五線譜`;
   const idPrefix = useId();
@@ -1371,7 +1373,7 @@ export function PracticePlayer({
       data-column={column.collapsed ? "collapsed" : undefined}
     >
       <PlayerTopBar
-        title={song.title}
+        title={displayTitle}
         onBack={onBack}
         activePracticeStatus={activePracticeStatus}
         savingPracticeStatus={savingPracticeStatus}
@@ -1423,7 +1425,7 @@ export function PracticePlayer({
         <div className="score-panel">
           <ScoreHeader
             pagerRef={layoutMode === "tablet" ? setPagerHost : undefined}
-            title={song.title}
+            title={displayTitle}
             onBack={onBack}
             scoreView={scoreView}
             hasRecognizedScore={hasRecognizedScore}
@@ -1529,7 +1531,7 @@ export function PracticePlayer({
             {devMode && <DevBuildStamp build={devBuild} />}
           </div>
           {layoutMode === "mobile" && <div className="score-footer-host" ref={setMobileFooterHost} />}
-          {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={song.title} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
+          {showTotalScore && song.totalPdfUrl && <TotalScoreReview title={displayTitle} pdfUrl={song.totalPdfUrl} onClose={() => setShowTotalScore(false)} />}
         </div>
 
         {/* Bottom sheets (iPad portrait, phone) dim the score behind them; a tap there closes the drawer. */}

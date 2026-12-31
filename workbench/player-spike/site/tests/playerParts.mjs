@@ -94,6 +94,25 @@ export async function linkPlayerParts(context, modules, inline) {
       if (typeof value === "function" && /^[A-Z]/.test(value.name)) inline.add(value);
     }
   }
+  const practiceStatusMod = modules.get("./practiceStatus");
+  if (!modules.has("./libraryFilter")) {
+    const filterUrl = appUrl("libraryFilter.ts");
+    const filterJs = ts.transpileModule(await readFile(filterUrl, "utf8"), {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+      fileName: "libraryFilter.ts",
+    }).outputText;
+    const filterMod = new vm.SourceTextModule(filterJs, { context, identifier: filterUrl.href });
+    await filterMod.link((specifier) => {
+      const dependency = specifier === "./practiceStatus" ? practiceStatusMod : modules.get(specifier);
+      if (!dependency) throw new Error(`Unexpected import in libraryFilter.ts: ${specifier}`);
+      return dependency;
+    });
+    await filterMod.evaluate();
+    modules.set("./libraryFilter", filterMod);
+  }
   const standIns = {
     "./useColumnCollapse": { useColumnCollapse: () => ({ collapsible: false, collapsed: false, toggle() {}, collapseRef: { current: null }, expandRef: { current: null } }) },
     // The vm window has no matchMedia: it is taken to be upright (portrait).
@@ -136,6 +155,19 @@ export async function compilePageTurn(context) {
   }).outputText;
   const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
   await mod.link(() => { throw new Error("pageTurn.ts must not import anything at run time"); });
+  await mod.evaluate();
+  return mod;
+}
+
+/** measureBoxes.ts (it imports nothing at run time) compiled into `context`, for the harnesses that load PdfScore alone. */
+export async function compileMeasureBoxes(context) {
+  const url = appUrl("measureBoxes.ts");
+  const javascript = ts.transpileModule(await readFile(url, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "measureBoxes.ts",
+  }).outputText;
+  const mod = new vm.SourceTextModule(javascript, { context, identifier: url.href });
+  await mod.link(() => { throw new Error("measureBoxes.ts must not import anything at run time"); });
   await mod.evaluate();
   return mod;
 }

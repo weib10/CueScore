@@ -31,6 +31,7 @@ import {
   BUSY_SONG_STATUSES,
   defaultImportFolderId,
   folderCounts as countFolders,
+  formatDisplayTitle,
   heldVisibleSongs,
   instrumentFolders,
   instrumentSongs,
@@ -1198,6 +1199,11 @@ export function LibraryApp() {
   }, []);
 
   const activeInstrument = activeSong?.data.song.instrument;
+  const activeSongTitle = activeSong ? (activeSong.manifest?.title || activeSong.data.song.title || "").trim() : "";
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = activeSongTitle ? `${formatDisplayTitle(activeSongTitle)} · CueScore` : "CueScore";
+  }, [activeSongTitle]);
   const otherInstrumentSongIds = useMemo(
     () => new Set(librarySongs.filter((song) => song.instrument !== activeInstrument).map((song) => song.id)),
     [activeInstrument, librarySongs],

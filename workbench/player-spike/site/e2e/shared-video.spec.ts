@@ -1,4 +1,5 @@
 import type { Page, TestInfo } from "@playwright/test";
+import { formatDisplayTitle } from "../app/libraryFilter";
 import {
   expect, expectPageImageLoaded, isTouchProject, openDrawerTab, scratchSong, test, type FixtureSong,
 } from "./fixtures";
@@ -9,7 +10,7 @@ import {
 async function openYouTube(page: Page, testInfo: TestInfo, song: FixtureSong): Promise<void> {
   await page.goto("about:blank"); // so that the next line loads the page, and with it the server's pairings
   await page.goto(`/#song=${song.id}`);
-  await expect(page.getByRole("heading", { level: 1, name: song.title, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: formatDisplayTitle(song.title), exact: true })).toBeVisible();
   await expectPageImageLoaded(page, 1);
   if (isTouchProject(testInfo)) await openDrawerTab(page, "YouTube");
 }

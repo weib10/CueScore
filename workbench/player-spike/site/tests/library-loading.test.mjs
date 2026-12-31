@@ -160,9 +160,11 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
       listeners.get(type)?.delete(fn);
     },
   };
+  const fakeDocument = { title: "CueScore", getElementById: () => null };
   const context = vm.createContext({
     AbortController,
     console,
+    document: fakeDocument,
     URLSearchParams,
     FormData: class FakeFormData {
       // A test's stand-in form element may carry its fields as `syntheticFields`.
@@ -250,6 +252,7 @@ async function renderLibrary({ handleRequest, origin = "http://192.168.0.10:3000
     confirmations,
     context,
     dispatchHashChange,
+    document: fakeDocument,
     exports: libraryModule.namespace,
     fakeWindow,
     parsedCalls,
@@ -2198,4 +2201,34 @@ test("the library opens as cards; 清單 shows the rows, and the device remember
   const again = await renderLibrary(options);
   await settled();
   assert.equal(choice(again.rerender(), "清單").props["aria-pressed"], true, "the next visit starts with the list");
+});
+
+test("document.title follows the active song and restores CueScore on back", async () => {
+  const xmlText = "<score-partwise version=\"3.1\"/>";
+  const titledSong = { ...reviewedSong, id: "titled-1", title: "Sample_March_Bb_Clarinet" };
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      const target = String(url);
+      if (target === "/api/songs") return jsonResponse({ songs: [titledSong], canWrite: true });
+      if (target.endsWith(".musicxml")) return textResponse(xmlText);
+      return jsonResponse({ ok: true });
+    },
+  });
+  await settled();
+  assert.equal(library.document.title, "CueScore", "library view shows CueScore");
+
+  const tree = library.rerender();
+  const openTitled = findElements(tree, (node) => node.type === "button" && String(node.props?.className ?? "").includes("song-row-open"))
+    .find((node) => node.props.children.props.children === "Sample March");
+  assert.ok(openTitled, "found button for titled song");
+  openTitled.props.onClick();
+  await settledAfterPaint();
+  const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  assert.ok(player, "player opened for titled song");
+  assert.equal(library.document.title, "Sample March · Bb Clarinet · CueScore", "player view includes the formatted song title");
+
+  player.props.onBack();
+  await settled();
+  library.rerender();
+  assert.equal(library.document.title, "CueScore", "returning to the library restores CueScore");
 });
