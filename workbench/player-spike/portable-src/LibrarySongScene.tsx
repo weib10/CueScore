@@ -76,6 +76,8 @@ function stars(place: number) {
   })).filter(({ x, y }) => !orb || Math.hypot(x - orb[0], y - orb[1]) >= orb[2] + 7);
 }
 
+const loadedOpeningUrls = new Set<string>();
+
 type LibrarySongSceneProps = {
   place: number;
   /** The song's opening staves, or null while there are none: the scene is then drawn without notes. */
@@ -84,6 +86,7 @@ type LibrarySongSceneProps = {
 
 export function LibrarySongScene({ place, openingUrl }: LibrarySongSceneProps) {
   const orb = pick(ORBS, place);
+  const alreadyLoaded = openingUrl !== null && loadedOpeningUrls.has(openingUrl);
   return (
     <div className="song-scene" aria-hidden="true">
       <svg viewBox="0 0 400 250" preserveAspectRatio="none" fill="currentColor" focusable="false">
@@ -103,10 +106,17 @@ export function LibrarySongScene({ place, openingUrl }: LibrarySongSceneProps) {
             alt=""
             width={1000}
             height={680}
-            loading="lazy"
-            decoding="async"
+            loading={alreadyLoaded ? "eager" : "lazy"}
+            decoding={alreadyLoaded ? "sync" : "async"}
+            ref={(image) => {
+              if (image?.complete && image.naturalWidth > 0) loadedOpeningUrls.add(openingUrl);
+            }}
+            onLoad={() => { loadedOpeningUrls.add(openingUrl); }}
             // A picture that cannot be had leaves the scene without notes, not with the browser's broken-picture sign.
-            onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
+            onError={(event) => {
+              loadedOpeningUrls.delete(openingUrl);
+              event.currentTarget.style.visibility = "hidden";
+            }}
           />
         </div>
       )}
