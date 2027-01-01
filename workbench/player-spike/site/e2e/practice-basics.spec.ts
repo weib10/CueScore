@@ -112,6 +112,20 @@ function eightBars(part: { name: string; program: number; step: string; octave: 
     + `<midi-instrument id="P1-I1"><midi-program>${part.program}</midi-program></midi-instrument></score-part></part-list><part id="P1">${bars}</part></score-partwise>`;
 }
 
+/** Peak amplitude at the speakers over the last `seconds` (capped by the analyser buffer). */
+const peakLoudnessSince = (page: Page, seconds: number) => page.evaluate((windowSeconds) => {
+  const { context, meter } = (window as unknown as HeardWindow).__heard;
+  const samples = new Float32Array(meter.fftSize);
+  meter.getFloatTimeDomainData(samples);
+  const count = Math.max(1, Math.min(samples.length, Math.floor(windowSeconds * context.sampleRate)));
+  let peak = 0;
+  for (let index = samples.length - count; index < samples.length; index += 1) {
+    const magnitude = Math.abs(samples[index]);
+    if (magnitude > peak) peak = magnitude;
+  }
+  return peak;
+}, seconds);
+
 /** This test's browser gets the song with a band of violins behind it. The library on the server stays as it is. */
 async function giveBand(page: Page, song: FixtureSong, ready?: Promise<void>): Promise<void> {
   await rewriteSongsResponse(page, (body) => {
@@ -250,6 +264,93 @@ test("the band is heard, and at 0 it is not", async ({ page }) => {
   await bandVolume(page).fill("0");
   await expect.poll(() => loudness(page), { message: "the band alone, at 0" }).toBeLessThan(.0001);
   await expect(visiblePlayButton(page), "it is quiet although the music still plays").toHaveAttribute("aria-label", "暫停樂譜");
+});
+
+test("a delayed full score joins playback in place without interrupting the solo part", async ({ page }) => {
+  const song = songWithPages(1);
+  let releaseBand!: () => void;
+  const bandReady = new Promise<void>((resolve) => { releaseBand = resolve; });
+  await listen(page);
+  await giveBand(page, song, bandReady);
+
+  try {
+    await openSong(page, song);
+    await expect(bandVolume(page)).toBeHidden();
+    await startPlaying(page);
+    await expect.poll(async () => (await place(page)).beat).toBeGreaterThan(.5);
+
+    const soloBeforeJoin = await page.evaluate(() => (
+      (window as unknown as HeardWindow).__heard.sounds
+        .filter(({ frequency }) => frequency === undefined)
+        .map(({ at, stopped }) => ({ at, stopped }))
+    ));
+    expect(soloBeforeJoin.length, "solo notes are already scheduled").toBeGreaterThan(2);
+
+    releaseBand();
+    await expect(bandVolume(page)).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => (
+      (window as unknown as HeardWindow).__heard.sounds
+        .filter(({ frequency, at, stopped }) => frequency === 440 && stopped > at).length
+    )), { message: "Violin I notes join without pausing" }).toBeGreaterThan(0);
+
+    // None of the solo notes scheduled before the band arrived were cut short early.
+    const interruptedSolo = await page.evaluate((beforeCount) => {
+      const solo = (window as unknown as HeardWindow).__heard.sounds
+        .filter(({ frequency }) => frequency === undefined)
+        .slice(0, beforeCount);
+      return solo.filter(({ at, stopped }) => stopped <= at + .1).length;
+    }, soloBeforeJoin.length);
+    expect(interruptedSolo, "solo notes must not be interrupted when the band arrives").toBe(0);
+
+    // Mute solo without pausing: the band itself is audibly playing.
+    await page.getByRole("slider", { name: "Clarinet 3 音量" }).fill("0");
+    await expect.poll(() => loudness(page), { message: "late-joined band is heard after muting solo" }).toBeGreaterThan(.005);
+    await expect(visiblePlayButton(page)).toHaveAttribute("aria-label", "暫停樂譜");
+  } finally {
+    releaseBand();
+  }
+});
+
+test("first beat leaks no sound when solo is saved at 0 and metronome is off, fresh or after a loud song", async ({ page }) => {
+  const mutedSong = songWithPages(1);
+  const loudSong = songWithPages(3);
+  await listen(page);
+  await page.addInitScript(({ mutedId, loudId }) => {
+    localStorage.setItem(
+      `practice-settings:${mutedId}`,
+      JSON.stringify({ version: 6, partVolume: 0, backgroundVolume: 0, metronomeOn: false }),
+    );
+    localStorage.setItem(
+      `practice-settings:${loudId}`,
+      JSON.stringify({ version: 6, partVolume: 1, backgroundVolume: .7, metronomeOn: true }),
+    );
+  }, { mutedId: mutedSong.id, loudId: loudSong.id });
+
+  // 1. Fresh page load: press play without touching any volume control.
+  await openSong(page, mutedSong);
+  await startPlaying(page);
+  await expect.poll(() => audioClock(page)).toBeGreaterThan(.25);
+  expect(await peakLoudnessSince(page, .3), "no beat-1 leak on fresh load with part=0 and metronome off").toBeLessThan(1e-5);
+  await visiblePlayButton(page).click();
+
+  // 2. Play a loud song (part=1, metronome=on), then return and immediately play the muted song.
+  await openLibrary(page);
+  await openSong(page, loudSong);
+  await startPlaying(page);
+  await expect.poll(() => loudness(page), { message: "loud song is audible" }).toBeGreaterThan(.01);
+  await visiblePlayButton(page).click();
+
+  await page.getByRole("button", { name: "返回曲庫" }).click();
+  await page.getByRole("button", { name: mutedSong.title }).first().click();
+  await expectPageImageLoaded(page, 1);
+  const beforePlayClock = await audioClock(page);
+  await startPlaying(page);
+  await expect.poll(async () => (await audioClock(page)) - beforePlayClock).toBeGreaterThan(.25);
+  const elapsed = (await audioClock(page)) - beforePlayClock;
+  expect(
+    await peakLoudnessSince(page, Math.min(.3, elapsed)),
+    "no beat-1 leak after switching from a loud song to a muted song",
+  ).toBeLessThan(1e-5);
 });
 
 test("the band's volume is still there when the song is opened again", async ({ page }) => {

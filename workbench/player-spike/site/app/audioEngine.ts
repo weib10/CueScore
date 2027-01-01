@@ -239,9 +239,11 @@ export class PracticeAudioEngine {
   private lastVolumes: { part: number; background: number; metronome: number } | null = null;
   private clarinetVoice: ClarinetVoice = "recorded";
   private readonly decodeTimeoutMs: number;
+  private playing = false;
   private schedulerTimer: number | null = null;
   private queuedEvents: NoteEvent[] = [];
   private nextEventIndex = 0;
+  private scheduledThroughBeat = 0;
   private playbackStartBeat = 0;
   private playbackStopBeat = 0;
   private anchorTime = 0;
@@ -417,9 +419,28 @@ export class PracticeAudioEngine {
     }
   }
 
+  private applyGainImmediate(param: AudioParam | undefined, target: number, now: number): void {
+    if (!param) return;
+    param.cancelScheduledValues?.(0);
+    param.value = target;
+    param.setValueAtTime(target, now);
+  }
+
+  private snapVolumes(): void {
+    if (!this.lastVolumes || !this.context || (this.context.state as string) === "closed") return;
+    const now = this.context.currentTime;
+    this.applyGainImmediate(this.partGain?.gain, this.lastVolumes.part * 1.06, now);
+    this.applyGainImmediate(this.backgroundGain?.gain, this.lastVolumes.background * .43, now);
+    this.applyGainImmediate(this.metronomeGain?.gain, this.lastVolumes.metronome * .34, now);
+  }
+
   setVolumes(part: number, background: number, metronome: number): void {
     this.lastVolumes = { part, background, metronome };
     if (!this.context || (this.context.state as string) === "closed") return;
+    if (!this.playing || (this.context.state as string) !== "running") {
+      this.snapVolumes();
+      return;
+    }
     const now = this.context.currentTime;
     this.partGain?.gain.setTargetAtTime(part * 1.06, now, .025);
     this.backgroundGain?.gain.setTargetAtTime(background * .43, now, .025);
@@ -558,6 +579,8 @@ export class PracticeAudioEngine {
     if (request !== this.playRequest) return;
     this.stopSources();
     if (!this.context || (this.context.state as string) === "closed") return;
+    this.snapVolumes();
+    this.playing = true;
     this.anchorTime = this.context.currentTime + .045;
     this.bpm = options.bpm;
     this.speed = options.speed;
@@ -612,18 +635,120 @@ export class PracticeAudioEngine {
     if (this.schedulerTimer === null) this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
   }
 
-  /** The grace notes that lead to the note on this beat. */
-  private graceNotesOf(beat: number): NoteEvent[] {
-    return this.queuedEvents.filter((event) => event.leadsTo !== undefined && Math.abs(event.leadsTo - beat) < .001);
+  /**
+   * Merge newly loaded accompaniment events into the running playback without
+   * interrupting active solo notes or shifting the timeline / loop.
+   */
+  addBackgroundEvents(events: NoteEvent[]): void {
+    if (!this.playing || !this.context || (this.context.state as string) === "closed" || events.length === 0) {
+      return;
+    }
+    const incoming = [...events].sort((a, b) => a.startBeat - b.startBeat);
+    const now = this.context.currentTime;
+    const savedLapTime = this.lapTime;
+    const savedLapScoreSeconds = this.lapScoreSeconds;
+    const savedPlaybackStartBeat = this.playbackStartBeat;
+    const frontierThroughBeat = this.scheduledThroughBeat;
+
+    const scheduleIncomingForLap = (
+      lapStartBeat: number,
+      lapTime: number,
+      lapScoreSeconds: number,
+      upperBeat: number,
+    ): void => {
+      this.lapTime = lapTime;
+      this.lapScoreSeconds = lapScoreSeconds;
+      const alreadyUnderway = now > lapTime;
+      const minBeat = alreadyUnderway
+        ? Math.max(
+          lapStartBeat,
+          beatAtScoreSeconds(lapScoreSeconds + (now - lapTime) * this.speed, this.tempoMap, this.bpm),
+        )
+        : lapStartBeat;
+      if (!alreadyUnderway) {
+        this.scheduleGraceNotesForLap(incoming, lapStartBeat, lapTime, lapScoreSeconds);
+      }
+      for (const event of incoming) {
+        if (event.startBeat >= upperBeat) break;
+        const eventEnd = event.startBeat + event.durationBeats;
+        if (event.leadsTo !== undefined && (
+          event.leadsTo <= lapStartBeat + .001 || event.leadsTo >= this.playbackStopBeat - .001
+        )) continue;
+        if (event.startBeat >= this.playbackStopBeat) continue;
+        // On a lap already underway, only join on upcoming note onsets so held
+        // chords do not cut in mid-note; future laps play from lapStartBeat.
+        if (alreadyUnderway) {
+          if (event.startBeat < minBeat) continue;
+        } else if (eventEnd <= minBeat) {
+          continue;
+        }
+        const clippedStart = Math.max(event.startBeat, minBeat, lapStartBeat);
+        const clippedEnd = Math.min(eventEnd, this.playbackStopBeat);
+        const when = Math.max(
+          now + .012,
+          lapTime + (scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm) - lapScoreSeconds) / this.speed,
+        );
+        const duration = Math.max(.025, (
+          scoreSecondsAtBeat(clippedEnd, this.tempoMap, this.bpm)
+          - scoreSecondsAtBeat(clippedStart, this.tempoMap, this.bpm)
+        ) / this.speed);
+        this.scheduleNote(event, when, duration);
+      }
+    };
+
+    try {
+      if (!this.loop) {
+        scheduleIncomingForLap(this.anchorBeat, this.anchorTime, this.anchorScoreSeconds, frontierThroughBeat);
+      } else {
+        const firstLapEnd = this.anchorTime + (this.loop.endSeconds - this.anchorScoreSeconds) / this.speed;
+        const loopDuration = (this.loop.endSeconds - this.loop.startSeconds) / this.speed;
+        let lapStartBeat: number;
+        let lapTime: number;
+        let lapScoreSeconds: number;
+        if (now < firstLapEnd || loopDuration <= 0) {
+          lapStartBeat = this.anchorBeat;
+          lapTime = this.anchorTime;
+          lapScoreSeconds = this.anchorScoreSeconds;
+        } else {
+          const skipped = Math.floor((now - firstLapEnd) / loopDuration);
+          lapStartBeat = this.loop.startBeat;
+          lapTime = firstLapEnd + skipped * loopDuration;
+          lapScoreSeconds = this.loop.startSeconds;
+        }
+        while (lapTime <= savedLapTime + 1e-6) {
+          const isFrontierLap = Math.abs(lapTime - savedLapTime) <= 1e-6;
+          const upperBeat = isFrontierLap ? frontierThroughBeat : this.playbackStopBeat;
+          scheduleIncomingForLap(lapStartBeat, lapTime, lapScoreSeconds, upperBeat);
+          if (isFrontierLap || loopDuration <= 0) break;
+          const lapEnd = lapTime + (this.loop.endSeconds - lapScoreSeconds) / this.speed;
+          if (lapEnd <= lapTime) break;
+          lapStartBeat = this.loop.startBeat;
+          lapTime = lapEnd;
+          lapScoreSeconds = this.loop.startSeconds;
+        }
+      }
+    } finally {
+      this.lapTime = savedLapTime;
+      this.lapScoreSeconds = savedLapScoreSeconds;
+      this.playbackStartBeat = savedPlaybackStartBeat;
+    }
+
+    this.queuedEvents = [...this.queuedEvents, ...incoming].sort((a, b) => a.startBeat - b.startBeat);
+    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat >= frontierThroughBeat);
+    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
+    this.scheduleWindow();
+    if ((this.loop || this.nextEventIndex < this.queuedEvents.length) && this.schedulerTimer === null) {
+      this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
+    }
   }
 
-  private startLap(beat: number, time: number, scoreSeconds: number): void {
-    this.playbackStartBeat = beat;
-    this.lapTime = time;
-    this.lapScoreSeconds = scoreSeconds;
-    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > beat);
-    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
-    for (const event of this.graceNotesOf(beat)) {
+  /** The grace notes that lead to the note on this beat. */
+  private graceNotesOf(beat: number, events: NoteEvent[] = this.queuedEvents): NoteEvent[] {
+    return events.filter((event) => event.leadsTo !== undefined && Math.abs(event.leadsTo - beat) < .001);
+  }
+
+  private scheduleGraceNotesForLap(events: NoteEvent[], beat: number, time: number, scoreSeconds: number): void {
+    for (const event of this.graceNotesOf(beat, events)) {
       const startSeconds = scoreSecondsAtBeat(event.startBeat, this.tempoMap, this.bpm);
       const endSeconds = scoreSecondsAtBeat(event.startBeat + event.durationBeats, this.tempoMap, this.bpm);
       const when = time - (scoreSeconds - startSeconds) / this.speed;
@@ -632,6 +757,16 @@ export class PracticeAudioEngine {
       const from = Math.max(when, (this.context?.currentTime ?? 0) + .012);
       if (end - from >= .025) this.scheduleNote(event, from, end - from);
     }
+  }
+
+  private startLap(beat: number, time: number, scoreSeconds: number): void {
+    this.playbackStartBeat = beat;
+    this.lapTime = time;
+    this.lapScoreSeconds = scoreSeconds;
+    this.scheduledThroughBeat = beat;
+    this.nextEventIndex = this.queuedEvents.findIndex((event) => event.startBeat + event.durationBeats > beat);
+    if (this.nextEventIndex < 0) this.nextEventIndex = this.queuedEvents.length;
+    this.scheduleGraceNotesForLap(this.queuedEvents, beat, time, scoreSeconds);
   }
 
   countInRemaining(): number | null {
@@ -659,11 +794,13 @@ export class PracticeAudioEngine {
   }
 
   private stopSources(): void {
+    this.playing = false;
     if (this.schedulerTimer !== null) window.clearInterval(this.schedulerTimer);
     this.schedulerTimer = null;
     this.countIn = null;
     this.queuedEvents = [];
     this.nextEventIndex = 0;
+    this.scheduledThroughBeat = 0;
     this.activeNodes.forEach((node) => {
       try { node.stop(); } catch { /* already stopped */ }
     });
@@ -676,7 +813,7 @@ export class PracticeAudioEngine {
   }
 
   private scheduleWindow(): void {
-    if (!this.context || !this.queuedEvents.length) return;
+    if (!this.context) return;
     const throughTime = Math.max(this.context.currentTime, this.anchorTime) + Math.max(4, 8 * this.speed) / this.speed;
     this.scheduleLap(throughTime);
     // The next lap starts at the very moment this one ends, whether or not the screen is being drawn.
@@ -724,6 +861,7 @@ export class PracticeAudioEngine {
       ) / this.speed);
       this.scheduleNote(event, when, duration);
     }
+    this.scheduledThroughBeat = Math.max(this.scheduledThroughBeat, scheduleThrough);
     if (!this.loop && this.nextEventIndex >= this.queuedEvents.length && this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;

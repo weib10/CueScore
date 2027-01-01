@@ -204,6 +204,28 @@ function readClarinetVoice(): ClarinetVoice {
   }
 }
 
+function readStoredSongVolumes(songId: string): {
+  partVolume: number;
+  backgroundVolume: number;
+  metronomeOn: boolean;
+} {
+  const defaults = { partVolume: 1, backgroundVolume: defaultBackgroundVolume, metronomeOn: false };
+  try {
+    const stored = localStorage.getItem(`practice-settings:${songId}`);
+    if (!stored) return defaults;
+    const value = JSON.parse(stored);
+    // Settings saved before songs had an instrument call the part's volume clarinetVolume.
+    const savedPart = typeof value.partVolume === "number" ? value.partVolume : value.clarinetVolume;
+    return {
+      partVolume: typeof savedPart === "number" ? savedPart : defaults.partVolume,
+      backgroundVolume: typeof value.backgroundVolume === "number" ? value.backgroundVolume : defaults.backgroundVolume,
+      metronomeOn: typeof value.metronomeOn === "boolean" ? value.metronomeOn : defaults.metronomeOn,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 const youtubePauseUnconfirmed = Symbol("youtubePauseUnconfirmed");
 
 function readMetronomeSound() {
@@ -321,8 +343,12 @@ export function PracticePlayer({
   const metronomeRequest = useRef(0);
   const metronomeActiveRef = useRef(false);
   const metronomeSettingsRef = useRef<MetronomeSettings | null>(null);
-  const lastPartVolumeRef = useRef(1);
-  const lastBackgroundVolumeRef = useRef(defaultBackgroundVolume);
+  const [initialVolumes] = useState(() => readStoredSongVolumes(song.songId));
+  const lastPartVolumeRef = useRef(initialVolumes.partVolume > 0 ? initialVolumes.partVolume : 1);
+  const lastBackgroundVolumeRef = useRef(
+    initialVolumes.backgroundVolume > 0 ? initialVolumes.backgroundVolume : defaultBackgroundVolume,
+  );
+  const loadedVolumeSongIdRef = useRef(song.songId);
   const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const scoreMenuButtonRef = useRef<HTMLButtonElement>(null);
@@ -346,9 +372,9 @@ export function PracticePlayer({
   const [countInRemaining, setCountInRemaining] = useState<number | null>(null);
   const [youtubePlaying, setYouTubePlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [partVolume, setPartVolume] = useState(1);
-  const [backgroundVolume, setBackgroundVolume] = useState(defaultBackgroundVolume);
-  const [metronomeOn, setMetronomeOn] = useState(false);
+  const [partVolume, setPartVolume] = useState(initialVolumes.partVolume);
+  const [backgroundVolume, setBackgroundVolume] = useState(initialVolumes.backgroundVolume);
+  const [metronomeOn, setMetronomeOn] = useState(initialVolumes.metronomeOn);
   const [metronomeSession, setMetronomeSession] = useState<{ songId: string; settings: MetronomeSettings } | null>(null);
   const [metronomeOpen, setMetronomeOpen] = useState(false);
   const [metronomeBeat, setMetronomeBeat] = useState(-1);
@@ -557,6 +583,25 @@ export function PracticePlayer({
   }, [speed, playbackBpm, partVolume, backgroundVolume, metronomeOn, displayModeChoice, song.songId]);
 
   useEffect(() => {
+    if (loadedVolumeSongIdRef.current !== song.songId) {
+      loadedVolumeSongIdRef.current = song.songId;
+      const storedVolumes = readStoredSongVolumes(song.songId);
+      setPartVolume(storedVolumes.partVolume);
+      if (storedVolumes.partVolume > 0) lastPartVolumeRef.current = storedVolumes.partVolume;
+      setBackgroundVolume(storedVolumes.backgroundVolume);
+      if (storedVolumes.backgroundVolume > 0) lastBackgroundVolumeRef.current = storedVolumes.backgroundVolume;
+      setMetronomeOn(storedVolumes.metronomeOn);
+      volumesRef.current = {
+        part: storedVolumes.partVolume,
+        background: storedVolumes.backgroundVolume,
+        metronome: storedVolumes.metronomeOn ? 1 : 0,
+      };
+      engineRef.current?.setVolumes(
+        storedVolumes.partVolume,
+        storedVolumes.backgroundVolume,
+        storedVolumes.metronomeOn ? 1 : 0,
+      );
+    }
     try {
       const stored = localStorage.getItem(`practice-settings:${song.songId}`);
       if (!stored) {
@@ -574,17 +619,6 @@ export function PracticePlayer({
       const nextSpeed = speedForBpm(boundedPlaybackBpm(savedBpm, song.bpm, song.bpm), song.bpm);
       setSpeed(nextSpeed);
       speedRef.current = nextSpeed;
-      // Settings saved before songs had an instrument call the part's volume clarinetVolume.
-      const savedPartVolume = typeof value.partVolume === "number" ? value.partVolume : value.clarinetVolume;
-      if (typeof savedPartVolume === "number") {
-        setPartVolume(savedPartVolume);
-        if (savedPartVolume > 0) lastPartVolumeRef.current = savedPartVolume;
-      }
-      if (typeof value.backgroundVolume === "number") {
-        setBackgroundVolume(value.backgroundVolume);
-        if (value.backgroundVolume > 0) lastBackgroundVolumeRef.current = value.backgroundVolume;
-      }
-      if (typeof value.metronomeOn === "boolean") setMetronomeOn(value.metronomeOn);
     } catch { /* ignore device-local settings from an older build */ }
   }, [song.bpm, song.songId]);
 
@@ -657,9 +691,7 @@ export function PracticePlayer({
 
   // Samples can take a while to load, and the volumes may change meanwhile: what waits for them reads this.
   const volumesRef = useRef({ part: partVolume, background: backgroundVolume, metronome: metronomeOn ? 1 : 0 });
-  useEffect(() => {
-    volumesRef.current = { part: partVolume, background: backgroundVolume, metronome: metronomeOn ? 1 : 0 };
-  }, [partVolume, backgroundVolume, metronomeOn]);
+  volumesRef.current = { part: partVolume, background: backgroundVolume, metronome: metronomeOn ? 1 : 0 };
 
   const ensureEngine = useCallback(async () => {
     const engine = getSharedAudioEngine();
@@ -681,9 +713,11 @@ export function PracticePlayer({
     return engine;
   }, [allEvents]);
 
-  const syncedBackgroundRef = useRef(backgroundEvents);
+  const readyBackgroundRef = useRef<NoteEvent[]>(
+    backgroundEvents.length > 0 && getSharedAudioEngine().isPrepared(backgroundEvents) ? backgroundEvents : [],
+  );
+  const joinedBackgroundRef = useRef<NoteEvent[]>([]);
   const preparedCountInEvents = useRef<NoteEvent[] | null>(null);
-  const startEngineAtRef = useRef<((beat: number, nextSpeed?: number) => Promise<boolean>) | null>(null);
   const waitForInitialPage = !recognizedShown && Boolean(song.pageUrls?.length || song.pdfUrl);
   useEffect(() => {
     if (!waitForInitialPage && !initialPageNotifiedRef.current) {
@@ -702,14 +736,17 @@ export function PracticePlayer({
     if (waitForInitialPage && !firstPageReady) return;
     engine.cancelUnusedPreloads(allEvents);
     const syncLateBackground = () => {
-      if (backgroundEvents.length > 0 && syncedBackgroundRef.current !== backgroundEvents) {
-        syncedBackgroundRef.current = backgroundEvents;
-        if (countInActiveRef.current) {
+      if (backgroundEvents.length === 0) return;
+      readyBackgroundRef.current = backgroundEvents;
+      if (countInActiveRef.current) {
+        if (joinedBackgroundRef.current !== backgroundEvents) {
+          joinedBackgroundRef.current = backgroundEvents;
           preparedCountInEvents.current = allEvents;
           engine.updateCountInScore(allEvents);
-        } else if (localPlayingRef.current) {
-          void startEngineAtRef.current?.(engine.currentBeat());
         }
+      } else if (localPlayingRef.current && joinedBackgroundRef.current !== backgroundEvents) {
+        joinedBackgroundRef.current = backgroundEvents;
+        engine.addBackgroundEvents(backgroundEvents);
       }
     };
     if (engine.isPrepared(allEvents)) {
@@ -786,13 +823,20 @@ export function PracticePlayer({
       tempoMap: song.tempoMap,
       countIn: countIn ? { timeSignature: occurrenceAt(startBeat).timeSignature } : undefined,
     });
+    if (request !== scorePlayRequest.current) return false;
+    joinedBackgroundRef.current = backgroundEvents;
     // A band can finish loading while play() itself is awaiting the audio context.
-    if (countIn && request === scorePlayRequest.current && preparedCountInEvents.current && preparedCountInEvents.current !== allEvents) {
-      engine.updateCountInScore(preparedCountInEvents.current);
+    if (countIn) {
+      if (preparedCountInEvents.current && preparedCountInEvents.current !== allEvents) {
+        joinedBackgroundRef.current = readyBackgroundRef.current;
+        engine.updateCountInScore(preparedCountInEvents.current);
+      }
+    } else if (readyBackgroundRef.current.length > 0 && readyBackgroundRef.current !== backgroundEvents) {
+      joinedBackgroundRef.current = readyBackgroundRef.current;
+      engine.addBackgroundEvents(readyBackgroundRef.current);
     }
-    return request === scorePlayRequest.current;
-  }, [allEvents, ensureEngine, occurrenceAt, song.bpm, song.tempoMap, song.totalBeats]);
-  startEngineAtRef.current = startEngineAt;
+    return true;
+  }, [allEvents, backgroundEvents, ensureEngine, occurrenceAt, song.bpm, song.tempoMap, song.totalBeats]);
 
   const beginLocalPlayback = useCallback(() => {
     localPlayingRef.current = true;
@@ -820,6 +864,7 @@ export function PracticePlayer({
     if (beat >= song.totalBeats) {
       engine.stop();
       localPlayingRef.current = false;
+      joinedBackgroundRef.current = [];
       playhead.set(0);
       setLocalPlaying(false);
       return;
@@ -841,6 +886,7 @@ export function PracticePlayer({
     engine?.stop();
     stopAnimation();
     localPlayingRef.current = false;
+    joinedBackgroundRef.current = [];
     setLocalPlaying(false);
   }, [playhead, song.totalBeats, stopAnimation]);
 

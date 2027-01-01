@@ -82,6 +82,9 @@ function createMountableHookRuntime() {
 /** A setting of an audio node, with everything that was asked of it: [what, value, time]. */
 function makeAudioParam(initial = 0) {
   const param = { value: initial, asked: [] };
+  param.cancelScheduledValues = function cancel(time) {
+    this.asked.push(["cancelScheduledValues", time, time]);
+  };
   for (const what of ["setValueAtTime", "linearRampToValueAtTime", "exponentialRampToValueAtTime", "setTargetAtTime"]) {
     param[what] = function ask(value, time) {
       this.value = value;
@@ -1580,4 +1583,217 @@ test("an air note is noise with the envelope of a clarinet note, the same noise 
   assert.deepEqual(samples, await samplesOf());
   const mean = samples.reduce((sum, value) => sum + value, 0) / samples.length;
   assert.ok(Math.abs(mean) < .01 && Math.max(...samples.slice(0, 1000)) > .9 && Math.min(...samples.slice(0, 1000)) < -.9);
+});
+
+test("late accompaniment joins running playback in place without stopping solo notes, shifting beats, or breaking an A-B loop", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const engine = audio.getSharedAudioEngine();
+  const part = [0, 1, 2, 3].map((startBeat) => ({
+    startBeat, durationBeats: 1, midi: 60 + startBeat, velocity: .8,
+    track: "part", midiProgram: 72, instrumentFamily: "woodwind",
+  }));
+  const background = [
+    // A 4-beat held chord spanning across beat 1.5, plus quarter notes on every beat.
+    { startBeat: 0, durationBeats: 4, midi: 55, velocity: .6, track: "background", instrumentFamily: "strings", partId: "P2", partName: "Cello" },
+    ...[0, 1, 2, 3].map((startBeat) => ({
+      startBeat, durationBeats: 1, midi: 72, velocity: .7,
+      track: "background", instrumentFamily: "strings", partId: "P3", partName: "Violin I",
+    })),
+  ];
+  await engine.prepare(part);
+  await engine.play({
+    bpm: 60, speed: 1, startBeat: 0, stopBeat: 8, loop: { startBeat: 0, endBeat: 4 }, events: part,
+  });
+  const [context] = harness.contexts;
+  const soloNodesBeforeJoin = [...context.bufferSources];
+  assert.equal(soloNodesBeforeJoin.length, 8, "two laps of solo notes are pre-scheduled");
+
+  // Join halfway through beat 1 of lap 0 (anchorTime is 0.045, so beat 1.5 is at 1.545).
+  context.currentTime = 1.545;
+  engine.addBackgroundEvents(background);
+
+  assert.ok(
+    soloNodesBeforeJoin.every((node) => node.immediateStopCalls === 0),
+    "existing solo notes must never be stopped when background joins",
+  );
+  assert.ok(Math.abs(engine.currentBeat() - 1.5) < 1e-6, "playback beat position must not jump");
+
+  // Lap 0 (0.045..4.045): only upcoming onsets (beats 2 and 3) join — beats 0, 1, and the mid-note chord [0..4] do not cut in.
+  const lap0Bg = context.oscillators.filter((osc) => osc.startTime < 4.045 - 1e-6).map((osc) => Number(osc.startTime.toFixed(3))).sort((a, b) => a - b);
+  assert.deepEqual(lap0Bg, [2.045, 3.045], "lap 0 schedules only upcoming background onsets");
+
+  // Already-scheduled lap 1 (4.045..8.045): receives the full bar including beat 0 and the held chord.
+  const lap1Bg = context.oscillators
+    .filter((osc) => osc.startTime >= 4.045 - 1e-6 && osc.startTime < 8.045 - 1e-6)
+    .map((osc) => Number(osc.startTime.toFixed(3)))
+    .sort((a, b) => a - b);
+  assert.deepEqual(lap1Bg, [4.045, 4.045, 5.045, 6.045, 7.045], "pre-scheduled loop lap 1 gets all background events");
+
+  // Advance into lap 2 and confirm both solo and background continue looping cleanly without duplicates.
+  harness.runClock(10);
+  const lap2Bg = context.oscillators
+    .filter((osc) => osc.startTime >= 8.045 - 1e-6 && osc.startTime < 12.045 - 1e-6)
+    .map((osc) => Number(osc.startTime.toFixed(3)))
+    .sort((a, b) => a - b);
+  assert.deepEqual(lap2Bg, [8.045, 8.045, 9.045, 10.045, 11.045], "lap 2 loops with all background events");
+  audio.disposeSharedAudioEngine();
+});
+
+test("PracticePlayer joins delayed background without interrupting solo, including when background arrives while play() is awaiting", async () => {
+  // Case A: background arrives mid-playback after solo has already started.
+  {
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const session = await createPlayerSession(harness, audio);
+    const baseSong = {
+      ...makeSongData("late-bg-playing", []),
+      song: { ...makeSongData("late-bg-playing", []).song, bpm: 60, totalBeats: 8, hasBackground: true, backgroundLoading: true },
+      partEvents: [0, 1, 2, 3].map((startBeat) => ({
+        startBeat, durationBeats: 1, midi: 60, velocity: .8, track: "part", midiProgram: 72, instrumentFamily: "woodwind",
+      })),
+    };
+    const mounted = session.mount({ data: baseSong });
+    await flushMicrotasks();
+    const playBtn = findElement(mounted.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+    playBtn.props.onClick();
+    await flushMicrotasks();
+
+    const [context] = harness.contexts;
+    const initialSolo = [...context.bufferSources];
+    assert.equal(initialSolo.length, 4);
+    context.currentTime = 1.545;
+
+    const lateBg = [0, 1, 2, 3].map((startBeat) => ({
+      startBeat, durationBeats: 1, midi: 72, velocity: .7,
+      track: "background", instrumentFamily: "strings", partId: "P2", partName: "Violin I",
+    }));
+    mounted.rerender({
+      data: {
+        ...baseSong,
+        song: { ...baseSong.song, backgroundLoading: false },
+        backgroundEvents: lateBg,
+      },
+    });
+    await flushMicrotasks();
+
+    assert.ok(initialSolo.every((node) => node.immediateStopCalls === 0), "solo nodes stay uninterrupted");
+    const joinedStarts = context.oscillators.map((osc) => Number(osc.startTime.toFixed(3))).sort((a, b) => a - b);
+    assert.deepEqual(joinedStarts, [2.045, 3.045], "upcoming accompaniment notes join without pausing");
+    mounted.unmount();
+    audio.disposeSharedAudioEngine();
+  }
+
+  // Case B: background finishes loading while startEngineAt is still awaiting context.resume().
+  {
+    let releaseResume = () => {};
+    const resumeGate = new Promise((resolve) => { releaseResume = resolve; });
+    const harness = createAudioHarness();
+    const audio = await loadAudioModule(harness);
+    const session = await createPlayerSession(harness, audio);
+    const baseSong = {
+      ...makeSongData("late-bg-race", []),
+      song: { ...makeSongData("late-bg-race", []).song, bpm: 60, totalBeats: 4, hasBackground: true, backgroundLoading: true },
+    };
+    const mounted = session.mount({ data: baseSong });
+    await flushMicrotasks();
+    const [context] = harness.contexts;
+    const originalResume = context.resume.bind(context);
+    context.resume = async () => {
+      await resumeGate;
+      await originalResume();
+    };
+
+    const playBtn = findElement(mounted.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜");
+    const playPromise = playBtn.props.onClick();
+    await flushMicrotasks();
+
+    const lateBg = [
+      { startBeat: 0, durationBeats: 1, midi: 72, velocity: .7, track: "background", instrumentFamily: "strings", partId: "P2", partName: "Violin I" },
+    ];
+    mounted.rerender({
+      data: {
+        ...baseSong,
+        song: { ...baseSong.song, backgroundLoading: false },
+        backgroundEvents: lateBg,
+      },
+    });
+    await flushMicrotasks();
+    assert.equal(context.oscillators.length, 0, "playback has not started until resume finishes");
+
+    releaseResume();
+    await playPromise;
+    await flushMicrotasks();
+    assert.equal(context.oscillators.length, 1, "background arrived during resume await still joins beat 0");
+    assert.equal(Number(context.oscillators[0].startTime.toFixed(3)), 0.045);
+    mounted.unmount();
+    audio.disposeSharedAudioEngine();
+  }
+});
+
+test("volumes snap immediately before playback starts and across song switches, while mid-playback changes ramp smoothly", async () => {
+  const harness = createAudioHarness();
+  harness.context.localStorage.setItem(
+    "practice-settings:muted-song",
+    JSON.stringify({ version: 6, partVolume: 0, backgroundVolume: 0, metronomeOn: false }),
+  );
+  harness.context.localStorage.setItem(
+    "practice-settings:loud-song",
+    JSON.stringify({ version: 6, partVolume: 1, backgroundVolume: .8, metronomeOn: true }),
+  );
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+
+  // 1. Fresh load with part=0, background=0, metronome=off: pressing play without touching sliders never ramps from 1.
+  const mutedSong = makeSongData("muted-song", [fluteEvent]);
+  const firstMount = session.mount({ data: mutedSong });
+  await flushMicrotasks();
+  findElement(firstMount.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜").props.onClick();
+  await flushMicrotasks();
+
+  const [context] = harness.contexts;
+  const [, partGain, backgroundGain, metronomeGain] = context.gainNodes;
+  assert.equal(partGain.gain.value, 0, "muted part gain is 0 at first beat");
+  assert.equal(backgroundGain.gain.value, 0, "muted background gain is 0 at first beat");
+  assert.equal(metronomeGain.gain.value, 0, "disabled metronome gain is 0 at first beat");
+  for (const [label, node] of [["part", partGain], ["background", backgroundGain], ["metronome", metronomeGain]]) {
+    assert.equal(
+      node.gain.asked.some(([what]) => what === "setTargetAtTime"),
+      false,
+      `${label} gain must snap without setTargetAtTime before playback starts`,
+    );
+  }
+
+  // 2. Mid-playback volume adjustment still uses setTargetAtTime for smooth click-free transitions.
+  const engine = audio.getSharedAudioEngine();
+  engine.setVolumes(.5, .4, 1);
+  assert.equal(partGain.gain.asked.at(-1)[0], "setTargetAtTime", "mid-playback part volume ramps smoothly");
+  assert.equal(backgroundGain.gain.asked.at(-1)[0], "setTargetAtTime", "mid-playback background volume ramps smoothly");
+  assert.equal(metronomeGain.gain.asked.at(-1)[0], "setTargetAtTime", "mid-playback metronome ramps smoothly");
+  firstMount.unmount();
+
+  // 3. Play a loud song, then switch to the muted song and play immediately: gains snap to 0 without leaking.
+  const loudMount = session.mount({ data: makeSongData("loud-song", [fluteEvent]) });
+  await flushMicrotasks();
+  findElement(loudMount.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜").props.onClick();
+  await flushMicrotasks();
+  assert.ok(partGain.gain.value > 1, "loud song plays with full part gain");
+  assert.ok(metronomeGain.gain.value > .3, "loud song plays with metronome on");
+  loudMount.unmount();
+
+  const beforeSwitchCounts = [partGain, backgroundGain, metronomeGain].map((node) => node.gain.asked.length);
+  const secondMutedMount = session.mount({ data: mutedSong });
+  await flushMicrotasks();
+  findElement(secondMutedMount.rerender(), (node) => node.type === "button" && node.props["aria-label"] === "播放樂譜").props.onClick();
+  await flushMicrotasks();
+
+  for (const [index, [label, node]] of [["part", partGain], ["background", backgroundGain], ["metronome", metronomeGain]].entries()) {
+    const newCalls = node.gain.asked.slice(beforeSwitchCounts[index]);
+    assert.equal(node.gain.value, 0, `${label} gain snaps back to 0 on muted song`);
+    assert.ok(newCalls.some(([what]) => what === "cancelScheduledValues"), `${label} cancels prior automation`);
+    assert.ok(newCalls.some(([what, value]) => what === "setValueAtTime" && value === 0), `${label} sets 0 immediately`);
+    assert.equal(newCalls.some(([what]) => what === "setTargetAtTime"), false, `${label} must not ramp from previous song's volume`);
+  }
+  secondMutedMount.unmount();
+  audio.disposeSharedAudioEngine();
 });
