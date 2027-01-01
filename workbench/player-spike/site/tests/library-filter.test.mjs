@@ -453,3 +453,23 @@ test("addedPlaces: a song's place is the order it was added in, whatever order t
   assert.deepEqual(places([...songs].reverse()), places(songs));
   assert.deepEqual(places([...songs, added("d", "2026-04-01")]), { ...places(songs), d: 4 }, "a new song changes nobody's place");
 });
+
+
+test("a displayed title with spaces finds the original underscore-separated song", () => {
+  const songs = [song("target", "Foo_Bar_Bb_Clarinet", "practicing"), song("other", "Other Piece", "todo")];
+  assert.deepEqual(ids(lib.filterSongs(songs, filter({ query: "Foo Bar" }), {})), ["target"]);
+});
+
+
+test("the original underscore title and a partial title still find the song", () => {
+  const songs = [song("target", "Foo_Bar_Bb_Clarinet", "practicing")];
+  for (const query of ["Foo_Bar_Bb_Clarinet", "Bar"]) {
+    assert.deepEqual(ids(lib.filterSongs(songs, filter({ query }), {})), ["target"], query);
+  }
+});
+
+
+test("the full title shown by the player finds the song", () => {
+  const songs = [song("target", "Foo_Bar_Bb_Clarinet", "practicing")];
+  assert.deepEqual(ids(lib.filterSongs(songs, filter({ query: "Foo Bar · Bb Clarinet" }), {})), ["target"]);
+});
