@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { occurrenceForMeasureClick } from "../../portable-src/playbackOrder";
 import type { MeasureReport } from "./apiClient";
 import { getSharedAudioEngine, type ClarinetVoice, type PracticeAudioEngine } from "./audioEngine";
@@ -352,6 +352,7 @@ export function PracticePlayer({
   const drawerButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const scoreMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const scoreMenuPanelRef = useRef<HTMLDivElement>(null);
   const tempoButtonRef = useRef<HTMLButtonElement>(null);
 
   const allVideoIds = useMemo(() => orderedYouTubeVideoIds(youtubeLibrary), [youtubeLibrary]);
@@ -457,6 +458,30 @@ export function PracticePlayer({
   const displayMode = effectiveDisplayMode(displayModeChoice, layoutMode, landscape);
   // The popovers belong to the touch layouts' bar and score line, which the desktop hides.
   const popover = touchLayout ? openPopover : null;
+  useLayoutEffect(() => {
+    if (popover !== "score") return;
+    const panel = scoreMenuPanelRef.current;
+    const scorePanel = panel?.closest<HTMLElement>(".score-panel");
+    const header = panel?.closest<HTMLElement>(".score-header");
+    if (!panel || !scorePanel) return;
+    const fit = () => {
+      const visibleBottom = window.visualViewport
+        ? window.visualViewport.offsetTop + window.visualViewport.height
+        : window.innerHeight;
+      const room = Math.min(scorePanel.getBoundingClientRect().bottom, visibleBottom)
+        - panel.getBoundingClientRect().top - 8;
+      panel.style.maxHeight = `${Math.max(0, room)}px`;
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(scorePanel);
+    if (header) observer.observe(header);
+    window.visualViewport?.addEventListener("resize", fit);
+    fit();
+    return () => {
+      observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", fit);
+    };
+  }, [popover]);
   // Desktop only: the collapsible right column and the keyboard shortcut help.
   const column = useColumnCollapse(layoutMode);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1643,6 +1668,7 @@ export function PracticePlayer({
             {popover === "score" && (
               <ScoreViewMenu
                 id={`${idPrefix}-score-menu`}
+                panelRef={scoreMenuPanelRef}
                 scoreView={scoreView}
                 hasRecognizedScore={hasRecognizedScore}
                 displayMode={displayMode}

@@ -354,6 +354,7 @@ async function createPlayerSession(harness, audioNamespace) {
   const reactProxy = {
     useCallback: (...args) => activeHooks.useCallback(...args),
     useEffect: (...args) => activeHooks.useEffect(...args),
+    useLayoutEffect: (...args) => activeHooks.useEffect(...args),
     useMemo: (...args) => activeHooks.useMemo(...args),
     useRef: (...args) => activeHooks.useRef(...args),
     useState: (...args) => activeHooks.useState(...args),

@@ -113,6 +113,33 @@ test.describe("the iPad and phone player", () => {
     test.skip(!isTouchProject(testInfo), "the 譜面 menu, the bar and its popovers belong to the iPad and phone layouts");
   });
 
+  test("the score menu stays above the bottom bar and scrolls on a landscape phone", async ({ page }, testInfo) => {
+    test.skip(!isPhoneProject(testInfo), "this short viewport is a phone layout");
+    await page.setViewportSize({ width: 667, height: 375 });
+    await openSong(page, songWithPages(3));
+    const menu = await openScoreMenu(page);
+    const bounds = await page.evaluate(() => {
+      const panel = document.querySelector(".score-menu-panel")!;
+      const score = document.querySelector(".score-panel")!;
+      return {
+        bottom: panel.getBoundingClientRect().bottom,
+        limit: score.getBoundingClientRect().bottom,
+        scrollHeight: panel.scrollHeight,
+        clientHeight: panel.clientHeight,
+      };
+    });
+    expect(bounds.bottom, "menu bottom stays inside the score area above the transport bar").toBeLessThanOrEqual(bounds.limit - 4);
+    expect(bounds.scrollHeight, "all settings can be reached by scrolling the menu").toBeGreaterThan(bounds.clientHeight);
+    await page.setViewportSize({ width: 568, height: 320 });
+    await expect.poll(() => page.evaluate(() =>
+      document.querySelector(".score-menu-panel")!.getBoundingClientRect().bottom -
+      document.querySelector(".score-panel")!.getBoundingClientRect().bottom,
+    ), { message: "the open menu refits after rotation" }).toBeLessThanOrEqual(-4);
+    await menu.evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
+    await menu.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(scoreMenu(page)).toHaveCount(0);
+  });
+
   test("the 譜面 menu switches whole page and fit width, keeps the current measure in view, and the drawer agrees", async ({ page }) => {
     const song = songWithPages(3);
     await chooseWholePage(page, song);

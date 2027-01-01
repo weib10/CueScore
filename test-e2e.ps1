@@ -2,6 +2,7 @@ param(
     [string]$Python = 'python',
     [string]$WorkDir = '',
     [string]$Project = '',
+    [string]$Grep = '',
     [int]$Workers = 0
 )
 # Browser end-to-end tests against the real packaged player.
@@ -97,6 +98,7 @@ try {
     Push-Location 'workbench/player-spike/site'
     try {
         $arguments = @('test') + @($Project -split ',' | Where-Object { $_ } | ForEach-Object { '--project=' + $_.Trim() })
+        if ($Grep) { $arguments += @('--grep', $Grep) }
         if ($Workers) { $arguments += "--workers=$Workers" }
         & '.\node_modules\.bin\playwright.cmd' @arguments
         $exitCode = $LASTEXITCODE

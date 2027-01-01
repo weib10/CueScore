@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { DisplayMode } from "./scoreFit";
 import { ZOOM_LEVELS, type ScoreZoom } from "./scoreZoom";
 
 type ScoreViewMenuProps = {
   id: string;
+  panelRef?: Ref<HTMLDivElement>;
   scoreView: "real" | "recognized";
   hasRecognizedScore: boolean;
   displayMode: DisplayMode;
@@ -28,6 +29,7 @@ type ScoreViewMenuProps = {
  */
 export function ScoreViewMenu({
   id,
+  panelRef,
   scoreView,
   hasRecognizedScore,
   displayMode,
@@ -45,7 +47,7 @@ export function ScoreViewMenu({
   return (
     <>
       <div className="popover-scrim" role="presentation" onClick={() => onClose(false)} />
-      <div className="popover-panel score-menu-panel" id={id} role="dialog" aria-label="譜面設定">
+      <div className="popover-panel score-menu-panel" id={id} role="dialog" aria-label="譜面設定" ref={panelRef}>
         {hasRecognizedScore && (
           <div className="popover-row">
             <span className="popover-label">樂譜</span>

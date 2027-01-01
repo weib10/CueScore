@@ -140,7 +140,10 @@
 .popover-panel .segmented button { flex: 1 1 0; padding-inline: 6px; white-space: nowrap; }
 .popover-note { margin: 0; color: var(--muted); font-size: 13px; }
 .popover-panel .popover-done { width: 100%; min-height: 44px; }
-.score-menu-panel { top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 24px)); }
+.score-menu-panel {
+  top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 24px));
+  overflow-y: auto; overscroll-behavior: contain; align-content: start; grid-auto-rows: max-content;
+}
 .tempo-panel { top: calc(100% + 8px); left: 50%; width: 248px; transform: translateX(-50%); }
 .tempo-panel-steps { display: grid; grid-template-columns: 64px minmax(0, 1fr) 64px; align-items: center; gap: 8px; }
 .tempo-panel-steps button {
