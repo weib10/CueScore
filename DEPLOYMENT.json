@@ -1,5 +1,5 @@
 {
-  "version": "20270101T133708Z-windows-native1",
+  "version": "20270101T150005Z-windows-native1",
   "platform": "windows",
   "runtimeFiles": {
     "server.py": {
@@ -16,7 +16,7 @@
     },
     "build-info.json": {
       "source": "windows/build-info.json",
-      "sha256": "b8ef44c8336e5fa8f2cc625fbd03de3109f8614443e776444542f394314572fb"
+      "sha256": "af1ce7330b09624fce33880ef14a70df9ea01874e9d397c6f1d516309268a34b"
     },
     "tray-windows.ps1": {
       "source": "windows/tray-windows.ps1",
