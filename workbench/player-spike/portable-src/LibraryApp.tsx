@@ -565,9 +565,10 @@ export function LibraryApp() {
   }, []);
 
   const openSongMenu = useCallback((songId: string) => {
+    cancelPendingOpen();
     setMoreMenuOpen(false);
     setMenuSongId(songId);
-  }, []);
+  }, [cancelPendingOpen]);
 
   /** Close the song sheet; the focus goes back to the row's ⋯ button (see the effect below). */
   const closeSongMenu = useCallback((songId: string) => {
@@ -576,13 +577,14 @@ export function LibraryApp() {
   }, []);
 
   const openManageFolders = useCallback(() => {
+    cancelPendingOpen();
     setMoreMenuOpen(false);
     setEditingFolderId(null);
     setConfirmingFolderId(null);
     setFolderDialogError("");
     setFolderDialogMessage("");
     setShowManageFolders(true);
-  }, []);
+  }, [cancelPendingOpen]);
 
   /** Leave renaming or the delete question without closing the dialog. */
   const cancelFolderEdit = useCallback(() => {
@@ -1620,7 +1622,7 @@ export function LibraryApp() {
 
   const gridClass = `song-grid${view === "cards" ? " is-cards" : ""}`;
   const menuSong = menuSongId ? songs.find((song) => song.id === menuSongId) ?? null : null;
-  const showHelpDialog = () => { setMoreMenuOpen(false); setShowHelp(true); };
+  const showHelpDialog = () => { cancelPendingOpen(); setMoreMenuOpen(false); setShowHelp(true); };
   const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
 
   return (

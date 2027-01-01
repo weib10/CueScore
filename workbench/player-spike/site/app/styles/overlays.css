@@ -75,6 +75,9 @@ body:has(.total-score-review[open]) { overflow: hidden; }
   border-radius: 12px; background: var(--paper); color: var(--teal-dark); font-weight: 750;
   box-shadow: 0 10px 30px rgba(15, 34, 39, .2);
 }
+@media (max-width: 600px) {
+  .opening-banner { position: sticky; top: 0; left: auto; transform: none; width: 100%; margin-bottom: 12px; }
+}
 .opening-banner-status { display: flex; align-items: center; gap: 8px; }
 .opening-banner-cancel { flex: none; padding: 4px 10px; font-size: 13px; }
 .busy-card {
