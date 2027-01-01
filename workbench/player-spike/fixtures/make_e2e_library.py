@@ -70,7 +70,7 @@ SCRATCH_PROJECTS = tuple(
 )
 SCRATCH_FLOWS = (
     "status-card", "status-player", "delete", "delete-cancel", "hold-still",
-    "full-score", "shared-video", "shared-video-cello",
+    "full-score", "shared-video", "shared-video-cello", "open-status", "open-delete", "open-background",
 )
 # The flows whose scratch songs are cello songs; the others' are Clarinet 3's.
 CELLO_FLOWS = frozenset({"full-score", "shared-video-cello"})

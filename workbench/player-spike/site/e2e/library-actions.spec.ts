@@ -212,3 +212,104 @@ test("the YouTube dialog stays open while a song is opening", async ({ page }) =
   await expect(page.locator(".opening-banner")).toBeHidden();
   await expect(dialog).toBeVisible();
 });
+
+
+test("changing another song's status while opening is saved", async ({ page }, testInfo) => {
+  const opening = songWithPages(3);
+  const other = scratchSong(testInfo, "open-status");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let requested!: () => void;
+  const started = new Promise<void>((resolve) => { requested = resolve; });
+  await page.route(`**/library/${opening.id}/clarinet3.musicxml`, async (route) => {
+    requested();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await openLibrary(page);
+  await songCard(page, opening).getByRole("button", { name: opening.title, exact: true }).click();
+  await started;
+  const sheet = await openSongMenu(page, other);
+  release();
+  await sheet.getByRole("group", { name: `${other.title} 練習狀態` }).getByRole("button", { name: "不練了", exact: true }).click();
+  await expect.poll(async () => (await serverSong(page, other))?.practiceStatus).toBe("archived");
+});
+
+
+test("deleting another song while opening asks and removes it", async ({ page }, testInfo) => {
+  const opening = songWithPages(3);
+  const other = scratchSong(testInfo, "open-delete");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let requested!: () => void;
+  const started = new Promise<void>((resolve) => { requested = resolve; });
+  await page.route(`**/library/${opening.id}/clarinet3.musicxml`, async (route) => {
+    requested();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await openLibrary(page);
+  await songCard(page, opening).getByRole("button", { name: opening.title, exact: true }).click();
+  await started;
+  const sheet = await openSongMenu(page, other);
+  release();
+  const question = answerNextConfirm(page, true);
+  await sheet.getByRole("button", { name: "刪除曲目", exact: true }).click();
+  expect(await question).toContain(other.title);
+  await expect.poll(() => serverSong(page, other)).toBeUndefined();
+});
+
+
+test("adding a background score to another song while opening sends the file", async ({ page }, testInfo) => {
+  const opening = songWithPages(3);
+  const other = scratchSong(testInfo, "open-background");
+  const xml = await page.request.get(`/library/${opening.id}/clarinet3.musicxml`);
+  expect(xml.ok()).toBe(true);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let requested!: () => void;
+  const started = new Promise<void>((resolve) => { requested = resolve; });
+  await page.route(`**/library/${opening.id}/clarinet3.musicxml`, async (route) => {
+    requested();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await openLibrary(page);
+  await songCard(page, opening).getByRole("button", { name: opening.title, exact: true }).click();
+  await started;
+  const sheet = await openSongMenu(page, other);
+  release();
+  const response = page.waitForResponse(`**/api/songs/${other.id}/import-background`);
+  await sheet.getByLabel(`為${other.title}匯入總譜 MusicXML`).setInputFiles({ name: "synthetic.musicxml", mimeType: "application/xml", buffer: await xml.body() });
+  expect((await response).ok()).toBe(true);
+  await expect(page.locator(".library-toast")).toContainText(other.title);
+});
+
+
+test("a pending open still permits searching, cancelling and opening a different song", async ({ page }) => {
+  const opening = songWithPages(3);
+  const other = songWithPages(1);
+  let requests = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/library/${opening.id}/clarinet3.musicxml`, async (route) => {
+    requests += 1;
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await openLibrary(page);
+  const open = () => songCard(page, opening).getByRole("button", { name: opening.title, exact: true }).click();
+  await open();
+  await expect.poll(() => requests).toBe(1);
+  const search = page.getByRole("searchbox", { name: "搜尋曲名" });
+  await search.fill(other.title);
+  await expect(songCard(page, other)).toBeVisible();
+  await search.clear();
+  await page.locator(".opening-banner").getByRole("button", { name: "取消" }).click();
+  await expect(page.locator(".opening-banner")).toBeHidden();
+  await open();
+  await expect.poll(() => requests).toBe(2);
+  await songCard(page, other).getByRole("button", { name: other.title, exact: true }).click();
+  release();
+  await expect(page.getByRole("heading", { level: 1, name: other.title, exact: true })).toBeVisible();
+});
