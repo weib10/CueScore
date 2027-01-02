@@ -325,6 +325,49 @@ test.describe("the iPad and phone player", () => {
     await expect(score.locator("[data-loop-start], [data-loop-range]")).toHaveCount(0);
   });
 
+  test("A and B stay apart and readable on a bar too narrow for both, and on two such bars", async ({ page }) => {
+    const song = songWithPages(3);
+    // Bars 1 to 3 become a few pixels wide, as on a crowded page seen whole on a small phone.
+    await page.route(`**/library/${song.id}/measure-map.json`, async (route) => {
+      const response = await route.fetch();
+      const map = await response.json() as { measures: Array<{ rect: { x: number; width: number } }> };
+      map.measures.slice(0, 3).forEach(({ rect }, index) => { rect.x = .3 + index * .02; rect.width = .02; });
+      await route.fulfill({ response, json: map });
+    });
+    await chooseWholePage(page, song);
+    await openSong(page, song);
+    const letters = () => page.evaluate(() => {
+      const place = (attribute: string, pseudo: "::before" | "::after") => {
+        const bar = [...document.querySelectorAll<HTMLElement>(`[${attribute}]`)].find((element) => element.checkVisibility())!;
+        const box = bar.getBoundingClientRect();
+        const style = getComputedStyle(bar, pseudo);
+        const width = parseFloat(style.width);
+        const left = pseudo === "::before" ? box.left + parseFloat(style.left) : box.right - parseFloat(style.right) - width;
+        const page = bar.closest(".pdf-page")!.getBoundingClientRect();
+        return { left, right: left + width, width, bar: box.width, onPage: left >= page.left && left + width <= page.right };
+      };
+      const ink = document.createElement("canvas").getContext("2d")!;
+      ink.font = "800 12px system-ui, sans-serif";
+      return { a: place("data-loop-start", "::before"), b: place("data-loop-end", "::after"), letter: Math.max(ink.measureText("A").width, ink.measureText("B").width) };
+    });
+    const expectApart = async (where: string) => {
+      const { a, b, letter } = await letters();
+      expect(a.bar, `${where}: the bar is narrower than two letters`).toBeLessThan(28);
+      expect(a.right, `${where}: A ends before B begins`).toBeLessThanOrEqual(b.left + .5);
+      expect(Math.min(a.width, b.width), `${where}: each has room for its letter`).toBeGreaterThanOrEqual(letter);
+      expect([a.onPage, b.onPage], `${where}: neither is cut off by the page`).toEqual([true, true]);
+    };
+    const loop = loopGroup(page);
+    await loop.getByRole("button", { name: "A 設為起點", exact: true }).click();
+    await loop.getByRole("button", { name: "B 設為終點", exact: true }).click();
+    await expect(loop.locator(".bar-loop-range")).toHaveText(/1/);
+    await expectApart("one bar");
+    await bar(page).getByRole("button", { name: "下一小節", exact: true }).click();
+    await loop.getByRole("button", { name: /^B / }).click();
+    await expect(loop.locator(".bar-loop-range")).toHaveText(/1–2/);
+    await expectApart("two bars side by side");
+  });
+
   test("a tap on the hint does what it says: 「按 A 設起點」 sets A, 「按 B 設終點」 sets B, and nothing moves", async ({ page }) => {
     await openSong(page, songWithPages(3));
     const loop = loopGroup(page);

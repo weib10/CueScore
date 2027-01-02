@@ -145,10 +145,9 @@
   text-align: center;
   pointer-events: none;
 }
-.measure-hotspot[data-loop-start]::before { left: clamp(0px, 50% - 14px, 9px); content: attr(data-loop-start); }
-.measure-hotspot[data-loop-end]::after { right: clamp(0px, 50% - 14px, 9px); content: attr(data-loop-end); }
-.measure-hotspot[data-loop-start][data-loop-end]::before,
-.measure-hotspot[data-loop-start][data-loop-end]::after { width: min(14px, 50%); }
+/* A stays left of its bar's middle and B right of it, so they never meet. In a narrow bar they reach past its sides. */
+.measure-hotspot[data-loop-start]::before { left: min(9px, 50% - 14px); content: attr(data-loop-start); }
+.measure-hotspot[data-loop-end]::after { right: min(9px, 50% - 14px); content: attr(data-loop-end); }
 .playhead-line {
   position: absolute; top: -3px; bottom: -3px; width: 3px; transform: translateX(-50%);
   background: rgba(0, 96, 204, .82); border-radius: 2px; pointer-events: none;
