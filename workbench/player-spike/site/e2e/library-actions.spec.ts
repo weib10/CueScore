@@ -375,7 +375,7 @@ test("changing another song's status while opening is saved", async ({ page }, t
   await started;
   const sheet = await openSongMenu(page, other);
   release();
-  await sheet.getByRole("group", { name: `${other.title} 練習狀態` }).getByRole("button", { name: "不練了", exact: true }).click();
+  await sheet.getByRole("group", { name: `${other.title} 練習狀態` }).getByRole("button", { name: "已封存", exact: true }).click();
   await expect.poll(async () => (await serverSong(page, other))?.practiceStatus).toBe("archived");
 });
 

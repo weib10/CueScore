@@ -358,7 +358,7 @@
 
 .library-app:not([data-layout="desktop"]) .app-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }
 .library-app:not([data-layout="desktop"]) .background-upload { min-height: 44px; }
-/* The 不練了 heading is a 44px tap target: its margins take back the height, so the heading takes about the room it does on the desktop and the button stays clear of the rows below. */
+/* The 已封存 heading is a 44px tap target: its margins take back the height, so the heading takes about the room it does on the desktop and the button stays clear of the rows below. */
 .library-app:not([data-layout="desktop"]) .song-section-toggle { min-height: 44px; margin-block: -13px -8px; }
 .library-app:not([data-layout="desktop"]) .library-header {
   padding-top: max(13px, env(safe-area-inset-top));

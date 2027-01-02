@@ -158,8 +158,8 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   await songMenuButton(page, song).scrollIntoViewIfNeeded();
   const before = await layoutSnapshot(page);
 
-  await chooseStatus(page, song, "不練了");
-  await expect(statusChip(page, song), "the new status shows as the chip").toHaveText("不練了");
+  await chooseStatus(page, song, "已封存");
+  await expect(statusChip(page, song), "the new status shows as the chip").toHaveText("已封存");
   await expect(songSection(page, "practicing").locator(songCard(page, song)), "in the group it was sorted into").toBeVisible();
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   // The toast: floating, letting taps through, and gone by itself.
@@ -174,7 +174,7 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   expect(await layoutSnapshot(page)).toEqual(before);
 
   // Under a pill, a card that no longer matches stays until the filter changes.
-  await practicePill(page, "不練了").click();
+  await practicePill(page, "已封存").click();
   await expect(songCard(page, song)).toBeVisible();
   await expect(statusChip(page, song), "it is what the pill shows: no chip").toHaveCount(0);
   await songMenuButton(page, song).scrollIntoViewIfNeeded();
@@ -183,19 +183,19 @@ test("BUG-4: changing a song's practice status from its ⋯ sheet moves no row a
   await expect(statusChip(page, song), "no longer what the pill shows: a chip").toHaveText("練習中");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("practicing");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
-  expect(await layoutSnapshot(page), "the row stays under 不練了 for now").toEqual(underPill);
+  expect(await layoutSnapshot(page), "the row stays under 已封存 for now").toEqual(underPill);
 
-  // A new filter sorts again: back under 全部 and archived once more, the card moves to 不練了 after the practicing etude.
+  // A new filter sorts again: back under 全部 and archived once more, the card moves to 已封存 after the practicing etude.
   await practicePill(page, "全部").click();
   await expect(songSection(page, "practicing").locator(songCard(page, song)), "sorted again: in the 練習中 group").toBeVisible();
   await expect(statusChip(page, song)).toHaveCount(0);
-  await chooseStatus(page, song, "不練了");
+  await chooseStatus(page, song, "已封存");
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus).toBe("archived");
   await expect(page.locator(".busy-overlay")).toHaveCount(0);
   await expect(songSection(page, "practicing").locator(songCard(page, song)), "still in place until the filter changes").toBeVisible();
   await folderButton(page, "全部").click();
   await folderButton(page, "合奏 A").click();
-  await expect(songCard(page, song), "sorted into 不練了, which is folded").toHaveCount(0);
+  await expect(songCard(page, song), "sorted into 已封存, which is folded").toHaveCount(0);
   await openArchivedSection(page);
   await expect(songSection(page, "archived").locator(songCard(page, song))).toBeVisible();
   await expect(statusChip(page, song), "in its own group it has no chip").toHaveCount(0);

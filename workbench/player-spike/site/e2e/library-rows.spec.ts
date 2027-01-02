@@ -133,7 +133,7 @@ test("the ⋯ sheet: big targets, 刪除曲目 last, Esc or a tap outside closes
 
 /**
  * The library is served with a status mix of these tests' own (nothing is written to the server, and the statuses other
- * projects' tests are setting at the same moment do not show): one song being processed, one 待練 and one 不練了, the rest 練習中.
+ * projects' tests are setting at the same moment do not show): one song being processed, one 待練 and one 已封存, the rest 練習中.
  */
 async function showMixedStatuses(page: Page, testInfo: TestInfo) {
   const todo = songWithPages(3);
@@ -149,7 +149,7 @@ async function showMixedStatuses(page: Page, testInfo: TestInfo) {
   return { todo, archived, busy };
 }
 
-test("under 全部 the list is groups in order: 處理中, 練習中, 待練, 不練了, each with a plain heading and its count", async ({ page }, testInfo) => {
+test("under 全部 the list is groups in order: 處理中, 練習中, 待練, 已封存, each with a plain heading and its count", async ({ page }, testInfo) => {
   const { todo } = await showMixedStatuses(page, testInfo);
   await openLibrary(page);
   await expect(page.locator("section.song-section")).toHaveCount(4);
@@ -161,7 +161,7 @@ test("under 全部 the list is groups in order: 處理中, 練習中, 待練, �
   expect(practicingRows, "the 練習中 heading counts its rows").toBeGreaterThanOrEqual(5);
   await expect(headings.nth(1)).toHaveText(new RegExp(`^練習中\\s*${practicingRows}$`));
   await expect(headings.nth(2)).toHaveText(/^待練\s*1$/);
-  await expect(headings.nth(3)).toHaveText(/^不練了\s*1$/);
+  await expect(headings.nth(3)).toHaveText(/^已封存\s*1$/);
   await expect(page.getByRole("heading", { level: 2, name: /^待練/ })).toBeVisible();
   // Real headings above row titles (h3); each group has its own grid.
   await expect(songSection(page, "todo").locator("> .song-grid article.song-row")).toHaveCount(1);
@@ -188,13 +188,13 @@ test("under 全部 the list is groups in order: 處理中, 練習中, 待練, �
   await expect(page.locator(".song-status")).toHaveCount(0);
 });
 
-test("the 不練了 group starts folded, opens with its button, and opens by itself for a search", async ({ page }, testInfo) => {
+test("the 已封存 group starts folded, opens with its button, and opens by itself for a search", async ({ page }, testInfo) => {
   const { archived } = await showMixedStatuses(page, testInfo);
   await openLibrary(page);
   const group = songSection(page, "archived");
   const toggle = archivedToggle(page);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(toggle).toHaveText(/^不練了\s*1$/);
+  await expect(toggle).toHaveText(/^已封存\s*1$/);
   await expect(group.locator("article.song-row")).toHaveCount(0);
   await expect(songCard(page, archived)).toHaveCount(0);
 
@@ -217,7 +217,7 @@ test("the 不練了 group starts folded, opens with its button, and opens by its
   await expect(songCard(page, archived)).toHaveCount(0);
 });
 
-test("the 不練了 heading's button is at least 44px tall on the iPad and phone and clear of the rows around it", async ({ page }, testInfo) => {
+test("the 已封存 heading's button is at least 44px tall on the iPad and phone and clear of the rows around it", async ({ page }, testInfo) => {
   test.skip(!isTouchProject(testInfo), "touch-target sizes apply to the iPad and phone layouts");
   const { archived } = await showMixedStatuses(page, testInfo);
   await openLibrary(page);

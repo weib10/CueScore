@@ -26,7 +26,7 @@ async function expectCardStatus(page: Page, song: FixtureSong, label: string, ch
   if (chip) await expect(statusChip(page, song), "the row's chip").toHaveText(label);
   else await expect(statusChip(page, song), "the row has no chip").toHaveCount(0);
   await openSongMenu(page, song);
-  for (const other of ["練習中", "待練", "不練了"]) {
+  for (const other of ["練習中", "待練", "已封存"]) {
     await expect(sheetStatusButton(page, song, other), `${other} in the sheet`).toHaveAttribute("aria-pressed", other === label ? "true" : "false");
   }
   await page.keyboard.press("Escape");
@@ -49,23 +49,23 @@ test("practice status changed in a song's ⋯ sheet is saved and filters follow 
   await expectCardStatus(page, song, "練習中", false);
 
   await openSongMenu(page, song);
-  await sheetStatusButton(page, song, "不練了").click();
+  await sheetStatusButton(page, song, "已封存").click();
   await expect(page.getByRole("dialog", { name: song.title, exact: true }), "choosing closes the sheet").toBeHidden();
   // The row stays in its group and says what it is now.
   await expect(songSection(page, "practicing").locator(songCard(page, song))).toBeVisible();
-  await expectCardStatus(page, song, "不練了", true);
+  await expectCardStatus(page, song, "已封存", true);
   await expect.poll(async () => (await serverSong(page, song))?.practiceStatus, { message: "status on the server" }).toBe("archived");
 
-  // After a reload it is sorted into 不練了, which starts folded; opened, the row has no chip.
+  // After a reload it is sorted into 已封存, which starts folded; opened, the row has no chip.
   await reloadLibrary(page);
   await expect(songCard(page, song)).toHaveCount(0);
   await openArchivedSection(page);
   await expect(songSection(page, "archived").locator(songCard(page, song))).toBeVisible();
-  await expectCardStatus(page, song, "不練了", false);
+  await expectCardStatus(page, song, "已封存", false);
 
   // The filter row: the card is listed under its new status only.
-  await filterButton(page, "不練了").click();
-  await expect(filterButton(page, "不練了")).toHaveAttribute("aria-pressed", "true");
+  await filterButton(page, "已封存").click();
+  await expect(filterButton(page, "已封存")).toHaveAttribute("aria-pressed", "true");
   await expect(songCard(page, song)).toBeVisible();
   await filterButton(page, "練習中").click();
   await expect(songCard(page, song)).toBeHidden();

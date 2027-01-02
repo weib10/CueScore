@@ -7,7 +7,7 @@ export const DEFAULT_PRACTICE_STATUS: PracticeStatus = "todo";
 export const PRACTICE_STATUS_OPTIONS: ReadonlyArray<{ value: PracticeStatus; label: string }> = [
   { value: "practicing", label: "練習中" },
   { value: "todo", label: "待練" },
-  { value: "archived", label: "不練了" },
+  { value: "archived", label: "已封存" },
 ];
 
 export function normalizePracticeStatus(value: unknown): PracticeStatus {
@@ -17,7 +17,7 @@ export function normalizePracticeStatus(value: unknown): PracticeStatus {
 
 export function practiceStatusLabel(status: PracticeStatus): string {
   if (status === "practicing") return "練習中";
-  if (status === "archived") return "不練了";
+  if (status === "archived") return "已封存";
   return "待練";
 }
 

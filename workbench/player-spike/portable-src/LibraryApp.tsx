@@ -480,7 +480,7 @@ export function LibraryApp() {
   const [searchText, setSearchText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [heldOrder, setHeldOrder] = useState<HeldOrder | null>(null);
-  // 不練了 starts folded under 全部; a search or a list of nothing but archived songs opens it whatever this says.
+  // 已封存 starts folded under 全部; a search or a list of nothing but archived songs opens it whatever this says.
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [importFolderId, setImportFolderId] = useState<string | null>(null);
   const [showManageFolders, setShowManageFolders] = useState(false);
@@ -1423,7 +1423,7 @@ export function LibraryApp() {
     if (!libraryLoaded || activeHeldIds) return;
     setHeldOrder({ key: listKey, ids: songOrderIds(visibleSongs), sections: songSectionKeys(visibleSongs) });
   }, [activeHeldIds, libraryLoaded, listKey, visibleSongs]);
-  // Under 全部 the list is groups (processing, 練習中, 待練, 不練了), each row in the group it was sorted into.
+  // Under 全部 the list is groups (processing, 練習中, 待練, 已封存), each row in the group it was sorted into.
   const sections = useMemo(
     () => (practiceFilter === "all" ? sectionSongs(visibleSongs, activeHeldSections) : []),
     [activeHeldSections, practiceFilter, visibleSongs],

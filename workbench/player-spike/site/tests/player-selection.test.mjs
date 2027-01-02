@@ -933,7 +933,7 @@ test("player topbar lets managers switch practice status and surfaces save error
   await settled();
   assert.deepEqual(changes, ["practicing"]);
 
-  const archivedButton = findElement(switcher, (node) => node.type === "button" && node.props.children === "不練了");
+  const archivedButton = findElement(switcher, (node) => node.type === "button" && node.props.children === "已封存");
   archivedButton.props.onClick();
   await settled();
   const errored = rendered.rerender();

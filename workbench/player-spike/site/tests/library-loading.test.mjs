@@ -733,7 +733,7 @@ const sectionsIn = (tree) => findElements(tree, (node) => node.type === "section
 const archivedToggle = (tree) => findElement(tree, (node) => node.type === "button" && node.props?.className === "song-section-toggle");
 const rowIn = (tree, title) => findElement(tree, (node) => node.type === "article" && rowTitle(node) === title);
 
-test("library groups songs by practice status under 全部, folds 不練了, dims it once open, and filters by practice status", async () => {
+test("library groups songs by practice status under 全部, folds 已封存, dims it once open, and filters by practice status", async () => {
   const songs = [
     { ...reviewedSong, id: "archived-1", title: "不練曲", practiceStatus: "archived" },
     { ...reviewedSong, id: "todo-1", title: "待練曲", practiceStatus: undefined },
@@ -755,9 +755,9 @@ test("library groups songs by practice status under 全部, folds 不練了, dim
       { key: "busy", heading: "處理中 1", titles: ["辨識中曲"] },
       { key: "practicing", heading: "練習中 1", titles: ["練習曲"] },
       { key: "todo", heading: "待練 1", titles: ["待練曲"] },
-      { key: "archived", heading: "不練了 1", titles: [] },
+      { key: "archived", heading: "已封存 1", titles: [] },
     ],
-    "processing songs first, then practicing, to-practice and archived, with their counts; 不練了 is folded",
+    "processing songs first, then practicing, to-practice and archived, with their counts; 已封存 is folded",
   );
   const toggle = archivedToggle(loaded);
   assert.equal(toggle.props["aria-expanded"], false);
@@ -792,13 +792,13 @@ test("library groups songs by practice status under 全部, folds 不練了, dim
   assert.equal(archivedToggle(filtered), null);
   assert.equal(rowChip(rowIn(filtered, "練習曲")), null, "a row matching the pill has no chip");
 
-  pill("不練了").props.onClick();
+  pill("已封存").props.onClick();
   const archivedOnly = library.rerender();
-  assert.deepEqual(flatTitles(archivedOnly), ["不練曲"], "the 不練了 pill lists them without folding");
+  assert.deepEqual(flatTitles(archivedOnly), ["不練曲"], "the 已封存 pill lists them without folding");
   assert.equal(rowChip(rowIn(archivedOnly, "不練曲")), null);
 });
 
-test("the 不練了 group opens by itself while a search is typed and when nothing else is listed", async () => {
+test("the 已封存 group opens by itself while a search is typed and when nothing else is listed", async () => {
   const songs = [
     { ...reviewedSong, id: "archived-1", title: "不練曲", practiceStatus: "archived" },
     { ...reviewedSong, id: "todo-1", title: "待練曲", practiceStatus: "todo" },
@@ -830,7 +830,7 @@ test("a list of nothing but archived songs shows them without folding", async ()
   });
   await settled();
   const tree = library.rerender();
-  assert.deepEqual(sectionsIn(tree), [{ key: "archived", heading: "不練了 1", titles: ["不練曲"] }]);
+  assert.deepEqual(sectionsIn(tree), [{ key: "archived", heading: "已封存 1", titles: ["不練曲"] }]);
   assert.equal(archivedToggle(tree).props["aria-expanded"], true);
 });
 
@@ -1021,7 +1021,7 @@ test("a practice status save started in the player blocks overlapping card saves
     node.props?.role === "group" && node.props["aria-label"] === `${reviewedSong.title} 練習狀態`
   ));
   const archivedButton = findElement(practiceGroup, (node) => (
-    node.type === "button" && node.props.children === "不練了"
+    node.type === "button" && node.props.children === "已封存"
   ));
   assert.equal(archivedButton.props.disabled, true, "the sheet's buttons stay locked until the player save completes");
   archivedButton.props.onClick();
@@ -1722,22 +1722,22 @@ test("a practice status change on a card moves and hides no card until the list 
   assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["practicing", ["曲 a", "曲 b"]], ["todo", ["曲 c"]]]);
   assert.equal(rowChip(rowIn(tree, "曲 a")), null, "no chip while the status is the group's");
 
-  cardStatusButton(library, "曲 a", "不練了").props.onClick();
+  cardStatusButton(library, "曲 a", "已封存").props.onClick();
   await settled();
   tree = library.rerender();
   assert.equal(statuses.a, "archived");
   assert.equal(sheetNodeIn(tree), null, "choosing a status closes the sheet");
   assert.deepEqual(cardTitlesIn(tree), ["曲 a", "曲 b", "曲 c"], "the changed card keeps its place");
   assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["practicing", ["曲 a", "曲 b"]], ["todo", ["曲 c"]]], "and its group");
-  assert.ok(findByText(rowChip(rowIn(tree, "曲 a")), "不練了"), "its chip shows the new status");
+  assert.ok(findByText(rowChip(rowIn(tree, "曲 a")), "已封存"), "its chip shows the new status");
   assert.equal(rowChip(rowIn(tree, "曲 b")), null);
-  assert.equal(cardStatusButton(library, "曲 a", "不練了").props["aria-pressed"], true);
+  assert.equal(cardStatusButton(library, "曲 a", "已封存").props["aria-pressed"], true);
   tree = library.rerender();
   const toast = toastNode(tree);
   assert.match(toast.props.className, /\bshow\b/);
-  assert.ok(findByText(toast, "已將「曲 a」標記為「不練了」"), "the confirmation is the toast");
+  assert.ok(findByText(toast, "已將「曲 a」標記為「已封存」"), "the confirmation is the toast");
   assert.equal(findElement(tree, (node) => node.props?.className === "notice" && node.props.role === "status"), null, "no notice above the cards");
-  assert.equal(findByText(pill(tree, "不練了"), 1).type, "b", "the pill counts follow at once");
+  assert.equal(findByText(pill(tree, "已封存"), 1).type, "b", "the pill counts follow at once");
 
   // Under the 練習中 pill a card changed to 待練 stays until the pill changes.
   pill(tree, "練習中").props.onClick();
@@ -1751,7 +1751,7 @@ test("a practice status change on a card moves and hides no card until the list 
 
   pill(tree, "全部").props.onClick();
   tree = library.rerender();
-  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["todo", ["曲 b", "曲 c"]], ["archived", []]], "a new filter sorts again; 不練了 is folded");
+  assert.deepEqual(sectionsIn(tree).map((section) => [section.key, section.titles]), [["todo", ["曲 b", "曲 c"]], ["archived", []]], "a new filter sorts again; 已封存 is folded");
   assert.equal(rowChip(rowIn(tree, "曲 b")), null, "a row in its own group has no chip again");
   archivedToggle(tree).props.onClick();
   tree = library.rerender();

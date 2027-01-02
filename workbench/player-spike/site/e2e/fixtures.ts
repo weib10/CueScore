@@ -172,7 +172,7 @@ export function folderButton(page: Page, name: string) {
     .getByRole("button").filter({ has: page.getByText(name, { exact: true }) });
 }
 
-/** The practice-status pill for `label` ("全部", "練習中", "待練", "不練了"). */
+/** The practice-status pill for `label` ("全部", "練習中", "待練", "已封存"). */
 export function practicePill(page: Page, label: string) {
   return page.getByRole("group", { name: "依練習狀態篩選曲目", exact: true }).getByRole("button", { name: new RegExp(`^${label}`) });
 }
@@ -216,17 +216,17 @@ export function statusChip(page: Page, song: FixtureSong) {
   return songCard(page, song).locator(".song-status");
 }
 
-/** A group of the list under 全部: "busy" (處理中), "practicing", "todo" or "archived" (the 不練了 group, folded at first). */
+/** A group of the list under 全部: "busy" (處理中), "practicing", "todo" or "archived" (the 已封存 group, folded at first). */
 export function songSection(page: Page, key: "busy" | "practicing" | "todo" | "archived") {
   return page.locator(`section.song-section[data-section="${key}"]`);
 }
 
-/** The 不練了 heading's button, which folds and opens its group. */
+/** The 已封存 heading's button, which folds and opens its group. */
 export function archivedToggle(page: Page) {
   return page.locator(".song-section-toggle");
 }
 
-/** Open the 不練了 group if it is folded. */
+/** Open the 已封存 group if it is folded. */
 export async function openArchivedSection(page: Page): Promise<void> {
   const toggle = archivedToggle(page);
   await expect(toggle).toBeVisible();

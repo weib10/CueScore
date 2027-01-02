@@ -1354,7 +1354,7 @@ test("21. library list: rows rest on their fill with a transparent border, group
   assert.match(css, /\.song-section-title\s*\{[^}]*margin:\s*0 0 8px;[^}]*color:\s*var\(--muted\)/);
   const title = /\.song-section-title\s*\{([^}]*)\}/.exec(css)[1];
   assert.doesNotMatch(title, /border|background|padding/, "a heading is plain text with its count");
-  // The 不練了 heading is a button; on iPad and phone it is at least 44px tall.
+  // The 已封存 heading is a button; on iPad and phone it is at least 44px tall.
   assert.match(css, /\.library-app:not\(\[data-layout="desktop"\]\) \.song-section-toggle\s*\{[^}]*min-height:\s*44px/);
   // The chip is often absent: body, chip and ⋯ have their own columns, and the 72px chip column stays reserved.
   assert.match(css, /\.song-row-body\s*\{[^}]*grid-column:\s*1/);

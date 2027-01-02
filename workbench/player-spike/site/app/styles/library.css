@@ -59,7 +59,7 @@
 .song-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 14px; }
 .song-grid > .empty-card { grid-column: 1 / -1; }
 /* Under 全部 the list is groups, each a small muted heading with its count and its own grid. The first heading sits
-   under the filter row's own margin; 不練了's heading is a button that folds its group. */
+   under the filter row's own margin; 已封存's heading is a button that folds its group. */
 .song-section { margin-top: 22px; }
 .song-section:first-child { margin-top: 0; }
 .song-section-title { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 13px; font-weight: 750; line-height: 1.4; }

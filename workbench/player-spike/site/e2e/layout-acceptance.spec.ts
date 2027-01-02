@@ -185,7 +185,7 @@ test("the library's folder, search and filter controls are not covered by anythi
     { name: "the first folder", locator: folders.getByRole("button").nth(1) },
     { name: "管理資料夾", locator: page.getByRole("button", { name: expectedLayout(testInfo) === "mobile" ? "更多" : "管理資料夾", exact: true }) },
     { name: "search", locator: page.getByRole("searchbox", { name: "搜尋曲名" }) },
-    ...["全部", "練習中", "待練", "不練了"].map((label, index) => ({ name: `pill ${label}`, locator: pills.getByRole("button").nth(index) })),
+    ...["全部", "練習中", "待練", "已封存"].map((label, index) => ({ name: `pill ${label}`, locator: pills.getByRole("button").nth(index) })),
     { name: "a row's title button", locator: page.locator(".song-row-open").first() },
     { name: "a row's ⋯ button", locator: page.locator(".song-row-more").first() },
   ]);
