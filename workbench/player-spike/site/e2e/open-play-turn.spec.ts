@@ -82,6 +82,34 @@ for (const view of ["original", "recognized"] as const) {
   });
 }
 
+test("the count-in shows the page it starts on, after turning to another one", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Playwright's WebKit for Windows has no Web Audio");
+  const song = songWithPages(3); // 60 BPM: the count-in takes four seconds
+  await page.addInitScript(() => localStorage.setItem("score-count-in", "1"));
+  await chooseWholePage(page, song);
+  await openSong(page, song);
+  const shown = (pageNumber: number) => page.getByRole("img", { name: `樂譜第 ${pageNumber} 頁`, exact: true });
+  await page.getByRole("button", { name: "跳到第 2 小節", exact: true }).click();
+  await page.keyboard.press("a");
+  await page.keyboard.press("b");
+  await page.getByRole("button", { name: "下一頁", exact: true }).filter({ visible: true }).first().click();
+  await expect(shown(2)).toBeVisible();
+  await expect(shown(1)).toBeHidden();
+
+  const play = visiblePlayButton(page);
+  await play.click();
+  await expect(shown(1)).toBeVisible();
+  await expect(play, "still counting").toHaveAttribute("aria-label", "取消預備拍");
+  await expect(page.locator(".measure-hotspot.is-current").filter({ visible: true })).toHaveAttribute("aria-label", "跳到第 2 小節");
+  await play.click();
+  await expect(play).toHaveAttribute("aria-label", "播放樂譜");
+  await expect(shown(1), "cancelling leaves the page there").toBeVisible();
+
+  await play.click();
+  await expect(play).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 30_000 });
+  await expect(shown(1)).toBeVisible();
+});
+
 test("next page shows page 2", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "page-turn");
   const song = songWithPages(3);

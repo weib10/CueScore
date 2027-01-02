@@ -964,7 +964,11 @@ export function PracticePlayer({
       playhead.set(0);
     }
     countInActiveRef.current = countInOn;
-    if (countInOn) setCountInRemaining(0);
+    if (countInOn) {
+      setCountInRemaining(0);
+      // The count-in is for finding the place: show the bar it leads to, also after someone turned to another page.
+      setFollowRevision((revision) => revision + 1);
+    }
     const request = scorePlayRequest.current + 1;
     try {
       if (!await startEngineAt(playhead.get(), undefined, countInOn)) return;
