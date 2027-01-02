@@ -216,6 +216,11 @@ export function folderCounts(
   return counts;
 }
 
+/** The songs practised on this device first, the latest in front; the others stay in the order they came in. */
+export function recentFirst<S extends Pick<ListedSong, "id">>(songs: readonly S[], playedAt: ReadonlyMap<string, number>): S[] {
+  return [...songs].sort((left, right) => (playedAt.get(right.id) ?? 0) - (playedAt.get(left.id) ?? 0));
+}
+
 /**
  * The card order: songs the server is working on first, then practicing, to-practice,
  * archived, and within each group the order the songs came in.

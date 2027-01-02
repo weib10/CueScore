@@ -929,7 +929,8 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
     measureId: props.currentMeasureId,
     followRevision,
     settledPages,
-    pendingInstant: false,
+    // The player can open far into a score: the first scroll goes straight there.
+    pendingInstant: true,
   });
 
   useLayoutEffect(() => {
@@ -1418,7 +1419,7 @@ function PdfDocumentScore({ followRevision = 0, ...props }: PdfScoreProps) {
     displayMode: props.displayMode,
     measureId: props.currentMeasureId,
     followRevision,
-    pendingInstant: false,
+    pendingInstant: true,
   });
 
   useLayoutEffect(() => {

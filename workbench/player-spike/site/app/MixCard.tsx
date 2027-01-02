@@ -24,6 +24,9 @@ type MixCardProps = {
   onToggleBackgroundMute: () => void;
   onToggleMetronome: () => void;
   onToggleRecordedClarinet: () => void;
+  openAtLast: boolean;
+  /** Given on the desktop only: the iPad and phone have this switch in their 譜面 menu. */
+  onToggleOpenAtLast?: () => void;
 };
 
 /** Score mix: the part's and the ensemble's volume with mute, the automatic lead, and the score metronome. Holds no state. */
@@ -46,6 +49,8 @@ export function MixCard({
   onToggleBackgroundMute,
   onToggleMetronome,
   onToggleRecordedClarinet,
+  openAtLast,
+  onToggleOpenAtLast,
 }: MixCardProps) {
   return (
     <section className="control-card mix-card">
@@ -109,6 +114,9 @@ export function MixCard({
       <button type="button" className={`toggle-row${countInOn ? " is-on" : ""}`} onClick={onToggleCountIn} aria-pressed={countInOn} aria-label="播放前預備拍"><span>播放前預備拍</span><b>{countInOn ? "開" : "關"}</b></button>
       {instrument === "clarinet3" && (
         <button type="button" className={`toggle-row${recordedClarinet ? " is-on" : ""}`} onClick={onToggleRecordedClarinet} aria-pressed={recordedClarinet}><span>真人錄音音色</span><b>{recordedClarinet ? "開" : "關"}</b></button>
+      )}
+      {onToggleOpenAtLast && (
+        <button type="button" className={`toggle-row${openAtLast ? " is-on" : ""}`} onClick={onToggleOpenAtLast} aria-pressed={openAtLast}><span>記住上次小節</span><b>{openAtLast ? "開" : "關"}</b></button>
       )}
     </section>
   );

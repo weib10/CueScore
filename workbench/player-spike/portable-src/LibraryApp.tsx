@@ -35,6 +35,7 @@ import {
   heldVisibleSongs,
   instrumentFolders,
   instrumentSongs,
+  recentFirst,
   normalizeFoldersState,
   practiceCounts as countPractice,
   readRememberedFolder,
@@ -60,6 +61,7 @@ import {
 } from "../site/app/instruments";
 import type { DevBaseline } from "../site/app/measureCompare";
 import { PracticePlayer, type PracticeSongData } from "../site/app/PracticePlayer";
+import { deviceStorage, forgetPracticePlace, readPracticePlace } from "../site/app/practicePlace";
 import { useLayoutMode } from "../site/app/useLayoutMode";
 import {
   normalizePracticeStatus,
@@ -470,7 +472,10 @@ export function LibraryApp() {
   const [instrument, setInstrument] = useState<InstrumentId>(() => readRememberedInstrument(libraryStorage()));
   const instrumentRef = useRef(instrument);
   instrumentRef.current = instrument;
-  const songs = useMemo(() => instrumentSongs(librarySongs, instrument), [instrument, librarySongs]);
+  // When each song was last played on this device; read again when the player closes.
+  // `round` goes up when one was played since: the list is then sorted again.
+  const [played, setPlayed] = useState<{ at: ReadonlyMap<string, number>; round: number }>({ at: new Map(), round: 0 });
+  const songs = useMemo(() => recentFirst(instrumentSongs(librarySongs, instrument), played.at), [instrument, librarySongs, played.at]);
   const folders = useMemo(() => instrumentFolders(libraryFolders, instrument), [instrument, libraryFolders]);
   const songPlaces = useMemo(() => addedPlaces(songs), [songs]);
   // Cards or rows: chosen on this device, for every instrument.
@@ -1269,7 +1274,7 @@ export function LibraryApp() {
         return postSongAction<{ error?: string }>(manifest.id, action);
       },
       () => {
-        if (action === "delete") invalidateSongCache(manifest.id);
+        if (action === "delete") { invalidateSongCache(manifest.id); forgetPracticePlace(deviceStorage(), manifest.id); }
         return action === "cancel" ? `已取消辨識「${manifest.title}」` : `已刪除「${manifest.title}」`;
       },
       "操作失敗",
@@ -1400,6 +1405,33 @@ export function LibraryApp() {
     }
     wasInPlayerRef.current = inPlayer;
   }, [activeSong]);
+  // Before the list is painted, so the song just practised is never seen at its old place. Only practice sorts the
+  // list again: a song merely opened leaves every card where it was.
+  const inPlayer = Boolean(activeSong);
+  useLayoutEffect(() => {
+    if (inPlayer) return;
+    const storage = deviceStorage();
+    const next = new Map(librarySongs.flatMap(({ id }) => {
+      const place = readPracticePlace(storage, id);
+      return place ? [[id, place.playedAt] as const] : [];
+    }));
+    const newer = [...next].some(([id, at]) => at > (played.at.get(id) ?? 0));
+    if (newer || next.size !== played.at.size) setPlayed({ at: next, round: played.round + (newer ? 1 : 0) });
+  }, [inPlayer, librarySongs, played]);
+  // The song just practised has moved to the front of its group: bring its card back on the screen. Chrome follows a
+  // card that moves, Safari stays where it was.
+  const leftSongRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (activeSong) {
+      leftSongRef.current = activeSong.manifest?.id ?? null;
+      return;
+    }
+    const card = leftSongRef.current && typeof document !== "undefined"
+      ? document.getElementById(songMenuButtonId(leftSongRef.current))?.closest?.(".song-card") : null;
+    if (!card) return;
+    const { top, bottom } = card.getBoundingClientRect();
+    if (top < 0 || bottom > window.innerHeight) card.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [activeSong, played.round]);
   const otherInstrumentSongIds = useMemo(
     () => new Set(librarySongs.filter((song) => song.instrument !== activeInstrument).map((song) => song.id)),
     [activeInstrument, librarySongs],
@@ -1409,7 +1441,8 @@ export function LibraryApp() {
   const assignments = folders.assignments;
   const folderList = folders.folders;
   const listFilter = useMemo(() => ({ folder: folderSelection, practice: practiceFilter, query: searchQuery }), [folderSelection, practiceFilter, searchQuery]);
-  const listKey = `${instrument}\n${folderSelection}\n${practiceFilter}\n${searchQuery}`;
+  // The round is part of it: an order held from before the last practice was known is not used.
+  const listKey = `${played.round}\n${instrument}\n${folderSelection}\n${practiceFilter}\n${searchQuery}`;
   // BUG-4: the cards stay where they are while the filter is unchanged, so a practice-status or folder
   // change on a card moves no card. A new folder, pill or search (a new listKey), an import and a reload
   // sort the list again; heldOrder is then re-taken from that sort by the effect below.

@@ -30,6 +30,8 @@ type PracticeScorePanelProps = {
   halfTurnSwitch?: ReactNode;
   /** Why that switch rests while the score is enlarged, and what brings it back; null otherwise. It sits under the sizes, so choosing one moves none of them. */
   halfTurnNote?: string | null;
+  /** The switch for opening songs at the measure practised last. */
+  openAtLastSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -60,6 +62,7 @@ export function PracticeScorePanel({
   colorSwitch,
   halfTurnSwitch,
   halfTurnNote,
+  openAtLastSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: PracticeScorePanelProps) {
@@ -137,6 +140,12 @@ export function PracticeScorePanel({
           <div className="section-heading"><span>開發者檢視</span></div>
           <button type="button" className={`quiet-button drawer-wide-button dev-boxes-toggle${measureBoxes ? " active" : ""}`} data-dev-view="boxes-toggle"
             aria-pressed={measureBoxes} onClick={() => onMeasureBoxesChange(!measureBoxes)}>小節框</button>
+        </section>
+      )}
+      {openAtLastSwitch && (
+        <section className="control-card">
+          <div className="section-heading"><span>練習位置</span></div>
+          {openAtLastSwitch}
         </section>
       )}
       <section className="control-card">

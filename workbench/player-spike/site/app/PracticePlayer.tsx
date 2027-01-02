@@ -32,6 +32,9 @@ import { PlayerTopBar } from "./PlayerTopBar";
 import { PlayheadLine } from "./PlayheadLine";
 import { createPlayheadBeat, usePlayheadBeat } from "./playheadBeat";
 import { boundedPlaybackBpm } from "./playbackTempo";
+import {
+  deviceStorage, openingBeat, readOpenAtLast, readPracticePlace, scoreShape, writeOpenAtLast, writePracticePlace,
+} from "./practicePlace";
 import { PracticeScorePanel } from "./PracticeScorePanel";
 import { RecognizedScore } from "./RecognizedScore";
 import {
@@ -325,7 +328,14 @@ export function PracticePlayer({
   const frameRef = useRef<number | null>(null);
   const localPlayingRef = useRef(false);
   const youtubePlayingRef = useRef(false);
-  const [playhead] = useState(createPlayheadBeat);
+  const [openAtLast, setOpenAtLast] = useState(() => readOpenAtLast(deviceStorage()));
+  const [playhead] = useState(() => {
+    const created = createPlayheadBeat();
+    if (openAtLast) created.set(openingBeat(readPracticePlace(deviceStorage(), song.songId), timeline));
+    return created;
+  });
+  // Opening a song to look at it is not practice: nothing is written before the score or its video has played.
+  const practisedRef = useRef(false);
   const [heard] = useState(createHeardMeasures);
   const loopRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
   const speedRef = useRef(1);
@@ -548,6 +558,12 @@ export function PracticePlayer({
   ), [timeline]);
   // The player is drawn again when the measure changes; within one, only what shows the playhead is.
   const currentOccurrence = usePlayheadBeat(playhead, occurrenceAt);
+  const shape = useMemo(() => scoreShape(timeline), [timeline]);
+  // Written measure by measure, so nothing is lost when Safari drops the page.
+  useEffect(() => {
+    if (!practisedRef.current || !timeline.length) return;
+    writePracticePlace(deviceStorage(), song.songId, { version: 1, playedAt: Date.now(), shape, occurrenceId: currentOccurrence.occurrenceId });
+  }, [currentOccurrence, localPlaying, shape, song.songId, timeline, youtubePlaying]);
   // Developer mode: the measure boxes in use and how they, and the MusicXML, differ from the baseline (if any).
   const devCompare = useMemo(() => {
     if (!devMode) return null;
@@ -588,6 +604,15 @@ export function PracticePlayer({
   const halfTurnNote = halfTurnOffered && enlarged
     ? `放大時整頁翻頁，調回 100% ${halfPageTurnOn ? "就恢復" : "才能開啟"}半頁預翻`
     : null;
+  const toggleOpenAtLast = () => {
+    setOpenAtLast(!openAtLast);
+    writeOpenAtLast(deviceStorage(), !openAtLast);
+  };
+  const openAtLastSwitch = (
+    <button type="button" role="switch" className="theme-switch open-at-last-switch" aria-checked={openAtLast} onClick={toggleOpenAtLast}>
+      記住上次小節<span className="theme-switch-track" aria-hidden="true" />
+    </button>
+  );
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const atStart = usePlayheadBeat(playhead, (beat) => beat <= 0);
@@ -892,6 +917,7 @@ export function PracticePlayer({
   }, [allEvents, backgroundEvents, ensureEngine, occurrenceAt, song.bpm, song.tempoMap, song.totalBeats]);
 
   const beginLocalPlayback = useCallback(() => {
+    practisedRef.current = true;
     localPlayingRef.current = true;
     setLocalPlaying(true);
     setFollowRevision((revision) => revision + 1);
@@ -1092,6 +1118,7 @@ export function PracticePlayer({
     }
     const playing = state === 1;
     youtubePlayingRef.current = playing;
+    if (playing) practisedRef.current = true;
     setYouTubePlaying(playing);
     if (state === 1 || state === 3) setYouTubeWanted(true);
     else if (state === 0 || state === 2 || state === 5) setYouTubeWanted(false);
@@ -1628,6 +1655,8 @@ export function PracticePlayer({
       onToggleMetronome={toggleScoreMetronome}
       recordedClarinet={clarinetVoice === "recorded"}
       onToggleRecordedClarinet={() => void toggleRecordedClarinet()}
+      openAtLast={openAtLast}
+      onToggleOpenAtLast={touchLayout ? undefined : toggleOpenAtLast}
     />
   );
   return (
@@ -1719,6 +1748,7 @@ export function PracticePlayer({
                 colorSwitch={colorSwitch}
                 halfTurnSwitch={halfTurnSwitch}
                 halfTurnNote={halfTurnNote}
+                openAtLastSwitch={openAtLastSwitch}
                 {...measureBoxesProps}
               />
             )}
@@ -1959,6 +1989,7 @@ export function PracticePlayer({
               colorSwitch={colorSwitch}
               halfTurnSwitch={halfTurnSwitch}
               halfTurnNote={halfTurnNote}
+              openAtLastSwitch={openAtLastSwitch}
               {...measureBoxesProps}
             />
           </div>

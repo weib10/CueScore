@@ -473,3 +473,11 @@ test("the full title shown by the player finds the song", () => {
   const songs = [song("target", "Foo_Bar_Bb_Clarinet", "practicing")];
   assert.deepEqual(ids(lib.filterSongs(songs, filter({ query: "Foo Bar · Bb Clarinet" }), {})), ["target"]);
 });
+
+test("recentFirst puts the songs practised here in front, the latest first, and leaves the rest as they were", () => {
+  const songs = ["a", "b", "c", "d"].map((id) => ({ id, status: "review", practiceStatus: id === "d" ? "todo" : "practicing" }));
+  const playedAt = new Map([["b", 10], ["c", 20], ["d", 30]]);
+  assert.deepEqual(ids(lib.recentFirst(songs, playedAt)), ["d", "c", "b", "a"]);
+  assert.deepEqual(ids(lib.sortSongs(lib.recentFirst(songs, playedAt))), ["c", "b", "a", "d"], "the groups keep their order");
+  assert.deepEqual(ids(lib.recentFirst(songs, new Map())), ["a", "b", "c", "d"]);
+});

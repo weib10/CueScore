@@ -19,6 +19,8 @@ type ScoreViewMenuProps = {
   halfTurnSwitch?: ReactNode;
   /** Why that switch rests while the score is enlarged, and what brings it back; null otherwise. */
   halfTurnNote?: string | null;
+  /** The switch for opening songs at the measure practised last. */
+  openAtLastSwitch?: ReactNode;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -43,6 +45,7 @@ export function ScoreViewMenu({
   colorSwitch,
   halfTurnSwitch,
   halfTurnNote,
+  openAtLastSwitch,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreViewMenuProps) {
@@ -79,11 +82,12 @@ export function ScoreViewMenu({
               {/* Here, not by the switch: on a phone held sideways the switch is below the part of the menu that shows. */}
               {halfTurnNote && <p className="half-turn-note" role="status">{halfTurnNote}</p>}
             </div>
-            {(colorSwitch || halfTurnSwitch) && (
+            {(colorSwitch || halfTurnSwitch || openAtLastSwitch) && (
               <div className="popover-row">
                 <span className="popover-label">播放</span>
                 {colorSwitch}
                 {halfTurnSwitch}
+                {openAtLastSwitch}
               </div>
             )}
             {onMeasureBoxesChange && (

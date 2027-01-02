@@ -66,6 +66,7 @@ export async function linkLibraryParts(context, modules, inline) {
     specifier === "./practiceStatus" || specifier === "./instruments" ? modules.get(`../site/app/${specifier.slice(2)}`) : undefined
   ));
   modules.set("../site/app/libraryFilter", filter);
+  modules.set("../site/app/practicePlace", await compile(appUrl("practicePlace.ts"), "practicePlace.ts", context, () => undefined));
   for (const file of libraryPartFiles) {
     const mod = await compile(partUrl(file), file, context, (specifier) => modules.get(specifier));
     modules.set(`./${file.replace(/\.tsx?$/, "")}`, mod);
