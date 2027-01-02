@@ -77,6 +77,24 @@ for (const [where, block] of [["the middle", "center"], ["the bottom edge", "end
     await expect(page.locator(".opening-banner")).toHaveCount(0);
     await expectInView("opening");
 
+    // It keeps clear of the song while the list is scrolled on, also after it has settled at the foot of the screen.
+    const expectClear = (what: string) => expect.poll(async () => {
+      const [said, about] = [(await notice.boundingBox())!, (await card.boundingBox())!];
+      return Math.max(0, Math.min(said.y + said.height, about.y + about.height) - Math.max(said.y, about.y));
+    }, { message: `${what}: pixels of the song under the notice` }).toBe(0);
+    for (const to of ["center", "end", "center", "end"] as const) {
+      await card.evaluate((element, block) => element.scrollIntoView({ block, behavior: "instant" }), to);
+      await expectClear(`scrolled to ${to}`);
+    }
+    // And when the screen gets shorter, as when a tablet is turned: the song is now at its foot.
+    await card.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await expectClear("before the screen gets shorter");
+    const full = page.viewportSize()!;
+    const about = (await card.boundingBox())!;
+    await page.setViewportSize({ width: full.width, height: Math.ceil(about.y + about.height) + 4 });
+    await expectClear("on a shorter screen");
+    await page.setViewportSize(full);
+
     // Wherever it was put, the header is free again once the list is scrolled back to its top.
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     const box = async (target: Locator) => (await target.boundingBox())!;

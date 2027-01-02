@@ -38,17 +38,18 @@ export function LibraryErrorNotice({ noticeRef, text, floating, onDismiss }: Lib
 /**
  * Put a floating notice at the foot of the screen, or at the top while it covers less of the song it is about there.
  * The top is where the header is once the list is scrolled back, so it does not stay there longer than it has to.
+ * Looks again whenever the list is scrolled or the screen changes size or is turned, for as long as the notice is up.
  * Returns what stops it from looking.
  */
 export function keepLibraryErrorPlaced(notice: HTMLElement, songId?: string): () => void {
-  const stop = () => window.removeEventListener("scroll", look);
-  const look = () => {
-    place(notice, songId);
-    if (notice.dataset.place !== "top") stop();
-  };
+  const look = () => place(notice, songId);
   window.addEventListener("scroll", look, { passive: true });
+  window.addEventListener("resize", look);
   look();
-  return stop;
+  return () => {
+    window.removeEventListener("scroll", look);
+    window.removeEventListener("resize", look);
+  };
 }
 
 function place(notice: HTMLElement, songId?: string): void {
