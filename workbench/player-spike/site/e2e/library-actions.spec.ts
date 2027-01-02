@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import {
-  expect, expectKnownIssue, folderManagerButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test,
+  expect, expectKnownIssue, folderManagerButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test, useListView,
 } from "./fixtures";
 
 // Deleting a song (the last item of its ⋯ sheet) and the import dialog. Deleting uses the scratch song of the
@@ -108,6 +108,24 @@ for (const [where, block] of [["the middle", "center"], ["the bottom edge", "end
     await page.waitForTimeout(600); // long enough for a song that was tapped to start opening
     await expect(page.getByRole("heading", { level: 1, name: "我的曲庫" })).toBeVisible();
     expect(new URL(page.url()).hash, "no song is opened").toBe("");
+  });
+}
+
+for (const view of ["cards", "rows"] as const) {
+  test(`at the end of the list (${view}) a failure leaves the last song's menu button free`, async ({ page }) => {
+    await page.route("**/api/songs/*/opening?*", (route) => route.abort()); // a new library draws its pictures first
+    await page.route("**/library/*/clarinet3.musicxml", (route) => route.abort());
+    if (view === "rows") await useListView(page);
+    await openLibrary(page);
+    await page.locator("article.song-card").first().locator(".song-row-open").click(); // not the last song: the notice keeps clear of its own
+    const notice = page.getByRole("alert");
+    await expect(notice).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+    const last = page.locator("article.song-card").last().getByRole("button", { name: / 的操作$/ });
+    await expect.poll(async () => {
+      const [said, button] = [(await notice.boundingBox())!, (await last.boundingBox())!];
+      return Math.max(0, Math.min(said.y + said.height, button.y + button.height) - Math.max(said.y, button.y));
+    }, { message: "pixels of the button under the notice" }).toBe(0);
   });
 }
 

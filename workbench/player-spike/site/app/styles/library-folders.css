@@ -162,6 +162,9 @@
   width: max-content; max-width: min(560px, calc(100vw - 32px)); margin: 0; transform: translateX(-50%);
   font-size: 14px; line-height: 1.45; box-shadow: 0 10px 30px rgba(18, 45, 42, .28);
 }
+/* Room to scroll the last song and its menu button clear of it. After the list, not padding in it: a browser that is
+   holding the list still while something above it comes or goes stops doing so when a padding changes. */
+.library-app:has(.library-error)::after { content: ""; flex: none; height: calc(130px + env(safe-area-inset-bottom, 0px)); }
 .notice.library-error[data-place="above-toast"] { bottom: max(92px, calc(env(safe-area-inset-bottom, 0px) + 84px)); }
 .notice.library-error[data-place="top"] { top: max(12px, env(safe-area-inset-top)); bottom: auto; }
 .library-app:not([data-layout="desktop"]) .library-error .notice-dismiss { min-width: 44px; min-height: 44px; margin: -6px -8px -6px 0; }
