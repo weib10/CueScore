@@ -13,7 +13,7 @@ type LibraryErrorNoticeProps = {
 };
 
 /** A notice is gone at the first tap, so a hurried second one on the same spot would open the song underneath: swallow it. */
-function swallowSecondTap(first: ReactMouseEvent): void {
+export function swallowSecondTap(first: ReactMouseEvent): void {
   if (!first.detail) return; // pressed from the keyboard
   const { clientX, clientY } = first;
   const swallow = (event: MouseEvent) => {

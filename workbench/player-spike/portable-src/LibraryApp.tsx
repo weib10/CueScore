@@ -439,6 +439,7 @@ export function LibraryApp() {
   const [reviewScore, setReviewScore] = useState<SongManifest | null>(null);
   const [showYouTubeSource, setShowYouTubeSource] = useState(false);
   const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
   const [readingPdf, setReadingPdf] = useState(false);
   const pdfInspection = useRef(0);
   const [pdfName, setPdfName] = useState("");
@@ -1108,6 +1109,8 @@ export function LibraryApp() {
 
   const submitImport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (importingRef.current) return; // a second press before the buttons are drawn disabled
+    importingRef.current = true;
     setImporting(true); setImportError(null);
     try {
       const folderId = importFolderId && folders.folders.some((folder) => folder.id === importFolderId) ? importFolderId : null;
@@ -1135,7 +1138,10 @@ export function LibraryApp() {
         text: reason instanceof Error ? reason.message : "新增失敗",
         retry: reason instanceof PcConnectionError,
       });
-    } finally { setImporting(false); }
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
+    }
   };
 
   /**

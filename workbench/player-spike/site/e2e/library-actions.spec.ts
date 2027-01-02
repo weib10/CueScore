@@ -176,6 +176,7 @@ test("without a connection, an import says so in Chinese, keeps what was filled 
   await page.route("**/api/import", async (route) => {
     if (down) return route.abort();
     arrived.push(route.request().postDataBuffer()!.toString("utf-8"));
+    await new Promise((resolve) => { setTimeout(resolve, 300); }); // long enough for a second tap to land while it is sent
     // Uploading would start recognition, which this environment has no engine for.
     await route.fulfill({ json: { ok: true } });
   });
@@ -193,8 +194,12 @@ test("without a connection, an import says so in Chinese, keeps what was filled 
   await expect(notice).toContainText("目前連不上 PC，無法匯入樂譜");
   await expect(dialog.getByLabel("曲名（可不填）")).toHaveValue("Kept While Offline");
   down = false;
-  await notice.getByRole("button", { name: "重試", exact: true }).click();
+  // Two quick taps are one: they send one song, and the second presses nothing else.
+  const spot = (await notice.getByRole("button", { name: "重試", exact: true }).boundingBox())!;
+  await page.mouse.dblclick(spot.x + spot.width / 2, spot.y + spot.height / 2, { delay: 40 });
   await expect(dialog).toBeHidden();
+  await page.waitForTimeout(600); // long enough for a second request, or for a song that was tapped to start opening
+  expect(new URL(page.url()).hash, "no song is opened").toBe("");
   expect(arrived, "one song is sent").toHaveLength(1);
   expect(arrived[0]).toContain("Kept While Offline");
   expect(arrived[0], "with its file").toContain("synthetic.pdf");

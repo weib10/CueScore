@@ -9,6 +9,7 @@ import ts from "typescript";
  * same one LibraryApp rendered before the split.
  */
 export const libraryPartFiles = [
+  "LibraryErrorNotice.tsx",
   "LibraryDialogs.tsx",
   "LibraryHeader.tsx",
   "LibraryFolderBar.tsx",
@@ -18,7 +19,6 @@ export const libraryPartFiles = [
   "LibrarySongSheet.tsx",
   "LibraryEmptyCard.tsx",
   "LibraryManageFolders.tsx",
-  "LibraryErrorNotice.tsx",
   "LibraryToast.tsx",
 ];
 

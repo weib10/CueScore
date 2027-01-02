@@ -43,7 +43,8 @@ export type ApiResult<T> = {
   data: T | null;
 };
 
-async function readJsonSafe<T>(response: Response): Promise<T | null> {
+/** null for a body that is empty or not JSON, and for one that breaks off unless `whole` asks for that to throw, as fetch does. */
+async function readJsonSafe<T>(response: Response, whole: boolean): Promise<T | null> {
   try {
     if (typeof response.text === "function") {
       const text = await response.text();
@@ -54,15 +55,16 @@ async function readJsonSafe<T>(response: Response): Promise<T | null> {
       return await response.json() as T;
     }
     return null;
-  } catch {
+  } catch (reason) {
+    if (whole && reason instanceof TypeError) throw reason;
     return null;
   }
 }
 
 /** Send a request and read the JSON body.  Network failures still throw. */
-async function requestJson<T>(url: string, init: RequestInit): Promise<ApiResult<T>> {
+async function requestJson<T>(url: string, init: RequestInit, whole = false): Promise<ApiResult<T>> {
   const response = await fetch(url, init);
-  const data = await readJsonSafe<T>(response);
+  const data = await readJsonSafe<T>(response, whole);
   return { ok: response.ok, status: response.status, data };
 }
 
@@ -110,7 +112,8 @@ export const postPair = <T>(code: string) => postJson<T>("/api/pair", { code });
 export function postImport<T>(body: FormData, instrument: InstrumentId, folderId?: string | null) {
   body.set("instrument", instrument);
   if (folderId) body.set("folderId", folderId);
-  return requestJson<T>("/api/import", { method: "POST", body });
+  // Its answer says whether the song was new. Lost halfway, it can be sent again: the PC knows a score by its content.
+  return requestJson<T>("/api/import", { method: "POST", body }, true);
 }
 
 /** POST /api/songs/<id>/practice: set the practice status. */

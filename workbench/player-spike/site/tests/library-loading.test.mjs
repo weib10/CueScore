@@ -386,6 +386,53 @@ test("a song that breaks off halfway through is a lost connection too", async ()
   assert.ok(retryIn(alertWith(library.rerender(), "目前連不上 PC，無法開啟「公開測試曲」；請確認 PC 的「CueScore」還開著")));
 });
 
+const importForm = (library) => findElement(library.rerender(), (node) => node.type === "form" && node.props.className === "import-modal");
+const openImport = (library) => findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+
+test("an import submitted twice at once is sent once", async () => {
+  const answers = [];
+  const library = await renderLibrary({
+    handleRequest: (url) => (String(url) === "/api/import"
+      ? new Promise((resolve) => { answers.push(resolve); })
+      : Promise.resolve(jsonResponse({ songs: [reviewedSong], canWrite: true }))),
+  });
+  await settled();
+  openImport(library);
+  const form = importForm(library);
+  form.props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  form.props.onSubmit({ preventDefault() {}, currentTarget: {} }); // the same render: nothing is drawn disabled yet
+  await settled();
+  assert.equal(answers.length, 1);
+  answers[0](jsonResponse({ error: "這不是 PDF" }, { ok: false, status: 400 }));
+  await settled();
+  importForm(library).props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  await settled();
+  assert.equal(answers.length, 2, "once it is answered it can be sent again");
+});
+
+test("an import whose answer breaks off is a lost connection, and 重試 finds the song that had arrived", async () => {
+  let library;
+  let sent = 0;
+  library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) !== "/api/import") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+      sent += 1;
+      return sent === 1
+        ? { ...jsonResponse({}), text: async () => { throw unreachable(library); } }
+        : jsonResponse({ existing: true });
+    },
+  });
+  await settled();
+  openImport(library);
+  importForm(library).props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  await settled();
+  const said = alertWith(importForm(library), "目前連不上 PC，無法匯入樂譜；請確認 PC 的「CueScore」還開著");
+  assert.ok(retryIn(said), "not taken for a success");
+  importForm(library).props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  await settled();
+  assert.ok(findByText(toastNode(library.rerender()), "這份譜已經在曲庫裡"));
+});
+
 test("what the PC answers is not called a lost connection", async () => {
   const library = await renderLibrary({
     handleRequest: async (url) => {

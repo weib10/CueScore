@@ -1,7 +1,7 @@
 import type { FormEvent, ReactNode } from "react";
 import type { LibraryFolder } from "../site/app/apiClient";
 import { withPart, type InstrumentId } from "../site/app/instruments";
-import type { LibraryError } from "./LibraryErrorNotice";
+import { swallowSecondTap, type LibraryError } from "./LibraryErrorNotice";
 
 /**
  * The library's simple dialogs: import a score, the YouTube source and help. The library
@@ -105,7 +105,7 @@ export function LibraryImportDialog({
         {importError && (
           <div className="notice error" role="alert">
             <span>{importError.text}</span>
-            {importError.retry && <button className="notice-retry">重試</button>}
+            {importError.retry && <button className="notice-retry" disabled={importing} onClick={swallowSecondTap}>重試</button>}
           </div>
         )}
         <div className="modal-actions"><button type="button" className="quiet-button" disabled={importing} onClick={onClose}>取消</button><button className="primary-button" disabled={importing || readingPdf || !sourcePageCount || !pageStart || !pageEnd}>{importing ? "正在加入…" : "加入並辨識"}</button></div>

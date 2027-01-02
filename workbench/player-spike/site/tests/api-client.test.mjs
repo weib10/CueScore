@@ -345,6 +345,17 @@ test("a network failure rejects instead of returning a result", async () => {
   await assert.rejects(api.postPracticeStatus("song-1", "todo"), /offline/);
 });
 
+test("an import whose answer breaks off rejects, whatever the status was; a change that was saved stays saved", async () => {
+  for (const status of [200, 500]) {
+    const { api, replies } = await loadApiClient({ TypeError });
+    replies.push({ ok: status === 200, status, text: async () => { throw new TypeError("network error"); } });
+    await assert.rejects(api.postImport(makeForm(), "clarinet3"), /network error/);
+  }
+  const { api, replies } = await loadApiClient({ TypeError });
+  replies.push({ ok: true, status: 200, text: async () => { throw new TypeError("network error"); } });
+  assert.equal((await api.postPracticeStatus("song-1", "todo")).ok, true);
+});
+
 test("non-2xx: ok/status come from the response and the server's message wins over the fallback", async () => {
   const { api, replies } = await loadApiClient();
   replies.push(jsonReply({ error: "起始頁超過總頁數" }, { ok: false, status: 400 }));
