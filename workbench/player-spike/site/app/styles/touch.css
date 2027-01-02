@@ -138,7 +138,9 @@
 .popover-row { display: grid; gap: 5px; }
 .popover-label { color: var(--muted); font-size: 12px; font-weight: 850; letter-spacing: .08em; }
 .popover-panel .segmented button { flex: 1 1 0; padding-inline: 6px; white-space: nowrap; }
-.popover-note { margin: 0; color: var(--muted); font-size: 13px; }
+.popover-note, .half-turn-note { margin: 0; color: var(--muted); font-size: 13px; }
+.half-turn-note { line-height: 1.5; }
+.drawer-segmented + .half-turn-note { margin-top: 8px; }
 .popover-panel .popover-done { width: 100%; min-height: 44px; }
 .score-menu-panel {
   top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 24px));
@@ -331,6 +333,10 @@
     left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
     width: min(480px, calc(100vw - 16px)); grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center;
   }
+  /* The names beside their controls, so the sizes and the line under them show without scrolling. */
+  .score-menu-panel { width: min(390px, calc(100vw - 24px)); gap: 6px; padding-block: 8px; }
+  .score-menu-panel .popover-row { grid-template-columns: 34px minmax(0, 1fr); align-items: center; }
+  .score-menu-panel .popover-row > :not(.popover-label) { grid-column: 2; }
 }
 .practice-app[data-layout="mobile"] .score-header {
   justify-content: flex-start; padding-top: max(6px, env(safe-area-inset-top)); padding-bottom: 6px;

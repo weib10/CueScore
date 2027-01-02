@@ -28,6 +28,8 @@ type PracticeScorePanelProps = {
   colorSwitch?: ReactNode;
   /** The half-page look-ahead switch; given only in whole-page mode on a score of several pages. */
   halfTurnSwitch?: ReactNode;
+  /** Why that switch rests while the score is enlarged, and what brings it back; null otherwise. It sits under the sizes, so choosing one moves none of them. */
+  halfTurnNote?: string | null;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -57,6 +59,7 @@ export function PracticeScorePanel({
   onDisplayModeChange,
   colorSwitch,
   halfTurnSwitch,
+  halfTurnNote,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: PracticeScorePanelProps) {
@@ -126,6 +129,7 @@ export function PracticeScorePanel({
               <button type="button" key={level} className={zoom === level ? "active" : ""} aria-pressed={zoom === level} onClick={() => onZoomChange(level)}>{level}%</button>
             ))}
           </div>
+          {halfTurnNote && <p className="half-turn-note" role="status">{halfTurnNote}</p>}
         </section>
       )}
       {onMeasureBoxesChange && (scoreView === "real" || !hasRecognizedScore) && (

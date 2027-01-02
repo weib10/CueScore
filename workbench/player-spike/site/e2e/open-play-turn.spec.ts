@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
-  chooseWholePage, expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers, isTouchProject,
-  openLibrary, openSong, readOnlySongs, songCard, songWithPages, test, visiblePlayButton,
+  chooseWholePage, drawer, expect, expectKnownIssue, expectPageImageLoaded, horizontalScrollers, isTouchProject,
+  openDrawerTab, openLibrary, openSong, readOnlySongs, songCard, songWithPages, test, visiblePlayButton,
 } from "./fixtures";
 
 // Library -> open the three-page song -> play / pause -> next page -> no sideways scrolling.
@@ -358,12 +358,39 @@ test("half-page look-ahead: a bar of the next page can be tapped, and the switch
     await page.locator(".score-menu-button").click();
     await halfTurn.click();
     await expect(halfTurn).toBeEnabled();
-    const larger = page.getByRole("dialog", { name: "譜面設定" }).getByRole("button", { name: "125%", exact: true });
-    await larger.click();
-    await expect(halfTurn).toBeDisabled();
-    await page.getByRole("dialog", { name: "譜面設定" }).getByRole("button", { name: "100%", exact: true }).click();
+    const menu = page.getByRole("dialog", { name: "譜面設定" });
+    const size = (level: string) => menu.getByRole("button", { name: level, exact: true });
+    const note = menu.locator(".half-turn-note");
+    await expect(note).toHaveCount(0);
+    for (const level of ["125%", "150%"]) {
+      await size(level).click();
+      await expect(halfTurn).toBeDisabled();
+      await expect(note).toHaveText("放大時整頁翻頁，調回 100% 就恢復半頁預翻");
+    }
+    await size("100%").click();
     await expect(halfTurn).toBeEnabled();
+    await expect(halfTurn, "the choice is the one made before").toBeChecked();
+    await expect(note).toHaveCount(0);
     await halfTurn.click();
+    await size("125%").click();
+    await expect(note, "with the switch off there is nothing to bring back").toHaveText("放大時整頁翻頁，調回 100% 才能開啟半頁預翻");
+    await menu.getByRole("button", { name: "連續", exact: true }).click();
+    await expect(note, "one long page turns nothing").toHaveCount(0);
+    await menu.getByRole("button", { name: "整頁", exact: true }).click();
+    await menu.getByText("完成").click();
+    await openDrawerTab(page, "練習與譜面");
+    const tab = drawer(page);
+    const sizes = tab.getByRole("group", { name: "樂譜大小" });
+    // The drawer scrolls to reach them, so their place is measured from the control above.
+    const modes = tab.getByRole("group", { name: "樂譜顯示模式" });
+    const gap = async () => (await sizes.boundingBox())!.y - (await modes.boundingBox())!.y;
+    const before = await gap();
+    await expect(tab.locator(".half-turn-note")).toBeVisible();
+    await sizes.getByRole("button", { name: "100%", exact: true }).click();
+    await expect(tab.locator(".half-turn-note")).toHaveCount(0);
+    expect(await gap(), "the sizes stay under the finger").toBeCloseTo(before, 1);
+    await page.keyboard.press("Escape");
+    await page.locator(".score-menu-button").click();
     await expect(halfTurn).not.toBeChecked();
     await page.getByRole("dialog", { name: "譜面設定" }).getByText("完成").click();
   }

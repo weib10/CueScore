@@ -577,7 +577,7 @@ export function PracticePlayer({
   const enlarged = scoreZoom > 100;
   const halfTurnSwitch = halfTurnOffered ? (
     <button type="button" role="switch" className="theme-switch half-turn-switch" aria-checked={halfPageTurnOn}
-      disabled={enlarged} aria-label="半頁預翻" title={enlarged ? "樂譜放大時整頁翻" : "播放到最後兩行時，上半頁先換成下一頁"}
+      disabled={enlarged} aria-label="半頁預翻" title={enlarged ? undefined : "播放到最後兩行時，上半頁先換成下一頁"}
       onClick={() => {
         setHalfPageTurnOn(!halfPageTurnOn);
         try { localStorage.setItem(halfPageTurnKey, halfPageTurnOn ? "0" : "1"); } catch { /* Keep this session's choice. */ }
@@ -585,6 +585,9 @@ export function PracticePlayer({
       <span>半頁<span className="half-turn-long">預翻</span></span><span className="theme-switch-track" aria-hidden="true" />
     </button>
   ) : null;
+  const halfTurnNote = halfTurnOffered && enlarged
+    ? `放大時整頁翻頁，調回 100% ${halfPageTurnOn ? "就恢復" : "才能開啟"}半頁預翻`
+    : null;
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
   const atStart = usePlayheadBeat(playhead, (beat) => beat <= 0);
@@ -1715,6 +1718,7 @@ export function PracticePlayer({
                 onClose={closePopover}
                 colorSwitch={colorSwitch}
                 halfTurnSwitch={halfTurnSwitch}
+                halfTurnNote={halfTurnNote}
                 {...measureBoxesProps}
               />
             )}
@@ -1954,6 +1958,7 @@ export function PracticePlayer({
               onDisplayModeChange={changeDisplayMode}
               colorSwitch={colorSwitch}
               halfTurnSwitch={halfTurnSwitch}
+              halfTurnNote={halfTurnNote}
               {...measureBoxesProps}
             />
           </div>

@@ -17,6 +17,8 @@ type ScoreViewMenuProps = {
   colorSwitch?: ReactNode;
   /** The half-page look-ahead switch; given only in whole-page mode on a score of several pages. */
   halfTurnSwitch?: ReactNode;
+  /** Why that switch rests while the score is enlarged, and what brings it back; null otherwise. */
+  halfTurnNote?: string | null;
   /** Developer mode only: whether the measure boxes are drawn, and the switch for them. Without the handler there is no switch. */
   measureBoxes?: boolean;
   onMeasureBoxesChange?: (on: boolean) => void;
@@ -40,6 +42,7 @@ export function ScoreViewMenu({
   onClose,
   colorSwitch,
   halfTurnSwitch,
+  halfTurnNote,
   measureBoxes = false,
   onMeasureBoxesChange,
 }: ScoreViewMenuProps) {
@@ -73,6 +76,8 @@ export function ScoreViewMenu({
                   <button type="button" key={level} className={zoom === level ? "active" : ""} aria-pressed={zoom === level} onClick={() => onZoomChange(level)}>{level}%</button>
                 ))}
               </div>
+              {/* Here, not by the switch: on a phone held sideways the switch is below the part of the menu that shows. */}
+              {halfTurnNote && <p className="half-turn-note" role="status">{halfTurnNote}</p>}
             </div>
             {(colorSwitch || halfTurnSwitch) && (
               <div className="popover-row">

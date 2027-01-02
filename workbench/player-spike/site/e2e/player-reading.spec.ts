@@ -129,7 +129,14 @@ test.describe("the iPad and phone player", () => {
       };
     });
     expect(bounds.bottom, "menu bottom stays inside the score area above the transport bar").toBeLessThanOrEqual(bounds.limit - 4);
-    expect(bounds.scrollHeight, "all settings can be reached by scrolling the menu").toBeGreaterThan(bounds.clientHeight);
+    expect(bounds.scrollHeight, "all settings can be reached by scrolling the menu").toBeGreaterThanOrEqual(bounds.clientHeight);
+    // As high as Safari leaves it on a small iPhone held sideways.
+    await page.setViewportSize({ width: 667, height: 325 });
+    await menu.getByRole("button", { name: "125%", exact: true }).click();
+    await menu.evaluate((panel) => { panel.scrollTop = 0; });
+    await expect.poll(() => page.evaluate(() => (
+      document.querySelector(".score-menu-panel")!.getBoundingClientRect().bottom - document.querySelector(".score-menu-panel .half-turn-note")!.getBoundingClientRect().bottom
+    )), { message: "why the half-page look-ahead rests can be read without scrolling" }).toBeGreaterThanOrEqual(0);
     await page.setViewportSize({ width: 568, height: 320 });
     await expect.poll(() => page.evaluate(() =>
       document.querySelector(".score-menu-panel")!.getBoundingClientRect().bottom -
