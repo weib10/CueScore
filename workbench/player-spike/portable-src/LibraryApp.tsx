@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { pcConnectionError } from "../site/app/appBrand";
+import { PcConnectionError, pcConnectionError, reachPc } from "../site/app/appBrand";
 import {
   apiErrorMessage,
   createFolder,
@@ -488,7 +488,7 @@ export function LibraryApp() {
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderDialogError, setFolderDialogError] = useState("");
   const [folderDialogMessage, setFolderDialogMessage] = useState("");
-  const [importError, setImportError] = useState("");
+  const [importError, setImportError] = useState<LibraryError | null>(null);
   const [youtubeSourceError, setYouTubeSourceError] = useState("");
   // State updates are async, so a second tap can arrive before the button has
   // re-rendered as disabled.  These refs reject it in the same event turn.
@@ -608,7 +608,7 @@ export function LibraryApp() {
 
   const openImportModal = useCallback(() => {
     cancelPendingOpen();
-    setImportError("");
+    setImportError(null);
     setImportFolderId(defaultImportFolderId(folderSelection, folders.folders));
     setShowImport(true);
   }, [cancelPendingOpen, folderSelection, folders.folders]);
@@ -621,7 +621,7 @@ export function LibraryApp() {
     setPageStart("1");
     setPageEnd("");
     setReadingPdf(false);
-    setImportError("");
+    setImportError(null);
   }, []);
 
   const closeYouTubeSourceModal = useCallback(() => {
@@ -717,7 +717,7 @@ export function LibraryApp() {
     if (pairing || pairingInput.length !== 6) return;
     setPairing(true); setError(null);
     try {
-      const response = await postPair<ApiError>(pairingInput);
+      const response = await reachPc(postPair<ApiError>(pairingInput), "無法配對");
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法配對"));
       setPairingInput("");
       await refreshSongs(); // shows the library once its songs are known
@@ -844,12 +844,13 @@ export function LibraryApp() {
     const measureMapUrl = manifest.measureMap ? resolveSongAssetUrl(manifest.id, manifest.measureMap) : "";
     const hasTotalXml = Boolean(manifest.totalMusicXml);
 
-    const [xmlResponse, mapResponse] = await Promise.all([
+    const unreachable = `目前連不上 PC，無法開啟「${manifest.title}」`;
+    const [xmlResponse, mapResponse] = await reachPc(Promise.all([
       fetchSongAsset(musicXmlUrl, options?.signal),
       measureMapUrl
         ? fetchSongAsset(measureMapUrl, options?.signal, true).catch(() => null)
         : Promise.resolve(null),
-    ]);
+    ]), unreachable);
     if (!isCurrent()) {
       cancelResponseBody(xmlResponse);
       cancelResponseBody(mapResponse);
@@ -884,10 +885,10 @@ export function LibraryApp() {
       return { data: synced, needsBackgroundLoad: hasTotalXml };
     }
 
-    const [xmlText, mapText] = await Promise.all([
+    const [xmlText, mapText] = await reachPc(Promise.all([
       xmlResponse.text(),
       mapPresent && mapResponse ? readTextSafe(mapResponse) : Promise.resolve(null),
-    ]);
+    ]), unreachable);
     if (!isCurrent()) return null;
 
     const xmlFingerprint = contentFingerprint(xmlText);
@@ -994,7 +995,11 @@ export function LibraryApp() {
       }
     } catch (reason) {
       if (openGenerationRef.current !== generation) return;
-      setError({ text: reason instanceof Error ? reason.message : "無法開啟曲目", songId: manifest.id });
+      setError({
+        text: reason instanceof Error ? reason.message : "無法開啟曲目",
+        songId: manifest.id,
+        retry: reason instanceof PcConnectionError,
+      });
     } finally {
       if (openGenerationRef.current === generation) {
         openingRef.current = false;
@@ -1004,6 +1009,12 @@ export function LibraryApp() {
       }
     }
   }, [cancelPendingOpen, devMode, loadSongData]);
+
+  const retryOpening = (songId: string) => {
+    const song = songsRef.current.find((candidate) => candidate.id === songId);
+    if (song) void openImportedSong(song);
+    else setError({ text: unopenableSongMessage(undefined) });
+  };
 
   const handlePlayerInitialPageReady = useCallback(() => {
     const manifest = pendingBackgroundRef.current;
@@ -1097,12 +1108,15 @@ export function LibraryApp() {
 
   const submitImport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setImporting(true); setImportError("");
+    setImporting(true); setImportError(null);
     try {
       const folderId = importFolderId && folders.folders.some((folder) => folder.id === importFolderId) ? importFolderId : null;
       const folderName = folders.folders.find((folder) => folder.id === folderId)?.name;
       const form = new FormData(event.currentTarget);
-      const response = await postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown; youtubeLibraryError?: string }>(form, instrument, folderId);
+      const response = await reachPc(
+        postImport<{ error?: string; existing?: boolean; youtubeLibrary?: unknown; youtubeLibraryError?: string }>(form, instrument, folderId),
+        "目前連不上 PC，無法匯入樂譜",
+      );
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "新增失敗"));
       if (result?.youtubeLibrary) setYouTubeLibrary(normalizeYouTubeLibrary(result.youtubeLibrary));
@@ -1117,7 +1131,10 @@ export function LibraryApp() {
       resortOnLoadRef.current = true;
       await refreshSongs();
     } catch (reason) {
-      setImportError(reason instanceof Error ? reason.message : "新增失敗");
+      setImportError({
+        text: reason instanceof Error ? reason.message : "新增失敗",
+        retry: reason instanceof PcConnectionError,
+      });
     } finally { setImporting(false); }
   };
 
@@ -1256,7 +1273,7 @@ export function LibraryApp() {
   const inspectPartPdf = async (file: File | undefined) => {
     const inspection = ++pdfInspection.current;
     setPdfName(file?.name ?? "");
-    setSourcePageCount(null); setPageStart("1"); setPageEnd(""); setImportError("");
+    setSourcePageCount(null); setPageStart("1"); setPageEnd(""); setImportError(null);
     if (!file) return;
     setReadingPdf(true);
     try {
@@ -1277,7 +1294,7 @@ export function LibraryApp() {
     } catch {
       if (inspection === pdfInspection.current) {
         setSourcePageCount(null);
-        setImportError("無法讀取這份 PDF 的頁數，請重新選擇檔案");
+        setImportError({ text: "無法讀取這份 PDF 的頁數，請重新選擇檔案" });
       }
     } finally {
       if (inspection === pdfInspection.current) setReadingPdf(false);
@@ -1295,7 +1312,10 @@ export function LibraryApp() {
     try {
       const form = new FormData();
       form.append("background", file);
-      const response = await postImportBackground<Partial<SongManifest> & { error?: string }>(manifest.id, form);
+      const response = await reachPc(
+        postImportBackground<Partial<SongManifest> & { error?: string }>(manifest.id, form),
+        "無法匯入總譜",
+      );
       const result = response.data;
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法匯入總譜"));
       invalidateSongCache(manifest.id);
@@ -1330,7 +1350,10 @@ export function LibraryApp() {
   };
 
   const youtubeAction = useCallback(async (action: string, payload: Record<string, unknown>) => {
-    const response = await postYouTube<{ error?: string; youtubeLibrary?: unknown }>(action, payload);
+    const response = await reachPc(
+      postYouTube<{ error?: string; youtubeLibrary?: unknown }>(action, payload),
+      "無法儲存 YouTube 設定",
+    );
     const result = response.data;
     if (!response.ok || !result?.youtubeLibrary) throw new Error(apiErrorMessage(response, "無法儲存 YouTube 設定"));
     const normalized = normalizeYouTubeLibrary(result.youtubeLibrary);
@@ -1636,8 +1659,15 @@ export function LibraryApp() {
 
   // While pairing, the message belongs to the form above the on-screen keyboard, and the page has nothing to scroll.
   const errorInPage = libraryLoaded && pairingRequired;
+  const retrySongId = error?.retry ? error.songId : undefined;
   const errorNotice = error && (
-    <LibraryErrorNotice noticeRef={errorNoticeRef} text={error.text} floating={!errorInPage} onDismiss={() => setError(null)} />
+    <LibraryErrorNotice
+      noticeRef={errorNoticeRef}
+      text={error.text}
+      floating={!errorInPage}
+      onRetry={retrySongId ? () => retryOpening(retrySongId) : undefined}
+      onDismiss={() => setError(null)}
+    />
   );
 
   return (

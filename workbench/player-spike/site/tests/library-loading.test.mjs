@@ -347,6 +347,99 @@ test("a practice status save the browser cannot send names the PC, whatever the 
   }
 });
 
+/** fetch's own rejection when nothing answers: the TypeError of the page's realm, with the browser's English. */
+const unreachable = (library) => new (vm.runInContext("TypeError", library.context))("Failed to fetch");
+const retryIn = (node) => findElement(node, (child) => child.type === "button" && child.props.children === "重試");
+
+test("a song that cannot be fetched says the PC is out of reach, and 重試 opens it once it is back", async () => {
+  let down = true;
+  let library;
+  library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+      if (down) throw unreachable(library);
+      return textResponse("<score-partwise/>");
+    },
+  });
+  await settled();
+  openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  const said = alertWith(library.rerender(), "目前連不上 PC，無法開啟「公開測試曲」；請確認 PC 的「CueScore」還開著");
+  assert.ok(said);
+  down = false;
+  retryIn(said).props.onClick({ detail: 0 });
+  await settledAfterPaint();
+  const tree = library.rerender();
+  assert.ok(findElement(tree, (node) => node.type === library.practicePlayerType), "the song opens");
+});
+
+test("a song that breaks off halfway through is a lost connection too", async () => {
+  let library;
+  library = await renderLibrary({
+    handleRequest: async (url) => (String(url) === "/api/songs"
+      ? jsonResponse({ songs: [reviewedSong], canWrite: true })
+      : { ...textResponse(""), text: async () => { throw unreachable(library); } }),
+  });
+  await settled();
+  openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  assert.ok(retryIn(alertWith(library.rerender(), "目前連不上 PC，無法開啟「公開測試曲」；請確認 PC 的「CueScore」還開著")));
+});
+
+test("what the PC answers is not called a lost connection", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+      if (String(url) === "/api/import") return jsonResponse({ error: "這不是 PDF" }, { ok: false, status: 400 });
+      return textResponse("", { ok: false, status: 404 });
+    },
+  });
+  await settled();
+  openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  const opening = alertWith(library.rerender(), "無法讀取辨識結果");
+  assert.ok(opening);
+  assert.equal(retryIn(opening), null);
+
+  findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+  const form = () => findElement(library.rerender(), (node) => node.type === "form" && node.props.className === "import-modal");
+  form().props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  await settled();
+  const importing = alertWith(form(), "這不是 PDF");
+  assert.ok(importing);
+  assert.equal(retryIn(importing), null);
+});
+
+test("every other request that cannot reach the PC says so in Chinese", async () => {
+  let down = false;
+  let library;
+  library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (down) throw unreachable(library);
+      return String(url) === "/api/songs"
+        ? jsonResponse({ songs: [reviewedSong], canWrite: true })
+        : textResponse("<score-partwise/>");
+    },
+  });
+  await settled();
+  const sheet = openSheetByTitle(library, reviewedSong.title);
+  const picker = findElement(sheet, (node) => node.type === "input" && node.props.type === "file");
+  down = true;
+  picker.props.onChange({ currentTarget: { files: [{ name: "band.musicxml" }], value: "" }, target: { files: [{ name: "band.musicxml" }], value: "" } });
+  await settled();
+  assert.ok(alertWith(library.rerender(), "無法匯入總譜；請確認 PC 的「CueScore」還開著"));
+
+  down = false;
+  openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  const player = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
+  down = true;
+  await assert.rejects(
+    player.props.onYouTubeAction("source", { url: "https://youtu.be/synthVideo1" }),
+    (error) => error.message === "無法儲存 YouTube 設定；請確認 PC 的「CueScore」還開著",
+  );
+});
+
 test("a new iPad pairs once before the private library is shown", async () => {
   let songsRequests = 0;
   const library = await renderLibrary({

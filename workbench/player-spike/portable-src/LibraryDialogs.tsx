@@ -1,6 +1,7 @@
 import type { FormEvent, ReactNode } from "react";
 import type { LibraryFolder } from "../site/app/apiClient";
 import { withPart, type InstrumentId } from "../site/app/instruments";
+import type { LibraryError } from "./LibraryErrorNotice";
 
 /**
  * The library's simple dialogs: import a score, the YouTube source and help. The library
@@ -37,7 +38,7 @@ type LibraryImportDialogProps = {
   sourcePageCount: number | null;
   pageStart: string;
   pageEnd: string;
-  importError: string;
+  importError: LibraryError | null;
   /** The instrument's folders, in order; with none the dialog shows no folder field. */
   folders: readonly LibraryFolder[];
   /** The folder the new song goes into, or null for 未分類. */
@@ -101,7 +102,12 @@ export function LibraryImportDialog({
           <label htmlFor="cuescore-import-youtube-url">影片或播放清單網址<input id="cuescore-import-youtube-url" name="youtubeUrl" type="url" inputMode="url" placeholder="https://www.youtube.com/…" /></label>
         </details>
         <p className="import-note">需要樂團伴奏？加入後，在曲目的「⋯」選單匯入總譜。</p>
-        {importError && <div className="notice error" role="alert">{importError}</div>}
+        {importError && (
+          <div className="notice error" role="alert">
+            <span>{importError.text}</span>
+            {importError.retry && <button className="notice-retry">重試</button>}
+          </div>
+        )}
         <div className="modal-actions"><button type="button" className="quiet-button" disabled={importing} onClick={onClose}>取消</button><button className="primary-button" disabled={importing || readingPdf || !sourcePageCount || !pageStart || !pageEnd}>{importing ? "正在加入…" : "加入並辨識"}</button></div>
       </form>
     </LibraryModalBackdrop>

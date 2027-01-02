@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
+import { formatDisplayTitle } from "../app/libraryFilter";
 import {
-  expect, expectKnownIssue, folderManagerButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test, useListView,
+  expect, expectKnownIssue, expectPageImageLoaded, folderManagerButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test, useListView,
 } from "./fixtures";
 
 // Deleting a song (the last item of its ⋯ sheet) and the import dialog. Deleting uses the scratch song of the
@@ -144,6 +145,59 @@ test("cancelling the delete confirmation keeps the song", async ({ page }, testI
 
   await reloadLibrary(page);
   await expect(songCard(page, song)).toBeVisible();
+});
+
+test("without a connection, opening a song says so in Chinese, and 重試 opens it once the PC is back", async ({ page }) => {
+  const song = songWithPages(3);
+  const score = `**/library/${song.id}/clarinet3.musicxml`;
+  await page.route("**/api/songs/*/opening?*", (route) => route.abort()); // a new library draws its pictures first
+  await openLibrary(page);
+  await page.route(score, (route) => route.abort());
+  await songCard(page, song).getByRole("button", { name: song.title, exact: true }).click();
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText(`目前連不上 PC，無法開啟「${song.title}」`);
+  const retry = notice.getByRole("button", { name: "重試", exact: true });
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await retry.click();
+  await expect(retry, "still down: it says so again").toBeVisible();
+  await page.unroute(score);
+  await page.route(score, async (route) => { await new Promise((resolve) => { setTimeout(resolve, 600); }); await route.continue(); });
+  // Two quick taps are one: the second must not open the song underneath instead.
+  const spot = (await retry.boundingBox())!;
+  await page.mouse.dblclick(spot.x + spot.width / 2, spot.y + spot.height / 2, { delay: 40 });
+  await expect(page.getByRole("heading", { level: 1, name: formatDisplayTitle(song.title), exact: true })).toBeVisible();
+  await expectPageImageLoaded(page, 1);
+});
+
+test("without a connection, an import says so in Chinese, keeps what was filled in, and 重試 sends it once", async ({ page }) => {
+  const song = songWithPages(1);
+  let down = true;
+  const arrived: string[] = [];
+  await page.route("**/api/import", async (route) => {
+    if (down) return route.abort();
+    arrived.push(route.request().postDataBuffer()!.toString("utf-8"));
+    // Uploading would start recognition, which this environment has no engine for.
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/songs/*/opening?*", (route) => route.abort()); // a new library draws its pictures first
+  await openLibrary(page);
+  const pdf = await page.request.get(`/library/${song.id}/clarinet3-original.pdf`);
+  await page.getByRole("button", { name: "＋ 新增樂譜" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "匯入 Clarinet 3 樂譜" });
+  await dialog.getByLabel(/Clarinet 3 分部譜 PDF/).setInputFiles({ name: "synthetic.pdf", mimeType: "application/pdf", buffer: await pdf.body() });
+  await expect(dialog.getByLabel("結束頁")).toHaveValue("1");
+  await dialog.getByLabel("曲名（可不填）").fill("Kept While Offline");
+  await dialog.getByRole("button", { name: "加入並辨識" }).click();
+
+  const notice = dialog.getByRole("alert");
+  await expect(notice).toContainText("目前連不上 PC，無法匯入樂譜");
+  await expect(dialog.getByLabel("曲名（可不填）")).toHaveValue("Kept While Offline");
+  down = false;
+  await notice.getByRole("button", { name: "重試", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(arrived, "one song is sent").toHaveLength(1);
+  expect(arrived[0]).toContain("Kept While Offline");
+  expect(arrived[0], "with its file").toContain("synthetic.pdf");
 });
 
 test("import dialog opens and closes without uploading", async ({ page }, testInfo) => {

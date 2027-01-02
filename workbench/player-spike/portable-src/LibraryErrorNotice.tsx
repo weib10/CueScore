@@ -1,13 +1,14 @@
 import type { MouseEvent as ReactMouseEvent, RefObject } from "react";
 
-/** A failed action: what to say and, when it was about one song, which. */
-export type LibraryError = { text: string; songId?: string };
+/** A failed action: what to say, which song it was about (if one), and whether doing the same again may work. */
+export type LibraryError = { text: string; songId?: string; retry?: boolean };
 
 type LibraryErrorNoticeProps = {
   noticeRef: RefObject<HTMLDivElement | null>;
   text: string;
   /** Over the list, on the screen wherever it is scrolled to. False puts it in the page. */
   floating: boolean;
+  onRetry?: () => void;
   onDismiss: () => void;
 };
 
@@ -26,10 +27,11 @@ function swallowSecondTap(first: ReactMouseEvent): void {
 }
 
 /** Why the last action failed. It takes no room in the list, so no song moves, and stays until it is closed. Holds no state. */
-export function LibraryErrorNotice({ noticeRef, text, floating, onDismiss }: LibraryErrorNoticeProps) {
+export function LibraryErrorNotice({ noticeRef, text, floating, onRetry, onDismiss }: LibraryErrorNoticeProps) {
   return (
     <div className={`notice error${floating ? " library-error" : ""}`} role="alert" ref={noticeRef}>
       <span>{text}</span>
+      {onRetry && <button type="button" className="notice-retry" onClick={(event) => { swallowSecondTap(event); onRetry(); }}>重試</button>}
       <button type="button" className="notice-dismiss" aria-label="關閉訊息" onClick={(event) => { swallowSecondTap(event); onDismiss(); }}>×</button>
     </div>
   );

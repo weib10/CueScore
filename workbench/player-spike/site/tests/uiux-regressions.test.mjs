@@ -845,7 +845,7 @@ test("9. import modal isolates errors inside modal and resets state on close", a
   const errored = rerender();
   const formAfterError = findElement(errored, (node) => node.type === "form" && node.props.className === "import-modal");
   assert.ok(
-    findElement(formAfterError, (node) => node.props?.role === "alert" && String(node.props.children).includes("起始頁超過總頁數")),
+    findElement(formAfterError, (node) => node.props?.role === "alert" && findElement(node, (child) => String(child.props?.children).includes("起始頁超過總頁數"))),
     "import error must render inside .import-modal with role='alert'",
   );
 
