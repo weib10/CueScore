@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GraphicalMeasure, OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { PlayheadLine } from "./PlayheadLine";
-import { loopMeasureAttributes, measureLabel, type ScoreLoopMarks } from "./measureBoxes";
+import { loopMeasureAttributes, measureBoxStyle, measureLabel, type ScoreLoopMarks } from "./measureBoxes";
 import type { PlayheadBeat } from "./playheadBeat";
 import { measureOccurrenceSpan, scrollMeasureIntoView } from "./scoreZoom";
 import type { MeasureOccurrence } from "./testSong";
@@ -214,12 +214,7 @@ export function RecognizedScore({
                 data-measure-ids={measure.printedMeasureIds.join(" ")}
                 {...loopMeasureAttributes(loopMarks, measure.printedMeasureIds)}
                 key={measure.printedMeasureId}
-                style={{
-                  left: `${measure.rect.x * 100}%`,
-                  top: `${measure.rect.y * 100}%`,
-                  width: `${measure.rect.width * 100}%`,
-                  height: `${measure.rect.height * 100}%`,
-                }}
+                style={measureBoxStyle(measure.rect)}
                 onClick={(event) => {
                   if (event?.detail > 0) event.currentTarget?.blur?.();
                   onMeasureClick(measure.printedMeasureId);

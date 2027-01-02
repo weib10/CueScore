@@ -96,3 +96,16 @@ test("measureLabel formats pickup measure 0 as 弱起小節 and positive numbers
   assert.equal(measureLabel(1), "第 1 小節");
   assert.equal(measureLabel(12), "第 12 小節");
 });
+
+test("a measure's place tells its letters how much of the page is on either side, in its own widths", async () => {
+  const { measureBoxStyle } = await loadBoxes();
+  const style = measureBoxStyle({ x: .25, y: .5, width: .125, height: .1 });
+  assert.equal(style.left, "25%");
+  assert.equal(style.width, "12.5%");
+  assert.equal(style["--page-before"], "200%");
+  assert.equal(style["--page-after"], "500%");
+  // At the very edge, over it by a rounding error, or with no width: nothing is left on that side.
+  assert.equal(measureBoxStyle({ x: 0, y: 0, width: .5, height: .1 })["--page-before"], "0%");
+  assert.equal(measureBoxStyle({ x: .9, y: 0, width: .1001, height: .1 })["--page-after"], "0%");
+  assert.equal(measureBoxStyle({ x: .5, y: 0, width: 0, height: .1 })["--page-before"], "0%");
+});

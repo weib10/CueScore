@@ -145,9 +145,15 @@
   text-align: center;
   pointer-events: none;
 }
-/* A stays left of its bar's middle and B right of it, so they never meet. In a narrow bar they reach past its sides. */
-.measure-hotspot[data-loop-start]::before { left: min(9px, 50% - 14px); content: attr(data-loop-start); }
-.measure-hotspot[data-loop-end]::after { right: min(9px, 50% - 14px); content: attr(data-loop-end); }
+/* A stays left of its bar's middle and B right of it, so they never meet. In a narrow bar they reach past its sides,
+   but not past the page, which would cut them off: --page-before and --page-after are the page on either side of the
+   bar (see measureBoxStyle). The outermost letter's width of the page is left to A on the left and to B on the right. */
+.measure-hotspot[data-loop-start]::before {
+  left: max(-1 * var(--page-before), min(9px, 50% - 14px, 100% + var(--page-after) - 28px)); content: attr(data-loop-start);
+}
+.measure-hotspot[data-loop-end]::after {
+  right: max(-1 * var(--page-after), min(9px, 50% - 14px, 100% + var(--page-before) - 28px)); content: attr(data-loop-end);
+}
 .playhead-line {
   position: absolute; top: -3px; bottom: -3px; width: 3px; transform: translateX(-50%);
   background: rgba(0, 96, 204, .82); border-radius: 2px; pointer-events: none;

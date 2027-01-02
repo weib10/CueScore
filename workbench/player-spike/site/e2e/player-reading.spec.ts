@@ -325,13 +325,13 @@ test.describe("the iPad and phone player", () => {
     await expect(score.locator("[data-loop-start], [data-loop-range]")).toHaveCount(0);
   });
 
-  test("A and B stay apart and readable on a bar too narrow for both, and on two such bars", async ({ page }) => {
+  for (const [where, from] of [["in the middle", .3], ["at the left edge", 0], ["at the right edge", .94]] as const) test(`A and B stay apart and readable ${where} of the page on a bar too narrow for both, and on two such bars`, async ({ page }) => {
     const song = songWithPages(3);
     // Bars 1 to 3 become a few pixels wide, as on a crowded page seen whole on a small phone.
     await page.route(`**/library/${song.id}/measure-map.json`, async (route) => {
       const response = await route.fetch();
       const map = await response.json() as { measures: Array<{ rect: { x: number; width: number } }> };
-      map.measures.slice(0, 3).forEach(({ rect }, index) => { rect.x = .3 + index * .02; rect.width = .02; });
+      map.measures.slice(0, 3).forEach(({ rect }, index) => { rect.x = from + index * .02; rect.width = .02; });
       await route.fulfill({ response, json: map });
     });
     await chooseWholePage(page, song);
@@ -344,7 +344,7 @@ test.describe("the iPad and phone player", () => {
         const width = parseFloat(style.width);
         const left = pseudo === "::before" ? box.left + parseFloat(style.left) : box.right - parseFloat(style.right) - width;
         const page = bar.closest(".pdf-page")!.getBoundingClientRect();
-        return { left, right: left + width, width, bar: box.width, onPage: left >= page.left && left + width <= page.right };
+        return { left, right: left + width, width, bar: box.width, onPage: left >= page.left - .5 && left + width <= page.right + .5 };
       };
       const ink = document.createElement("canvas").getContext("2d")!;
       ink.font = "800 12px system-ui, sans-serif";

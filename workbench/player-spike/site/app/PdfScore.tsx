@@ -21,7 +21,7 @@ import {
 } from "./pageTurn";
 import { edgeOnPage, whiteOnPage } from "./pageInk";
 import { createRenderLedger, pageScrollToShow, pdfRenderScale, scrollMeasureIntoView } from "./scoreZoom";
-import { loopMeasureAttributes, measureLabel, type DevBoxLayer, type ScoreLoopMarks } from "./measureBoxes";
+import { loopMeasureAttributes, measureBoxStyle, measureLabel, type DevBoxLayer, type ScoreLoopMarks } from "./measureBoxes";
 import type { MeasureRect } from "./testSong";
 
 type PageLoadStatus = "loading" | "loaded" | "error";
@@ -1111,10 +1111,7 @@ function RasterScore({ pageUrls, followRevision = 0, ...props }: PdfScoreProps &
                           data-measure-ids={measureIds(measure).join(" ")}
                           {...loopMeasureAttributes(props.loopMarks, measureIds(measure))}
                           key={measure.printedMeasureId}
-                          style={{
-                            left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
-                            width: `${measure.rect.width * 100}%`, height: `${measure.rect.height * 100}%`,
-                          }}
+                          style={measureBoxStyle(measure.rect)}
                           onClick={(event) => {
                             if (event?.detail > 0) event.currentTarget?.blur?.();
                             props.onMeasureClick(measure.printedMeasureId, Boolean(upcoming));
@@ -1272,10 +1269,7 @@ function PdfPage({
               data-measure-ids={measureIds(measure).join(" ")}
               {...loopMeasureAttributes(loopMarks, measureIds(measure))}
               key={measure.printedMeasureId}
-              style={{
-                left: `${measure.rect.x * 100}%`, top: `${measure.rect.y * 100}%`,
-                width: `${measure.rect.width * 100}%`, height: `${measure.rect.height * 100}%`,
-              }}
+              style={measureBoxStyle(measure.rect)}
               onClick={(event) => {
                 if (event?.detail > 0) event.currentTarget?.blur?.();
                 onMeasureClick(measure.printedMeasureId);

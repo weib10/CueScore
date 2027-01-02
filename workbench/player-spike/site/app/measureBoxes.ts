@@ -63,6 +63,18 @@ export function loopMeasureAttributes(marks: ScoreLoopMarks | null | undefined, 
   };
 }
 
+/**
+ * Where a measure lies on its page. --page-before and --page-after are how much of the page is left and right of it, in
+ * percent of its own width, as its A and B (player-panels.css) are placed.
+ */
+export function measureBoxStyle({ x, y, width, height }: BoxRect) {
+  const ofWidth = (part: number) => `${width > 0 ? Math.max(0, part / width) * 100 : 0}%`;
+  return {
+    left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%`,
+    "--page-before": ofWidth(x), "--page-after": ofWidth(1 - x - width),
+  };
+}
+
 /** Each measure id's printed number, from the first time the timeline plays it. */
 export function printedNumbers(timeline: Array<{ printedMeasureId: string; printedNumber: number }>): Record<string, number> {
   const numberOf: Record<string, number> = {};
