@@ -226,6 +226,7 @@ input[type="range"] { accent-color: var(--teal); }
 .timeline-slider { grid-column: 1 / -1; width: 100%; margin: 2px 0; }
 .transport { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 10px; }
 .transport button { min-width: 48px; min-height: 44px; height: 44px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--line); background: var(--dark-control, #f5f6f2); font-size: 13px; font-weight: 800; }
+.transport .measure-step { display: inline-flex; align-items: center; justify-content: center; }
 .transport .play-button { width: 62px; height: 54px; min-height: 44px; border: 0; border-radius: 19px; background: var(--teal); color: var(--on-accent); font-size: 23px; box-shadow: 0 5px 12px rgba(21, 127, 128, .28); }
 .audio-status { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .audio-status span { background: var(--dark-idle, #c9cfca); }

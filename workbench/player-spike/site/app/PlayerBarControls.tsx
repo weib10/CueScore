@@ -10,6 +10,9 @@ type PlayerBarControlsProps = {
   onTogglePlay: () => Promise<void>;
   onPreviousMeasure: () => void;
   onNextMeasure: () => void;
+  /** The playhead is at the very start, or in the last measure: that way there is nowhere to go. */
+  atStart: boolean;
+  inLastMeasure: boolean;
   playbackBpm: number;
   onChangeBpm: (bpm: number) => void;
   tempoOpen: boolean;
@@ -51,6 +54,8 @@ export function PlayerBarControls({
   onTogglePlay,
   onPreviousMeasure,
   onNextMeasure,
+  atStart,
+  inLastMeasure,
   playbackBpm,
   onChangeBpm,
   tempoOpen,
@@ -83,7 +88,7 @@ export function PlayerBarControls({
         >{countInRemaining !== null ? countInRemaining || "■"
           : audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
         <div className="bar-step" role="group" aria-label="移動小節">
-          <button type="button" onClick={onPreviousMeasure} aria-label="上一小節"><span aria-hidden="true">‹</span></button>
+          <button type="button" disabled={atStart} onClick={onPreviousMeasure} aria-label="上一小節"><span aria-hidden="true">‹</span></button>
           {/* The slot is as wide as the worst case (a three-digit bar), so 9 → 10 moves nothing in the bar. */}
           <span className="bar-measure-slot">
             <span className="bar-measure-sizer" aria-hidden="true"><span className="bar-word">第 </span>888<span className="bar-word"> 小節</span></span>
@@ -91,7 +96,7 @@ export function PlayerBarControls({
               ? <>弱起<span className="bar-word">小節</span></>
               : <><span className="bar-word">第 </span>{measureNumber}<span className="bar-word"> 小節</span></>}</span>
           </span>
-          <button type="button" onClick={onNextMeasure} aria-label="下一小節"><span aria-hidden="true">›</span></button>
+          <button type="button" disabled={inLastMeasure} onClick={onNextMeasure} aria-label="下一小節"><span aria-hidden="true">›</span></button>
         </div>
       </div>
       <div className="bar-bpm" role="group" aria-label="樂譜速度">

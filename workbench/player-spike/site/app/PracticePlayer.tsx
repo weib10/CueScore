@@ -587,6 +587,8 @@ export function PracticePlayer({
   ) : null;
   const independentVisible = metronomeOpen && metronomeSession?.songId === song.songId;
   const currentOccurrenceIndex = Math.max(0, timeline.findIndex((item) => item.occurrenceId === currentOccurrence.occurrenceId));
+  const atStart = usePlayheadBeat(playhead, (beat) => beat <= 0);
+  const inLastMeasure = currentOccurrenceIndex >= timeline.length - 1;
   const halfTurnPlans = useMemo(() => {
     if (!halfTurnOffered || enlarged || !halfPageTurnOn) return { now: null, next: null };
     const options = {
@@ -1019,7 +1021,7 @@ export function PracticePlayer({
     if (!timeline.length) return;
     const occ = occurrenceAt(playhead.get());
     const idx = Math.max(0, timeline.findIndex((item) => item.occurrenceId === occ.occurrenceId));
-    const next = timeline[Math.min(timeline.length - 1, idx + 1)];
+    const next = timeline[idx + 1];
     if (next) seekToBeat(next.startBeat);
   }, [occurrenceAt, playhead, seekToBeat, timeline]);
 
@@ -1649,6 +1651,8 @@ export function PracticePlayer({
           onTogglePlay={toggleLocalPlayback}
           onPreviousMeasure={stepPrevMeasure}
           onNextMeasure={stepNextMeasure}
+          atStart={atStart}
+          inLastMeasure={inLastMeasure}
           playbackBpm={playbackBpm}
           onChangeBpm={changeBpm}
           loopStartMeasure={loopStartMeasure}
@@ -1849,6 +1853,8 @@ export function PracticePlayer({
             onSeek={seekToBeat}
             onPreviousMeasure={stepPrevMeasure}
             onNextMeasure={stepNextMeasure}
+            atStart={atStart}
+            inLastMeasure={inLastMeasure}
             onTogglePlay={toggleLocalPlayback}
             reportButton={touchLayout ? undefined : reportButton}
             reportPress={reportPress}

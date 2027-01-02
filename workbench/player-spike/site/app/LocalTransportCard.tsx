@@ -26,6 +26,9 @@ type LocalTransportCardProps = {
   onSeek: (beat: number) => void;
   onPreviousMeasure: () => void;
   onNextMeasure: () => void;
+  /** The playhead is at the very start, or in the last measure: that way there is nowhere to go. */
+  atStart: boolean;
+  inLastMeasure: boolean;
   onTogglePlay: () => Promise<void>;
   /** Left out where the device may not write to the library: then there is no button. */
   reportButton?: ReactNode;
@@ -84,6 +87,8 @@ export function LocalTransportCard({
   onSeek,
   onPreviousMeasure,
   onNextMeasure,
+  atStart,
+  inLastMeasure,
   onTogglePlay,
   reportButton,
   reportPress,
@@ -100,7 +105,11 @@ export function LocalTransportCard({
       <PositionSlider idPrefix={idPrefix} playhead={playhead} totalBeats={totalBeats} onSeek={onSeek} />
       <div className="transport">
         <button type="button" onClick={() => onSeek(0)} aria-label="回到開頭">⏮</button>
-        <button type="button" onClick={onPreviousMeasure} aria-label="上一小節">−1</button>
+        <button type="button" className="measure-step" disabled={atStart} onClick={onPreviousMeasure} aria-label="上一小節" title="上一小節（←）">
+          <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M19 12H5m6-6-6 6 6 6" />
+          </svg>
+        </button>
         <button
           type="button"
           className={`play-button${audioLoading ? " is-loading" : ""}${pendingPlay ? " is-waiting" : ""}`}
@@ -111,7 +120,11 @@ export function LocalTransportCard({
             : localPlaying ? "暫停樂譜" : "播放樂譜"}
         >{countInRemaining !== null ? countInRemaining || "■"
           : audioLoading ? <span className="button-spinner" aria-hidden="true" /> : localPlaying ? "Ⅱ" : "▶"}</button>
-        <button type="button" onClick={onNextMeasure} aria-label="下一小節">+1</button>
+        <button type="button" className="measure-step" disabled={inLastMeasure} onClick={onNextMeasure} aria-label="下一小節" title="下一小節（→）">
+          <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 12h14m-6-6 6 6-6 6" />
+          </svg>
+        </button>
       </div>
       <div className={`audio-status ${status}`} role="status"><span />{statusText}</div>
     </section>

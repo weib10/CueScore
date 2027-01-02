@@ -356,6 +356,23 @@ test("4. measure seeking (-1 / +1 / restart) jumps to exact startBeat", async ()
   assert.equal(slider().props.value, 0, "回到開頭 must seek to beat 0");
 });
 
+test("4a. the measure buttons are disabled where there is nowhere to go, in the panel and the bar", async () => {
+  const rendered = await mountPracticePlayer({ data: twoBarScore });
+  const disabled = (label) => findElements(rendered.rerender(), (node) => node.type === "button" && node.props["aria-label"] === label).map((node) => node.props.disabled);
+  const slider = () => findElement(rendered.rerender(), (node) => node.props?.["aria-label"] === "樂譜播放位置");
+  assert.deepEqual([disabled("上一小節"), disabled("下一小節")], [[true, true], [false, false]], "at the start");
+  slider().props.onChange({ target: { value: "1" } });
+  assert.deepEqual(disabled("上一小節"), [false, false], "inside the first measure it goes back to its start");
+  slider().props.onChange({ target: { value: "5" } });
+  assert.deepEqual([disabled("上一小節"), disabled("下一小節")], [[false, false], [true, true]], "in the last measure");
+  const arrows = findElements(rendered.rerender(), (node) => node.props?.className === "measure-step");
+  assert.equal(arrows.length, 2, "two measure-step arrow buttons in the side panel");
+  for (const arrow of arrows) {
+    assert.equal(collectTextOrder(arrow).join(""), "", "no −1/+1 text inside the arrow button");
+    assert.ok(findElement(arrow, (node) => node.type === "svg" && node.props?.["aria-hidden"] === "true"), "draws a decorative SVG arrow");
+  }
+});
+
 test("4b. the frames of one measure draw only what shows the playhead; the player waits for the next measure", async () => {
   const rendered = await mountPracticePlayer({ data: twoBarScore });
   const text = (className) => collectTextOrder(findElement(rendered.rerender(), (node) => node.props?.className === className)).join("");

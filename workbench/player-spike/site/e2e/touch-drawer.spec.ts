@@ -99,7 +99,7 @@ test("each drawer tab shows its own controls", async ({ page }, testInfo) => {
   await expect(panel("混音").getByRole("button", { name: /^原速/ })).toBeVisible();
   await expect(panel("混音").getByRole("slider", { name: "Clarinet 3 音量" })).toBeVisible();
   await expect(panel("混音").getByRole("button", { name: "跟譜打拍" })).toBeVisible();
-  // The bar has −1 ▶ +1, so the drawer's copies are hidden.
+  // The bar has ▶ ‹ ›, so the drawer's copies are hidden.
   await expect(panel("混音").getByRole("button", { name: "上一小節" })).toHaveCount(0);
   await expect(drawer(page).locator(".local-transport-card .play-button")).toBeHidden();
 

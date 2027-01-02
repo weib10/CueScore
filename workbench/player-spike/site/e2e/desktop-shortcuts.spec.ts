@@ -50,6 +50,47 @@ test("← and → step to the previous and next measure", async ({ page }, testI
   await expect(measure).toHaveText("第 2 小節");
 });
 
+test("the measure buttons are arrows that change only the measure, and stop at both ends of the song", async ({ page }, testInfo) => {
+  const { measure, bpm } = await openDesktopPlayer(page, testInfo);
+  const transport = page.locator(".local-transport-card .transport");
+  const previous = transport.getByRole("button", { name: "上一小節", exact: true });
+  const next = transport.getByRole("button", { name: "下一小節", exact: true });
+  await expect(previous.locator("svg")).toBeVisible();
+  await expect(next.locator("svg")).toBeVisible();
+  await expect(previous).toHaveText("");
+  await expect(next).toHaveText("");
+  await expect(previous).toHaveAttribute("title", "上一小節（←）");
+  await expect(next).toHaveAttribute("title", "下一小節（→）");
+  const tempo = await bpm.textContent();
+  await expect(previous, "nothing before the first measure").toBeDisabled();
+
+  await next.click();
+  await expect(measure).toHaveText("第 2 小節");
+  await expect(bpm, "the tempo stays").toHaveText(tempo!);
+  await page.locator(".bpm-controls").getByRole("button", { name: "BPM 加一", exact: true }).click();
+  await expect(bpm).not.toHaveText(tempo!);
+  await expect(measure, "the measure stays").toHaveText("第 2 小節");
+
+  // The button just clicked goes disabled at the start; the keyboard still works from there.
+  await previous.click();
+  await expect(measure).toHaveText("第 1 小節");
+  await expect(previous).toBeDisabled();
+  await page.keyboard.press("ArrowRight");
+  await expect(measure).toHaveText("第 2 小節");
+
+  for (let step = 0; step < 200 && await next.isEnabled(); step += 1) await next.click();
+  await expect(next, "nothing after the last measure").toBeDisabled();
+  const last = await measure.textContent();
+  const slider = page.getByRole("slider", { name: "樂譜播放位置" });
+  const beat = await slider.inputValue();
+  await page.keyboard.press("ArrowRight");
+  await expect(measure).toHaveText(last!);
+  await expect(slider).toHaveValue(beat);
+  await page.keyboard.press("ArrowLeft");
+  await expect(measure).not.toHaveText(last!);
+  await expect(next).toBeEnabled();
+});
+
 test("Home goes back to the start", async ({ page }, testInfo) => {
   const { measure } = await openDesktopPlayer(page, testInfo);
   await page.keyboard.press("ArrowRight");
