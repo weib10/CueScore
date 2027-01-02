@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build site/public/audio/instruments/cello-pizz.wav from a recorded solo cello, plucked.
+"""Build site/public/audio/instruments/cello-pizz.m4a from a recorded solo cello, plucked.
 
 Source: Karoryfer x bigcat cello (CC0-1.0), played by Kamila Borowiak,
 https://github.com/sfzinstruments/karoryfer-bigcat.cello, the Samples/pizzcato/*.wav files.
 
-    python build_cello_pizz_samples.py <folder with those files> <output.wav>
+    python build_cello_pizz_samples.py <folder with those files> <output.m4a>
 
 Needs numpy, scipy, mosqito and ffmpeg.  Every note gets a slot of STRIDE seconds: tuned, equally
 loud to the ear, starting with the pluck and dying away as it was recorded, so there is no loop.  Each was recorded four times; the
@@ -13,12 +13,11 @@ one that rings longest is used.
 
 import math
 import sys
-import wave
 from pathlib import Path
 
 import numpy as np
 
-from recorded_samples import RATE, SOURCE_RATE, STEPS, band, read, rms
+from recorded_samples import RATE, SOURCE_RATE, STEPS, band, read, rms, write_audio
 from loudness import even_out
 
 STRIDE = 3.0
@@ -76,11 +75,7 @@ def main() -> None:
     print("dB:", ", ".join(f"{midi} {gain:+.1f}" for midi, gain in gains.items()))
     audio = np.concatenate([note * 10 ** (gains[midi] / 20) for midi, note in notes.items()])
     print(f"peak {np.abs(audio).max():.2f}, {len(audio) / RATE:.0f} s")
-    with wave.open(str(output), "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(RATE)
-        file.writeframes((np.clip(audio, -1, 1) * 32767).round().astype("<i2").tobytes())
+    write_audio(output, audio)
 
 
 if __name__ == "__main__":

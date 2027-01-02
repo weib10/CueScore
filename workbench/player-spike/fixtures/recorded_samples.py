@@ -6,6 +6,7 @@ Needs numpy and ffmpeg.
 
 import math
 import subprocess
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -105,3 +106,25 @@ def close_loop(samples: np.ndarray, start: float = LOOP_START) -> tuple[np.ndarr
     # Past the loop end the note goes on as it did after the loop start.
     rest = samples[first:first + int(SOUND * RATE) - end]
     return np.concatenate([looped[:end], rest]), end / RATE, match
+
+
+def write_audio(path: Path, audio: np.ndarray, bitrate: str = "96k") -> None:
+    """Write 22050 Hz mono audio as M4A (AAC, faststart) or 16-bit PCM WAV."""
+    pcm = (np.clip(audio, -1, 1) * 32767).round().astype("<i2").tobytes()
+    if path.suffix.lower() == ".wav":
+        with wave.open(str(path), "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(RATE)
+            file.writeframes(pcm)
+        return
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
+            "-c:a", "aac", "-b:a", bitrate, "-movflags", "+faststart",
+            str(path),
+        ],
+        input=pcm,
+        check=True,
+    )

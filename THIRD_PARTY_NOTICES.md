@@ -101,29 +101,29 @@ Dual licensed under the MIT license or GPLv3. Uses pako (MIT license).
 
 ## MuseScore MS Basic samples
 
-The WAV samples under `site/public/audio/`, except `instruments/cello-solo.wav`,
-`instruments/cello-pizz.wav` and `instruments/clarinet-recorded.wav`, are rendered from the MS Basic
+The M4A (AAC) samples under `site/public/audio/`, except `instruments/cello-solo.m4a`,
+`instruments/cello-pizz.m4a` and `instruments/clarinet-recorded.m4a`, are rendered from the MS Basic
 SoundFont distributed with MuseScore. They are covered by the MIT License and
 retain the copyright and permission notice in
 `site/public/audio/MS-Basic-LICENSE.md`.
 
 ## Karoryfer x bigcat cello samples
 
-`site/public/audio/instruments/cello-pizz.wav` (plucked) is built from the solo
+`site/public/audio/instruments/cello-pizz.m4a` (plucked) is built from the solo
 cello recordings of Karoryfer x bigcat cello by Karoryfer Lecolds and bigcat
 instruments, played by Kamila Borowiak:
 <https://github.com/sfzinstruments/karoryfer-bigcat.cello>. The library is
-dedicated to the public domain under CC0 1.0. The recordings were tuned and
-levelled by `workbench/player-spike/fixtures/build_cello_pizz_samples.py`.
+dedicated to the public domain under CC0 1.0. The recordings were tuned,
+levelled and encoded to M4A (AAC) by `workbench/player-spike/fixtures/build_cello_pizz_samples.py`.
 
 ## TinySOL clarinet and cello samples
 
-`site/public/audio/instruments/clarinet-recorded.wav` and `cello-solo.wav` are
+`site/public/audio/instruments/clarinet-recorded.m4a` and `cello-solo.m4a` are
 built from TinySOL 6.0 by Carmine-Emanuele Cella, Daniele Ghisi, Vincent
 Lostanlen, Fabien Lévy, Joshua Fineberg and Yan Maresz, recorded at Ircam:
 <https://zenodo.org/record/3685367>. License: Creative Commons Attribution 4.0
 International, <https://creativecommons.org/licenses/by/4.0/>. Changes were made:
-the recordings were cut, tuned, resampled, levelled and looped by
+the recordings were cut, tuned, resampled, levelled, looped and encoded to M4A (AAC) by
 `workbench/player-spike/fixtures/build_tinysol_samples.py`.
 
 ## JavaScript dependencies

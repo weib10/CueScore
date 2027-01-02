@@ -74,7 +74,7 @@ def main():
     if output.exists() or output.is_relative_to(source):
         parser.error('Output must be a new directory outside the source tree')
     audio = args.assets.resolve() / 'audio'
-    if not audio.is_dir() or not list(audio.rglob('*.wav')):
+    if not audio.is_dir() or not list(audio.rglob('*.m4a')):
         parser.error('Public audio assets are missing')
     if not packages_are_current(player / 'site'):
         parser.error('The installed packages are not the ones in pnpm-lock.yaml; run "pnpm install --frozen-lockfile" in workbench/player-spike/site')
@@ -114,7 +114,7 @@ def main():
     for path in audio.rglob('*'):
         if not path.is_file():
             continue
-        if path.is_symlink() or path.suffix.lower() not in {'.wav', '.md'}:
+        if path.is_symlink() or path.suffix.lower() not in {'.m4a', '.md'}:
             raise RuntimeError('Unexpected public audio asset: ' + path.name)
         target = site / 'audio' / path.relative_to(audio)
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -17,7 +17,7 @@ SPEC.loader.exec_module(release_audit)
 
 def write_minimum_release(root: Path) -> None:
     files = {relative: "safe synthetic release file" for relative in release_audit.REQUIRED_FILES}
-    files["public-site/audio/clarinet.wav"] = "wave"
+    files["public-site/audio/clarinet.m4a"] = "m4a"
     for relative, content in files.items():
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ class PublicReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="clarinet-release-") as directory:
             root = Path(directory)
             write_minimum_release(root)
-            (root / "public-site" / "audio" / "clarinet.wav").unlink()
+            (root / "public-site" / "audio" / "clarinet.m4a").unlink()
 
             self.assertIn("required instrument audio is missing", release_audit.release_violations(root))
 
@@ -103,7 +103,7 @@ class PublicReleaseTests(unittest.TestCase):
                 "Run /Users/example/private-runtime or " + "Family-Mac" + ".local:3000",
                 encoding="utf-8",
             )
-            (root / "public-site" / "audio" / "linked.wav").symlink_to("clarinet.wav")
+            (root / "public-site" / "audio" / "linked.m4a").symlink_to("clarinet.m4a")
 
             violations = release_audit.release_violations(root)
 

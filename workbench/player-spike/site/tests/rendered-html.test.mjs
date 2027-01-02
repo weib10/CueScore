@@ -80,16 +80,16 @@ test("ships the local score, PDF worker, and timeline implementation", async () 
   ]);
   await Promise.all([
     access(new URL("../public/pdf.worker.min.mjs", import.meta.url)),
-    access(new URL("../public/audio/clarinet-sprite.wav", import.meta.url)),
+    access(new URL("../public/audio/clarinet-sprite.m4a", import.meta.url)),
     access(new URL("../public/audio/MS-Basic-LICENSE.md", import.meta.url)),
     ...["piccolo", "flute", "oboe", "bassoon", "sax", "trumpet", "horn", "trombone", "tuba", "electric-bass", "electric-guitar", "timpani", "cello-solo", "cello-pizz", "clarinet-recorded"]
-      .map((name) => access(new URL(`../public/audio/instruments/${name}.wav`, import.meta.url))),
+      .map((name) => access(new URL(`../public/audio/instruments/${name}.m4a`, import.meta.url))),
   ]);
   assert.match(source, /performanceOrder = \[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9/);
   assert.match(source, /writtenMidi - 2/);
   assert.match(audio, /createPeriodicWave/);
   assert.match(audio, /scheduleSampledInstrument/);
-  assert.match(audio, /url: "\/audio\/clarinet-sprite\.wav"/);
+  assert.match(audio, /url: "\/audio\/clarinet-sprite\.m4a"/);
   assert.match(audio, /createStereoPanner/);
   assert.match(audio, /part \* 1\.06/);
   assert.match(audio, /background \* \.43/);

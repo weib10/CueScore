@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
@@ -620,19 +622,19 @@ test("audio preload waits for initial page ready and fetches primary instrument 
   await flushMicrotasks();
   assert.deepEqual(
     harness.fetchCalls.map((call) => call.url),
-    ["/audio/instruments/clarinet-recorded.wav", "/audio/instruments/flute.wav"],
+    ["/audio/instruments/clarinet-recorded.m4a", "/audio/instruments/flute.m4a"],
     "solo instrument sample loads before accompaniment samples",
   );
   mounted.unmount();
   audio.disposeSharedAudioEngine();
 });
 
-test("audioLoading clears as soon as primaryEvents finishes even while background WAV preload is still pending", async () => {
+test("audioLoading clears as soon as primaryEvents finishes even while background audio preload is still pending", async () => {
   let releaseFlute = () => {};
   const fluteGate = new Promise((resolve) => { releaseFlute = resolve; });
   const harness = createAudioHarness({
     fetchImpl(url) {
-      if (url === "/audio/instruments/flute.wav") {
+      if (url === "/audio/instruments/flute.m4a") {
         return fluteGate.then(() => ({
           ok: true,
           status: 200,
@@ -729,19 +731,19 @@ test("10 consecutive song switches reuse one AudioContext and decode each bank o
   assert.equal(harness.contexts.length, 1, "10 song switches must create only 1 AudioContext");
   assert.equal(harness.contexts[0].closeCalls, 0, "song switching must keep the shared AudioContext open");
   assert.equal(
-    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/clarinet-recorded.wav").length,
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/clarinet-recorded.m4a").length,
     1,
-    "clarinet-recorded.wav must be fetched exactly once across 10 switches",
+    "clarinet-recorded.m4a must be fetched exactly once across 10 switches",
   );
   assert.equal(
-    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/flute.wav").length,
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/flute.m4a").length,
     1,
-    "flute.wav must be fetched exactly once",
+    "flute.m4a must be fetched exactly once",
   );
   assert.equal(
-    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/trumpet.wav").length,
+    harness.fetchCalls.filter((c) => c.url === "/audio/instruments/trumpet.m4a").length,
     1,
-    "trumpet.wav must be fetched exactly once",
+    "trumpet.m4a must be fetched exactly once",
   );
   assert.equal(harness.decodeCalls.length, 3, "only the 3 unique banks should be decoded");
 });
@@ -800,7 +802,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   let fluteAttempts = 0;
   const abortHarness = createAudioHarness({
     fetchImpl(url, init) {
-      if (url === "/audio/instruments/flute.wav") {
+      if (url === "/audio/instruments/flute.m4a") {
         fluteAttempts += 1;
         if (fluteAttempts === 1) {
           return new Promise((resolve, reject) => {
@@ -832,7 +834,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   // User leaves song before flute finishes downloading.
   mounted1.unmount();
   await flushMicrotasks();
-  const fluteCall1 = abortHarness.fetchCalls.find((c) => c.url === "/audio/instruments/flute.wav");
+  const fluteCall1 = abortHarness.fetchCalls.find((c) => c.url === "/audio/instruments/flute.m4a");
   assert.equal(fluteCall1.aborted, true, "unmounting must abort unused accompaniment fetch");
   assert.equal(
     abortAudio.getSharedAudioEngine().isPrepared([...fluteSong.partEvents, ...fluteSong.backgroundEvents]),
@@ -864,7 +866,7 @@ test("AbortError, cancelUnusedPreloads, and transient network/HTTP errors recove
   let clarinetAttempt = 0;
   const retryHarness = createAudioHarness({
     fetchImpl(url) {
-      if (url === "/audio/instruments/clarinet-recorded.wav") {
+      if (url === "/audio/instruments/clarinet-recorded.m4a") {
         clarinetAttempt += 1;
         if (clarinetAttempt === 1) {
           const err = new Error("Aborted");
@@ -1003,7 +1005,7 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   await engine.prepare([celloInBackground]);
   assert.deepEqual(harness.fetchCalls, [], "a cello in the background downloads nothing");
   await engine.prepare([celloPart, celloInBackground]);
-  assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello-solo.wav"], "a cello part needs only the cello samples");
+  assert.deepEqual(harness.fetchCalls.map((call) => call.url), ["/audio/instruments/cello-solo.m4a"], "a cello part needs only the cello samples");
   assert.equal(engine.isPrepared([celloPart]), true);
   assert.equal(engine.isPrepared([clarinetPart]), false, "the clarinet samples are not loaded for a cello song");
 
@@ -1020,7 +1022,7 @@ test("the own part plays its instrument's samples, and only Clarinet 3's own par
   };
   assert.deepEqual(await routesOf(celloPart), [partGain], "大提琴 goes to the part's volume without the clarinet colour");
   assert.deepEqual(await routesOf(clarinetPart), [presence], "Clarinet 3 goes through its colour");
-  assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/instruments/clarinet-recorded.wav"));
+  assert.ok(harness.fetchCalls.some((call) => call.url === "/audio/instruments/clarinet-recorded.m4a"));
   assert.deepEqual(await routesOf(clarinetInBackground), [backgroundGain], "a clarinet in the background has no solo colour");
   // The other strings of a full score have no samples; a sampled cello would be far quieter than they are.
   assert.deepEqual(await routesOf(celloInBackground), [backgroundGain], "a cello in the background goes to the background");
@@ -1075,18 +1077,26 @@ function assertEquallyLoud(loudness, lowest) {
   assert.ok(range < 5, `the loudest and the softest note are ${range.toFixed(1)} phon apart`);
 }
 
-for (const { name, file, part, lowest, highest } of [
-  // From the open C string to a little above the highest sample.
-  { name: "cello", file: "cello-solo", part: { midiProgram: 43, instrumentFamily: "strings" }, lowest: 36, highest: 88 },
-  { name: "recorded clarinet", file: "clarinet-recorded", part: { midiProgram: 72, instrumentFamily: "woodwind" }, lowest: 48, highest: 93 },
-]) test(`${name} notes: short ones are heard, all are equally loud to the ear and in tune, and a held one loops without a seam`, async () => {
-  const wav = await readFile(new URL(`../public/audio/instruments/${file}.wav`, import.meta.url));
-  const sampleRate = wav.readUInt32LE(24);
-  const dataStart = wav.indexOf("data") + 8;
+function decodeM4aPcm(url, sampleRate = 22050) {
+  const pcm = execFileSync(
+    "ffmpeg",
+    ["-v", "error", "-i", fileURLToPath(url), "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", String(sampleRate), "pipe:1"],
+    { maxBuffer: 32 * 1024 * 1024 },
+  );
   const read = (from, seconds) => {
     const first = Math.round(from * sampleRate);
-    return Array.from({ length: Math.round(seconds * sampleRate) }, (_, index) => wav.readInt16LE(dataStart + (first + index) * 2) / 32768);
+    return Array.from({ length: Math.round(seconds * sampleRate) }, (_, index) => pcm.readInt16LE((first + index) * 2) / 32768);
   };
+  return { sampleRate, read, totalSeconds: pcm.length / 2 / sampleRate };
+}
+
+for (const { name, file, part, lowest, highest, expectedSeconds } of [
+  // From the open C string to a little above the highest sample.
+  { name: "cello", file: "cello-solo", part: { midiProgram: 43, instrumentFamily: "strings" }, lowest: 36, highest: 88, expectedSeconds: 49 * 3.7 },
+  { name: "recorded clarinet", file: "clarinet-recorded", part: { midiProgram: 72, instrumentFamily: "woodwind" }, lowest: 48, highest: 93, expectedSeconds: 42 * 3.7 },
+]) test(`${name} notes: short ones are heard, all are equally loud to the ear and in tune, and a held one loops without a seam`, async () => {
+  const { sampleRate, read, totalSeconds } = decodeM4aPcm(new URL(`../public/audio/instruments/${file}.m4a`, import.meta.url));
+  assert.ok(Math.abs(totalSeconds - expectedSeconds) < 0.001, `${file}.m4a decoded duration ${totalSeconds}s differs from expected ${expectedSeconds}s`);
   const power = (samples) => samples.reduce((sum, value) => sum + value * value, 0) / samples.length;
   const level = (samples) => 10 * Math.log10(power(samples));
   const similarity = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0) / a.length / Math.sqrt(power(a) * power(b));
@@ -1166,7 +1176,7 @@ test("the recorded clarinet: only for clarinets, the old one plays on until it i
   let broken = false;
   const harness = createAudioHarness({
     fetchImpl: async (url) => {
-      if (url.endsWith("clarinet-recorded.wav")) {
+      if (url.endsWith("clarinet-recorded.m4a")) {
         if (broken) return { ok: false, status: 404 };
         await new Promise((resolve) => { arrive = resolve; });
       }
@@ -1198,9 +1208,9 @@ test("the recorded clarinet: only for clarinets, the old one plays on until it i
   assert.match(new TextDecoder().decode(harness.contexts[0].bufferSources.at(-1).buffer.encoded), /clarinet-sprite/, "the old one plays while the new one loads");
   arrive();
   await loading;
-  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground, cello]), ["clarinet-recorded.wav", "clarinet-recorded.wav", "cello-solo.wav"]);
+  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground, cello]), ["clarinet-recorded.m4a", "clarinet-recorded.m4a", "cello-solo.m4a"]);
   engine.setClarinetVoice("standard");
-  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground]), ["clarinet-sprite.wav", "clarinet-sprite.wav"]);
+  assert.deepEqual(await soundsOf(engine, [clarinet, inBackground]), ["clarinet-sprite.m4a", "clarinet-sprite.m4a"]);
   audio.disposeSharedAudioEngine();
 
   broken = true;
@@ -1209,12 +1219,12 @@ test("the recorded clarinet: only for clarinets, the old one plays on until it i
   await offline.prepare([clarinet]);
   offline.setClarinetVoice("recorded");
   await offline.prepare([clarinet]);
-  assert.deepEqual(await soundsOf(offline, [clarinet]), ["clarinet-sprite.wav"], "not a synthesizer");
+  assert.deepEqual(await soundsOf(offline, [clarinet]), ["clarinet-sprite.m4a"], "not a synthesizer");
   audio.disposeSharedAudioEngine();
 
   const fresh = audio.getSharedAudioEngine();
   await fresh.preload([clarinet]);
-  assert.deepEqual(await soundsOf(fresh, [clarinet]), ["clarinet-sprite.wav"], "the old one is fetched when the recorded one fails at the first visit");
+  assert.deepEqual(await soundsOf(fresh, [clarinet]), ["clarinet-sprite.m4a"], "the old one is fetched when the recorded one fails at the first visit");
   audio.disposeSharedAudioEngine();
 });
 
@@ -1222,7 +1232,7 @@ test("the metronome turned on while the other clarinet sound loads stays on when
   let arrive = null;
   const harness = createAudioHarness({
     fetchImpl: async (url) => {
-      if (url.endsWith("clarinet-sprite.wav")) await new Promise((resolve) => { arrive = resolve; });
+      if (url.endsWith("clarinet-sprite.m4a")) await new Promise((resolve) => { arrive = resolve; });
       return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(16) };
     },
   });
@@ -1264,11 +1274,11 @@ test("the switch for the recorded clarinet: on at first, turned off for every so
   const first = session.mount({ data: makeSongData("switch-one") });
   await flushMicrotasks();
   assert.equal(switchIn(first.rerender()).props["aria-pressed"], true);
-  assert.deepEqual(asked(), ["clarinet-recorded.wav"]);
+  assert.deepEqual(asked(), ["clarinet-recorded.m4a"]);
   switchIn(first.rerender()).props.onClick();
   assert.equal(switchIn(first.rerender()).props["aria-pressed"], false);
   await flushMicrotasks();
-  assert.deepEqual(asked(), ["clarinet-recorded.wav", "clarinet-sprite.wav"]);
+  assert.deepEqual(asked(), ["clarinet-recorded.m4a", "clarinet-sprite.m4a"]);
   first.unmount();
 
   const second = session.mount({ data: makeSongData("switch-two") });
@@ -1310,13 +1320,8 @@ test("switching while playing goes on from where the music is, with the other so
 });
 
 test("plucked cello notes: in tune, equally loud to the ear, and they die away instead of being held", async () => {
-  const wav = await readFile(new URL("../public/audio/instruments/cello-pizz.wav", import.meta.url));
-  const sampleRate = wav.readUInt32LE(24);
-  const dataStart = wav.indexOf("data") + 8;
-  const read = (from, seconds) => {
-    const first = Math.round(from * sampleRate);
-    return Array.from({ length: Math.round(seconds * sampleRate) }, (_, index) => wav.readInt16LE(dataStart + (first + index) * 2) / 32768);
-  };
+  const { sampleRate, read, totalSeconds } = decodeM4aPcm(new URL("../public/audio/instruments/cello-pizz.m4a", import.meta.url));
+  assert.ok(Math.abs(totalSeconds - 13 * 3) < 0.001, `cello-pizz.m4a decoded duration ${totalSeconds}s differs from expected 39s`);
   const level = (samples) => 10 * Math.log10(samples.reduce((sum, value) => sum + value * value, 0) / samples.length + 1e-12);
   /** How strongly the samples hold this frequency. */
   const strength = (samples, frequency) => {
@@ -1365,7 +1370,7 @@ test("plucked cello notes: in tune, equally loud to the ear, and they die away i
   assertEquallyLoud(loudness, 36);
 
   const urls = harness.fetchCalls.map((call) => call.url);
-  assert.deepEqual(urls, ["/audio/instruments/cello-pizz.wav"], "only plucked notes: the bowed samples are not loaded");
+  assert.deepEqual(urls, ["/audio/instruments/cello-pizz.m4a"], "only plucked notes: the bowed samples are not loaded");
   assert.equal((await play(noteOf(48, 12))).loop, true, "a bowed note is still held");
   assert.equal(harness.fetchCalls.length, 2);
   audio.disposeSharedAudioEngine();

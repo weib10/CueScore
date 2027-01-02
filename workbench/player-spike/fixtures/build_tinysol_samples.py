@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build clarinet-recorded.wav and cello-solo.wav in site/public/audio/instruments with a recording of every semitone.
+"""Build clarinet-recorded.m4a and cello-solo.m4a in site/public/audio/instruments with a recording of every semitone.
 
 Source: TinySOL 6.0 (CC BY 4.0) by Carmine-Emanuele Cella, Daniele Ghisi, Vincent Lostanlen, Fabien Lévy,
 Joshua Fineberg and Yan Maresz, recorded at Ircam, https://zenodo.org/record/3685367: the medium loud (mf)
 notes of Winds/Clarinet_Bb/ordinario and Strings/Violoncello/ordinario.
 
-    python build_tinysol_samples.py clarinet|cello <folder with those files> <output.wav>
+    python build_tinysol_samples.py clarinet|cello <folder with those files> <output.m4a>
 
 Needs numpy, scipy, mosqito and ffmpeg.  The notes are made as recorded_samples.py says.  The loop
 starts and ends it prints belong in site/app/audioEngine.ts; tests/audio-lifecycle.test.mjs checks them against the file.
@@ -13,7 +13,6 @@ starts and ends it prints belong in site/app/audioEngine.ts; tests/audio-lifecyc
 
 import re
 import sys
-import wave
 from pathlib import Path
 
 import numpy as np
@@ -87,11 +86,7 @@ def main() -> None:
     print(f"peak {np.abs(audio).max():.2f}, {len(audio) / RATE:.0f} s")
     print("loop starts:", ", ".join(f"{start:.2f}" for start in starts))
     print("loop ends:", ", ".join(f"{end:.5f}" for end in ends))
-    with wave.open(str(output), "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(RATE)
-        file.writeframes((np.clip(audio, -1, 1) * 32767).round().astype("<i2").tobytes())
+    recorded.write_audio(output, audio)
 
 
 if __name__ == "__main__":
