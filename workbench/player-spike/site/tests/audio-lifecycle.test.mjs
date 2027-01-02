@@ -714,7 +714,7 @@ test("10 consecutive song switches reuse one AudioContext and decode each bank o
   assert.equal(harness.decodeCalls.length, 3, "only the 3 unique banks should be decoded");
 });
 
-test("disposeSharedAudioEngine closes AudioContext cleanly and pagehide handles persisted vs non-persisted", async () => {
+test("leaving the page stops the sound but never closes the AudioContext; disposeSharedAudioEngine does", async () => {
   const harness = createAudioHarness();
   const audio = await loadAudioModule(harness);
 
@@ -723,20 +723,23 @@ test("disposeSharedAudioEngine closes AudioContext cleanly and pagehide handles 
   assert.equal(harness.contexts.length, 1);
   assert.equal(harness.listenerCount("pagehide"), 1, "pagehide listener must register once");
 
-  // bfcache pagehide (persisted === true) must only stop, never close the context.
-  await engine1.play({ bpm: 90, speed: 1, startBeat: 0, stopBeat: 4, events: [makeSongData("p1").partEvents[0]] });
-  const playingSource = harness.contexts[0].bufferSources[0];
-  assert.ok(playingSource && playingSource.started && playingSource.immediateStopCalls === 0);
-  harness.dispatchWindowEvent("pagehide", { persisted: true });
-  assert.equal(playingSource.immediateStopCalls, 1, "persisted pagehide must stop active sources");
-  assert.equal(harness.contexts[0].closeCalls, 0, "persisted pagehide must not close AudioContext");
-  assert.equal(audio.getSharedAudioEngine(), engine1, "persisted pagehide keeps shared instance");
-
-  // Final pagehide (persisted === false) disposes and closes the AudioContext once.
-  harness.dispatchWindowEvent("pagehide", { persisted: false });
-  assert.equal(harness.contexts[0].closeCalls, 1, "non-persisted pagehide must close AudioContext");
+  // Both a page kept for the back button (persisted) and one going for good, such as a reload:
+  // closing the context there crashes the page in Safari on iOS 16.7.
+  for (const persisted of [true, false]) {
+    const played = harness.contexts[0].bufferSources.length;
+    await engine1.play({ bpm: 90, speed: 1, startBeat: 0, stopBeat: 4, events: [makeSongData("p1").partEvents[0]] });
+    const playingSource = harness.contexts[0].bufferSources[played];
+    assert.ok(playingSource && playingSource.started && playingSource.immediateStopCalls === 0);
+    harness.dispatchWindowEvent("pagehide", { persisted });
+    assert.equal(playingSource.immediateStopCalls, 1, `pagehide (persisted ${persisted}) must stop active sources`);
+    assert.equal(harness.contexts[0].closeCalls, 0, `pagehide (persisted ${persisted}) must not close AudioContext`);
+    assert.equal(audio.getSharedAudioEngine(), engine1, `pagehide (persisted ${persisted}) keeps shared instance`);
+  }
+  assert.equal(harness.contexts.length, 1);
 
   // Re-acquiring after disposal yields a clean new instance and AudioContext.
+  audio.disposeSharedAudioEngine();
+  assert.equal(harness.contexts[0].closeCalls, 1, "disposeSharedAudioEngine must close AudioContext");
   const engine2 = audio.getSharedAudioEngine();
   assert.notEqual(engine2, engine1);
   assert.equal(harness.listenerCount("pagehide"), 1, "pagehide listener must still be registered only once");

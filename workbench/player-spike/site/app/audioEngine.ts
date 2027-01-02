@@ -1101,14 +1101,9 @@ function registerPagehideCleanup(): void {
   if (pagehideListenerRegistered) return;
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   pagehideListenerRegistered = true;
-  window.addEventListener("pagehide", (event: PageTransitionEvent) => {
-    if (!sharedAudioEngine) return;
-    if (event?.persisted) {
-      sharedAudioEngine.stop();
-    } else {
-      disposeSharedAudioEngine();
-    }
-  });
+  // Only stop. Closing the AudioContext while the page goes away crashes Safari's page
+  // process on iOS 16.7, for example on a reload. The browser frees it with the page.
+  window.addEventListener("pagehide", () => sharedAudioEngine?.stop());
 }
 
 export function getSharedAudioEngine(): PracticeAudioEngine {
