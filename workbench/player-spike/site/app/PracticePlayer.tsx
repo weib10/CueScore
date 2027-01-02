@@ -1057,14 +1057,19 @@ export function PracticePlayer({
     setClarinetVoice(next);
     try { localStorage.setItem(clarinetVoiceKey, next); } catch { /* it then holds until the page is closed */ }
     getSharedAudioEngine().setClarinetVoice(next);
-    if (!localPlayingRef.current) return;
+    if (!localPlayingRef.current && !countInActiveRef.current) return;
     // What sounds goes on while the samples load. The notes already scheduled are then played again with the new sound.
     const request = scorePlayRequest.current;
     const engine = await ensureEngine();
-    if (request !== scorePlayRequest.current || !localPlayingRef.current) return;
-    playhead.set(engine.currentBeat());
-    void startEngineAt(playhead.get());
-  }, [clarinetVoice, ensureEngine, playhead, startEngineAt]);
+    if (request !== scorePlayRequest.current) return;
+    if (countInActiveRef.current) {
+      // The count goes on and the first beat stays when it was: only the notes waiting for it change.
+      engine.updateCountInScore(preparedCountInEvents.current ?? allEvents);
+    } else if (localPlayingRef.current) {
+      playhead.set(engine.currentBeat());
+      void startEngineAt(playhead.get());
+    }
+  }, [allEvents, clarinetVoice, ensureEngine, playhead, startEngineAt]);
 
   const handleYouTubeTime = useCallback((seconds: number, duration: number) => {
     setYouTubeTime(seconds);

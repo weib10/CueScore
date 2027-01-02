@@ -14,7 +14,7 @@ test.skip(({ browserName }) => browserName !== "chromium", "one Chromium window 
 test.skip(({ isMobile }) => isMobile, "one Chromium window is enough");
 
 /** A note or click and the audio time it starts at. One that is stopped before that is never heard. */
-type Sound = { at: number; stopped: number; frequency?: number };
+type Sound = { at: number; stopped: number; frequency?: number; sample?: number };
 type Heard = { context: BaseAudioContext; sounds: Sound[]; meter: AnalyserNode };
 type HeardWindow = { __heard: Heard };
 
@@ -27,7 +27,9 @@ async function listen(page: Page): Promise<void> {
     const plan = (node: AudioScheduledSourceNode, at: number) => {
       // The metronome that follows the score is planned with the notes even while it is switched off.
       if (node instanceof OscillatorNode && node.type === "square") return;
-      const sound = { at, stopped: Infinity, frequency: node instanceof OscillatorNode ? node.frequency.value : undefined };
+      const sound = { at, stopped: Infinity, frequency: node instanceof OscillatorNode ? node.frequency.value : undefined,
+        // How long the file of samples is tells which one it is.
+        sample: node instanceof AudioBufferSourceNode ? node.buffer?.duration : undefined };
       heard.context = node.context;
       heard.sounds.push(sound);
       planned.set(node, sound);
@@ -204,6 +206,30 @@ test("a band loaded during the count-in plays the first downbeat with the part",
   expect(attacks.map(({ frequency }) => frequency)).toContain(undefined); // sampled clarinet
   expect(attacks.map(({ frequency }) => frequency)).toContain(440); // Violin I's A
   for (const { at } of attacks) expect(at).toBeCloseTo(downbeat, 3);
+});
+
+test("turning the recorded clarinet off during the count-in changes every note from the first, and no beat", async ({ page }) => {
+  await listen(page);
+  await openSong(page, songWithPages(3)); // 60 BPM
+  const play = visiblePlayButton(page);
+  const voice = page.getByRole("button", { name: "真人錄音音色" });
+  await page.getByRole("button", { name: "播放前預備拍" }).click();
+  await play.click();
+  await expect(play).toHaveText("4");
+  const notes = () => page.evaluate(() => (window as unknown as HeardWindow).__heard.sounds
+    .filter(({ sample, at, stopped }) => sample !== undefined && stopped > at).map(({ at, sample }) => ({ at, sample })));
+  const before = await notes();
+  expect(before.length).toBeGreaterThan(3);
+  await expect(voice).toHaveAttribute("aria-pressed", "true");
+  await voice.click();
+  await expect(voice).toHaveAttribute("aria-pressed", "false");
+
+  await expect.poll(async () => (await notes()).every(({ sample }) => sample !== before[0].sample), { message: "no note with the old sound is left" }).toBe(true);
+  await expect(play, "still counting").toHaveAttribute("aria-label", "取消預備拍");
+  const after = await notes();
+  expect(after[0].at, "the first beat stays when it was").toBeCloseTo(before[0].at, 3);
+  await expect(play).toHaveAttribute("aria-label", "暫停樂譜", { timeout: 10_000 });
+  expect((await notes()).slice(0, after.length), "starting does not schedule it again").toEqual(after);
 });
 
 test("pausing keeps the place, and play goes on from there", async ({ page }) => {

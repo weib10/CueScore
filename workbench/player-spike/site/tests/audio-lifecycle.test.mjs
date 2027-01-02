@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
 import test from "node:test";
-import { createHookRuntime, findElement, jsxRuntime } from "./hookRuntime.mjs";
+import { createHookRuntime, findByText, findElement, jsxRuntime } from "./hookRuntime.mjs";
 import { phon } from "./loudness.mjs";
 import { compilePageTurn, linkPlayerParts } from "./playerParts.mjs";
 
@@ -524,6 +524,38 @@ test("a band arriving during the count-in joins the original downbeat without re
   assert.equal(first.immediateStopCalls, 1);
   const sounding = context.bufferSources.filter((node) => node.immediateStopCalls === 0);
   assert.deepEqual(sounding.map((node) => node.startTime), [first.startTime, first.startTime]);
+  audio.disposeSharedAudioEngine();
+});
+
+test("the clarinet sound chosen during the count-in plays from the first note, on the same downbeat", async () => {
+  const harness = createAudioHarness();
+  const audio = await loadAudioModule(harness);
+  const session = await createPlayerSession(harness, audio);
+  const mounted = session.mount({ data: makeSongData("count-in-voice") });
+  const button = (label) => findElement(mounted.rerender(), (node) => node.type === "button" && node.props["aria-label"] === label);
+  await flushMicrotasks();
+  button("播放前預備拍").props.onClick();
+  button("播放樂譜").props.onClick();
+  await flushMicrotasks();
+
+  const [context] = harness.contexts;
+  const [recorded] = context.bufferSources;
+  const clicks = [...context.oscillators];
+  context.currentTime = clicks[1].startTime + .01;
+  harness.runFrame();
+  const counted = button("取消預備拍").props.children;
+  findElement(mounted.rerender(), (node) => node.type === "button" && findByText(node, "真人錄音音色")).props.onClick();
+  await flushMicrotasks();
+
+  assert.equal(button("取消預備拍").props.children, counted, "the count goes on");
+  assert.equal(recorded.immediateStopCalls, 1, "the note with the old sound is never heard");
+  const waiting = context.bufferSources.filter((node) => node.immediateStopCalls === 0);
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0].startTime, recorded.startTime, "the downbeat stays");
+  assert.notEqual(waiting[0].buffer, recorded.buffer, "the other samples");
+  assert.equal(context.oscillators.length, clicks.length, "no click is added");
+  assert.ok(clicks.every((click) => click.immediateStopCalls === 0), "or taken away");
+  mounted.unmount();
   audio.disposeSharedAudioEngine();
 });
 

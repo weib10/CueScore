@@ -620,7 +620,7 @@ export class PracticeAudioEngine {
     this.schedulerTimer = window.setInterval(() => this.scheduleWindow(), 750);
   }
 
-  /** Fit a newly loaded band into the countdown already under way, keeping the original downbeat. */
+  /** Schedule the notes again during the count-in, for a newly loaded band or another clarinet sound. The downbeat stays. */
   updateCountInScore(events: NoteEvent[]): void {
     if (!this.countIn || !this.context) return;
     const { clicks } = this.countIn;
