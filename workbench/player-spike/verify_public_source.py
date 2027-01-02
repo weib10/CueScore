@@ -123,7 +123,7 @@ def allowed_source_path(relative: Path) -> bool:
     if site_parts[0] in SITE_DIRECTORY_SUFFIXES:
         return relative.suffix in SITE_DIRECTORY_SUFFIXES[site_parts[0]]
     if site_parts[:2] == ("public", "audio"):
-        return relative.suffix.lower() in {".md", ".wav"}
+        return relative.suffix.lower() in {".md", ".m4a"}
     return site_parts == ("public", "pdf.worker.min.mjs")
 
 

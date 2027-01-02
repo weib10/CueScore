@@ -5954,7 +5954,7 @@ def static_cache_policy(canonical_path: str) -> tuple[str, bool]:
     if lowered.startswith("/chunks/") and lowered.endswith(".js"):
         return "private, max-age=31536000, immutable", True
     if (
-        (lowered.startswith("/audio/") and lowered.endswith(".wav"))
+        (lowered.startswith("/audio/") and lowered.endswith(".m4a"))
         or lowered == "/pdf.worker.min.mjs"
         or lowered.startswith("/pdfjs/")
     ):
@@ -5980,6 +5980,7 @@ class PracticeHandler(SimpleHTTPRequestHandler):
     timeout = 30
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
+        ".m4a": "audio/mp4",
         ".wasm": "application/wasm",
         ".mjs": "text/javascript",
     }

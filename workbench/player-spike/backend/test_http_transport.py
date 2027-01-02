@@ -229,8 +229,8 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         (site / "chunks").mkdir(parents=True)
         (site / "chunks" / "chunk-ABC.js").write_text("export const chunk = 1;\n" * 150, encoding="utf-8")
         (site / "audio" / "instruments").mkdir(parents=True)
-        (site / "audio" / "clarinet-sprite.wav").write_bytes(b"RIFF" + (b"\x00\x01\x02\x03" * 2048))
-        (site / "audio" / "instruments" / "flute.wav").write_bytes(b"RIFF" + (b"\x04\x05\x06\x07" * 1024))
+        (site / "audio" / "clarinet-sprite.m4a").write_bytes(b"\x00\x00\x00\x1cftypM4A " + (b"\x00\x01\x02\x03" * 2048))
+        (site / "audio" / "instruments" / "flute.m4a").write_bytes(b"\x00\x00\x00\x1cftypM4A " + (b"\x04\x05\x06\x07" * 1024))
 
         song_dir = self.fixture.library / "synth-song-01"
         (song_dir / "pages").mkdir(parents=True)
@@ -340,8 +340,8 @@ class HttpTransportIntegrationTests(unittest.TestCase):
             ("/api/songs", "no-store", False),
             ("/cuescore-source.tar.gz", "no-store", False),
             ("/chunks/chunk-ABC.js", "private, max-age=31536000, immutable", True),
-            ("/audio/clarinet-sprite.wav", "private, max-age=86400", True),
-            ("/audio/instruments/flute.wav", "private, max-age=86400", True),
+            ("/audio/clarinet-sprite.m4a", "private, max-age=86400", True),
+            ("/audio/instruments/flute.m4a", "private, max-age=86400", True),
             ("/pdf.worker.min.mjs", "private, max-age=86400", True),
             ("/pdfjs/wasm/jbig2.wasm", "private, max-age=86400", True),
             ("/library/synth-song-01/pages/page-1.png", "private, no-cache", True),
@@ -506,10 +506,10 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         self.assertEqual(r_small.getheader("Vary"), "Accept-Encoding")
         self.assertEqual(small_body, self.small_txt)
 
-        # Binary media (.png, .wav, .tar.gz) -> never compressed even with Accept-Encoding: gzip.
+        # Binary media (.png, .m4a, .tar.gz) -> never compressed even with Accept-Encoding: gzip.
         for binary_url in (
             "/library/synth-song-01/pages/page-1.png",
-            "/audio/clarinet-sprite.wav",
+            "/audio/clarinet-sprite.m4a",
             "/cuescore-source.tar.gz",
         ):
             with self.subTest(binary_url=binary_url):
@@ -519,6 +519,8 @@ class HttpTransportIntegrationTests(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 self.assertIsNone(resp.getheader("Content-Encoding"))
                 self.assertIsNone(resp.getheader("Vary"))
+                if binary_url.endswith(".m4a"):
+                    self.assertEqual(resp.getheader("Content-Type"), "audio/mp4")
 
         # /api/songs with 32 synthetic songs -> gzip compressed and no-store.
         for index in range(2, 33):
@@ -618,11 +620,11 @@ class HttpTransportIntegrationTests(unittest.TestCase):
         with big_pdf.open("wb") as handle:
             for _ in range(128):  # 8 MB so server is actively streaming when reset occurs
                 handle.write(block)
-        big_wav = self.fixture.site / "audio" / "disconnect.wav"
-        wav_block = b"RIFF" + (b"\x01\x02\x03\x04" * 16383)
-        with big_wav.open("wb") as handle:
+        big_audio = self.fixture.site / "audio" / "disconnect.m4a"
+        audio_block = b"\x00\x00\x00\x1cftypM4A " + (b"\x01\x02\x03\x04" * 16381)
+        with big_audio.open("wb") as handle:
             for _ in range(128):  # 8 MB static file
-                handle.write(wav_block)
+                handle.write(audio_block)
 
         captured_stderr = io.StringIO()
         linger_fmt = "HH" if os.name == "nt" else "ii"
@@ -630,7 +632,7 @@ class HttpTransportIntegrationTests(unittest.TestCase):
             for path, body_target in (
                 ("/library/synth-song-01/disconnect.pdf", 0),
                 ("/library/synth-song-01/disconnect.pdf", 65536),
-                ("/audio/disconnect.wav", 65536),
+                ("/audio/disconnect.m4a", 65536),
             ):
                 raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 raw_sock.settimeout(5.0)
@@ -687,7 +689,7 @@ class HttpTransportIntegrationTests(unittest.TestCase):
 
         for path, expected_cc, expect_vary in (
             ("/chunks/chunk-ABC.js", "private, max-age=31536000, immutable", True),
-            ("/audio/clarinet-sprite.wav", "private, max-age=86400", False),
+            ("/audio/clarinet-sprite.m4a", "private, max-age=86400", False),
             ("/pdf.worker.min.mjs", "private, max-age=86400", True),
             ("/pdfjs/wasm/jbig2.wasm", "private, max-age=86400", False),
         ):

@@ -66,7 +66,7 @@ def _allowed(relative: Path) -> bool:
     if parts[1] == "chunks":
         return len(parts) == 3 and relative.suffix == ".js"
     if parts[1] == "audio":
-        return relative.suffix.lower() in {".wav", ".md"}
+        return relative.suffix.lower() in {".m4a", ".md"}
     parent_rel = Path(*parts[1:-1]).as_posix()
     if parent_rel in SITE_ASSET_DIRECTORIES:
         allowed_suffixes, allowed_files = SITE_ASSET_DIRECTORIES[parent_rel]
@@ -113,7 +113,7 @@ def release_violations(root: Path) -> list[str]:
 
     for required in sorted(REQUIRED_FILES - present_files):
         violations.append(f"required release file is missing: {required}")
-    if not any(name.startswith("public-site/audio/") and name.endswith(".wav") for name in present_files):
+    if not any(name.startswith("public-site/audio/") and name.endswith(".m4a") for name in present_files):
         violations.append("required instrument audio is missing")
     return violations
 

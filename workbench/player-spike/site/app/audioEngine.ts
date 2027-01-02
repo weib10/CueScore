@@ -43,7 +43,7 @@ const shortBank = (
   cutoff: number,
   envelope: Envelope = {},
 ): SampleBank => ({
-  url: `/audio/instruments/${slug}.wav`,
+  url: `/audio/instruments/${slug}.m4a`,
   midiNotes: notes(start, end),
   strideSeconds: 2,
   soundSeconds: 4 / 3,
@@ -55,7 +55,7 @@ const shortBank = (
 
 const sampleBanks: Record<SampleBankId, SampleBank> = {
   clarinet: {
-    url: "/audio/clarinet-sprite.wav",
+    url: "/audio/clarinet-sprite.m4a",
     midiNotes: notes(48, 96),
     strideSeconds: 10,
     soundSeconds: 8,
@@ -78,7 +78,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   timpani: shortBank("timpani", 32, 64, 3, 5000, { release: .28 }),
   // A recorded clarinet, every semitone (fixtures/build_tinysol_samples.py).
   "clarinet-recorded": {
-    url: "/audio/instruments/clarinet-recorded.wav",
+    url: "/audio/instruments/clarinet-recorded.m4a",
     midiNotes: notes(50, 91, 1),
     strideSeconds: 3.7,
     soundSeconds: 3.5,
@@ -105,7 +105,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   },
   // A recorded solo cello, every semitone (fixtures/build_tinysol_samples.py), because it is someone's own part.
   cello: {
-    url: "/audio/instruments/cello-solo.wav",
+    url: "/audio/instruments/cello-solo.m4a",
     midiNotes: notes(36, 84, 1),
     strideSeconds: 3.7,
     soundSeconds: 3.5,
@@ -132,7 +132,7 @@ const sampleBanks: Record<SampleBankId, SampleBank> = {
   },
   // Another cello, plucked (fixtures/build_cello_pizz_samples.py).
   "cello-pizz": {
-    url: "/audio/instruments/cello-pizz.wav",
+    url: "/audio/instruments/cello-pizz.m4a",
     midiNotes: notes(36, 72, 3),
     strideSeconds: 3,
     soundSeconds: 2.8,
