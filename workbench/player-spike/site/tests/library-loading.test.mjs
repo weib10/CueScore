@@ -571,11 +571,10 @@ test("a failed practice status update explains itself instead of leaving the scr
     null,
     "a failure must release the screen",
   );
-  const message = findElement(failed, (node) => (
-    node.props?.className === "notice error"
-    && String(node.props.children).includes("CueScore")
-  ));
-  assert.ok(message, "the failure should say what to check on the PC");
+  assert.ok(
+    alertWith(failed, "無法更新練習狀態；請確認 PC 的「CueScore」還開著"),
+    "the failure should say what to check on the PC",
+  );
 });
 
 /** All the text under a node, as a screen reader would read it (an svg or an empty element adds none). */
@@ -1781,7 +1780,7 @@ test("folders: a broken folders.json shows the server's line and the songs as un
 });
 
 const alertWith = (tree, text) => findElement(tree, (node) => (
-  node.props?.className === "notice error" && node.props.role === "alert" && findByText(node, text)
+  /^notice error\b/.test(node.props?.className) && node.props.role === "alert" && findByText(node, text)
 ));
 
 /** Open the first listed song and come back: the library asks for the songs again. */
@@ -1971,6 +1970,26 @@ test("unreadable files: the YouTube videos known so far stay while the settings 
   await shown.props.onYouTubeAction("source", { url: "https://youtu.be/synthVideo2" });
   shown = findElement(library.rerender(), (node) => node.type === library.practicePlayerType);
   assert.equal(shown.props.youtubeLibraryError, "");
+});
+
+test("an action that works takes an older failure off the screen", async () => {
+  const library = await renderLibrary({
+    handleRequest: async (url) => {
+      if (String(url) === "/api/songs") return jsonResponse({ songs: [reviewedSong], canWrite: true });
+      return String(url) === "/api/import" ? jsonResponse({ ok: true }) : textResponse("", { ok: false, status: 404 });
+    },
+  });
+  await settled();
+  openSongButton(library.rerender()).props.onClick();
+  await settledAfterPaint();
+  assert.ok(alertWith(library.rerender(), "無法讀取辨識結果"));
+  findElement(library.rerender(), (node) => node.type === "button" && node.props.children === "＋ 新增樂譜").props.onClick();
+  const form = findElement(library.rerender(), (node) => node.type === "form" && node.props.className === "import-modal");
+  form.props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  await settled();
+  const tree = library.rerender();
+  assert.ok(findByText(toastNode(tree), "已加入曲庫，PC 正在辨識 Clarinet 3"));
+  assert.equal(alertWith(tree, "無法讀取辨識結果"), null);
 });
 
 test("unreadable files: an import says that its YouTube link was not stored", async () => {

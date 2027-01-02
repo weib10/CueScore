@@ -96,6 +96,7 @@ export function LibrarySongCard({
   const hasMenu = canWrite || Boolean(song.totalPdf);
   return (
     <article
+      data-song-id={song.id}
       className={`song-card ${asCard ? "song-tile" : "song-row"}${practiceStatus === "archived" ? " is-archived" : ""}${busy || failed || !song.musicXml ? " is-unready" : ""}`}
       style={asCard ? sceneColours(place) : undefined}
     >

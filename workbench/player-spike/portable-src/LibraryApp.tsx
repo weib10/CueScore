@@ -88,6 +88,7 @@ import { LibraryEmptyLibraryCard, LibraryNoMatchCard } from "./LibraryEmptyCard"
 import { LibraryHelpDialog, LibraryImportDialog, LibraryYouTubeDialog } from "./LibraryDialogs";
 import { LibraryFolderBar } from "./LibraryFolderBar";
 import { LibraryManageFolders } from "./LibraryManageFolders";
+import { LibraryErrorNotice, keepLibraryErrorPlaced, type LibraryError } from "./LibraryErrorNotice";
 import { LibraryToast } from "./LibraryToast";
 
 type ApiSongs = SongsFolderFields & {
@@ -460,7 +461,8 @@ export function LibraryApp() {
   // The row whose ⋯ button gets the focus back once its sheet is closed and no task is running.
   const [returnFocusSongId, setReturnFocusSongId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string; visible: boolean }>({ id: 0, text: "", visible: false });
-  const [error, setError] = useState("");
+  const [error, setError] = useState<LibraryError | null>(null);
+  const errorNoticeRef = useRef<HTMLDivElement>(null);
   const [libraryFolders, setFoldersState] = useState<FoldersState>(EMPTY_FOLDERS);
   const [foldersError, setFoldersError] = useState("");
   // The instrument whose library this device shows (the switch in the header).
@@ -542,6 +544,7 @@ export function LibraryApp() {
 
   /** A confirmation at the bottom of the screen that hides itself (BUG-4: it never moves the cards). */
   const showToast = useCallback((text: string) => {
+    setError(null); // an older failure is out of date, and both show at the foot of the screen
     setToast((current) => ({ id: current.id + 1, text, visible: true }));
   }, []);
 
@@ -712,7 +715,7 @@ export function LibraryApp() {
   const pairDevice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pairing || pairingInput.length !== 6) return;
-    setPairing(true); setError("");
+    setPairing(true); setError(null);
     try {
       const response = await postPair<ApiError>(pairingInput);
       if (!response.ok) throw new Error(apiErrorMessage(response, "無法配對"));
@@ -720,7 +723,7 @@ export function LibraryApp() {
       await refreshSongs(); // shows the library once its songs are known
       showToast("iPad 已配對；之後會自動連接這個私人曲庫");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "無法配對");
+      setError({ text: reason instanceof Error ? reason.message : "無法配對" });
     } finally {
       setPairing(false);
     }
@@ -959,7 +962,7 @@ export function LibraryApp() {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     openAbortRef.current = controller;
     setOpeningSongId(manifest.id);
-    setError("");
+    setError(null);
     try {
       // Developer mode reads the baseline before the player opens, so its comparison strip never appears late.
       const [loaded, devBaseline] = await Promise.all([
@@ -991,7 +994,7 @@ export function LibraryApp() {
       }
     } catch (reason) {
       if (openGenerationRef.current !== generation) return;
-      setError(reason instanceof Error ? reason.message : "無法開啟曲目");
+      setError({ text: reason instanceof Error ? reason.message : "無法開啟曲目", songId: manifest.id });
     } finally {
       if (openGenerationRef.current === generation) {
         openingRef.current = false;
@@ -1020,7 +1023,7 @@ export function LibraryApp() {
     ));
     if (!match) {
       const existing = librarySongs.find((song) => song.id === targetId);
-      setError(unopenableSongMessage(existing));
+      setError({ text: unopenableSongMessage(existing) });
       clearSongHash();
       return;
     }
@@ -1048,7 +1051,7 @@ export function LibraryApp() {
       } else {
         const existing = songsRef.current.find((song) => song.id === targetId);
         setActiveSong(null);
-        setError(unopenableSongMessage(existing));
+        setError({ text: unopenableSongMessage(existing) });
         clearSongHash();
       }
     };
@@ -1108,7 +1111,7 @@ export function LibraryApp() {
         ? (folderName ? `這份譜已經在曲庫裡，已放進「${folderName}」` : "這份譜已經在曲庫裡")
         : `${folderName ? `已加入「${folderName}」` : "已加入曲庫"}，${withPart("PC 正在辨識{part}", instrument)}`);
       if (result?.youtubeLibraryError && String(form.get("youtubeUrl") ?? "").trim()) {
-        setError(`YouTube 連結沒有存到：${result.youtubeLibraryError}`);
+        setError({ text: `YouTube 連結沒有存到：${result.youtubeLibraryError}` });
       }
       // A new song is sorted into place rather than appended after the held cards.
       resortOnLoadRef.current = true;
@@ -1136,15 +1139,15 @@ export function LibraryApp() {
     }
     pendingRef.current = true;
     setPendingAction({ songId, label });
-    setError("");
+    setError(null);
     try {
       const response = await request();
       const result = response.data;
-      if (!response.ok) { setError(result?.error || fallbackError); return; }
+      if (!response.ok) { setError({ text: result?.error || fallbackError, songId }); return; }
       showToast(onDone(result ?? {}));
       await refreshSongs();
     } catch {
-      setError(pcConnectionError(fallbackError));
+      setError({ text: pcConnectionError(fallbackError), songId });
     } finally {
       pendingRef.current = false;
       setPendingAction(null);
@@ -1287,7 +1290,7 @@ export function LibraryApp() {
       cancelPendingOpen();
     }
     pendingRef.current = true;
-    setImportingBackgroundId(manifest.id); setError("");
+    setImportingBackgroundId(manifest.id); setError(null);
     invalidateSongCache(manifest.id);
     try {
       const form = new FormData();
@@ -1301,7 +1304,7 @@ export function LibraryApp() {
         : withPart("總譜已匯入；請再選擇總譜裡的{part}聲部", manifest.instrument));
       await refreshSongs();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "無法匯入總譜");
+      setError({ text: reason instanceof Error ? reason.message : "無法匯入總譜", songId: manifest.id });
     } finally {
       pendingRef.current = false;
       setImportingBackgroundId(null);
@@ -1565,6 +1568,12 @@ export function LibraryApp() {
     if (typeof document !== "undefined") document.getElementById(songMenuButtonId(returnFocusSongId))?.focus({ preventScroll: true });
   }, [anyTaskRunning, menuSongId, returnFocusSongId]);
 
+  const playerShown = Boolean(activeSong);
+  useLayoutEffect(() => {
+    if (!error || playerShown || !errorNoticeRef.current) return;
+    return keepLibraryErrorPlaced(errorNoticeRef.current, error.songId);
+  }, [error, playerShown]);
+
   const exitActiveSong = useCallback(() => {
     cancelPendingOpen();
     setActiveSong(null);
@@ -1625,6 +1634,12 @@ export function LibraryApp() {
   const showHelpDialog = () => { cancelPendingOpen(); setMoreMenuOpen(false); setShowHelp(true); };
   const openYouTubeFromHeader = () => { setMoreMenuOpen(false); openYouTubeSourceModal(); };
 
+  // While pairing, the message belongs to the form above the on-screen keyboard, and the page has nothing to scroll.
+  const errorInPage = libraryLoaded && pairingRequired;
+  const errorNotice = error && (
+    <LibraryErrorNotice noticeRef={errorNoticeRef} text={error.text} floating={!errorInPage} onDismiss={() => setError(null)} />
+  );
+
   return (
     <ErrorBoundary>
       <main className="library-app" data-layout={layoutMode}>
@@ -1659,12 +1674,7 @@ export function LibraryApp() {
         {[songsError, foldersError, youtubeLibraryError].filter(Boolean).map((message) => (
           <div className="notice error" role="alert" key={message}>{message}</div>
         ))}
-        {error && (
-          <div className="notice error" role="alert">
-            {error}
-            <button type="button" className="notice-dismiss" aria-label="關閉訊息" onClick={() => setError("")}>×</button>
-          </div>
-        )}
+        {errorInPage && errorNotice}
 
         {libraryLoaded && pairingRequired && <form className="pairing-panel" onSubmit={(event) => void pairDevice(event)}>
           <span className="eyebrow">第一次連接</span>
@@ -1860,6 +1870,7 @@ export function LibraryApp() {
         />
       )}
       {showHelp && <LibraryHelpDialog serverPort={serverPort} ipadAccessUrl={ipadAccessUrl} onClose={() => setShowHelp(false)} />}
+      {!errorInPage && errorNotice}
       <LibraryToast text={toast.text} visible={toast.visible} />
       {devMode && <DevBuildStamp build={devBuild} />}
     </main>

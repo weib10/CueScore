@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import {
   expect, expectKnownIssue, folderManagerButton, openLibrary, openSongMenu, scratchSong, serverSong, songCard, songWithPages, test,
 } from "./fixtures";
@@ -43,6 +43,55 @@ test("deleting a song removes it for good", async ({ page }, testInfo) => {
   await expect(songCard(page, song)).toHaveCount(0);
   await expect(songCard(page, songWithPages(3))).toBeVisible();
 });
+
+for (const [where, block] of [["the middle", "center"], ["the bottom edge", "end"]] as const) {
+  test(`an action that fails on a song at ${where} of the screen says so there, and nothing moves`, async ({ page }, testInfo) => {
+    const song = scratchSong(testInfo, "hold-still");
+    // Scrolling the whole list would have the server draw every card's picture for the first time and hold up the tests beside this one.
+    await page.route("**/api/songs/*/opening?*", (route) => route.abort());
+    await page.route("**/api/songs/*/practice", (route) => route.abort());
+    await page.route(`**/library/${song.id}/clarinet3.musicxml`, (route) => route.abort());
+    await openLibrary(page);
+    const card = songCard(page, song);
+    await card.evaluate((element, to) => element.scrollIntoView({ block: to, behavior: "instant" }), block);
+    const place = async () => ({ scrolled: await page.evaluate(() => window.scrollY), card: await card.boundingBox() });
+    const before = await place();
+    expect(before.scrolled, "the list is scrolled down").toBeGreaterThan(100);
+
+    const notice = page.getByRole("alert");
+    const expectInView = async (what: string) => {
+      await expect(notice).toBeVisible();
+      await expect(notice, `${what}: wholly on the screen`).toBeInViewport({ ratio: 1 });
+      const box = (await notice.boundingBox())!;
+      const now = await place();
+      expect(now, `${what}: the list stays where it is`).toEqual(before);
+      expect(box.y >= now.card!.y + now.card!.height || box.y + box.height <= now.card!.y, `${what}: clear of the song`).toBe(true);
+    };
+    const sheet = await openSongMenu(page, song);
+    await sheet.getByRole("button", { name: "待練", exact: true }).click();
+    await expectInView("practice status");
+    await notice.getByRole("button", { name: "關閉訊息", exact: true }).click();
+    await expect(notice).toHaveCount(0);
+
+    await card.getByRole("button", { name: song.title, exact: true }).click();
+    await expect(page.locator(".opening-banner")).toHaveCount(0);
+    await expectInView("opening");
+
+    // Wherever it was put, the header is free again once the list is scrolled back to its top.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    const box = async (target: Locator) => (await target.boundingBox())!;
+    const add = await box(page.getByRole("button", { name: "＋ 新增樂譜" }).first());
+    await expect.poll(async () => (await box(notice)).y, { message: "below the header's buttons" }).toBeGreaterThan(add.y + add.height);
+
+    // Two quick taps on × only close it: the song underneath stays shut.
+    const close = await box(notice.getByRole("button", { name: "關閉訊息", exact: true }));
+    await page.mouse.dblclick(close.x + close.width / 2, close.y + close.height / 2, { delay: 40 });
+    await expect(notice).toHaveCount(0);
+    await page.waitForTimeout(600); // long enough for a song that was tapped to start opening
+    await expect(page.getByRole("heading", { level: 1, name: "我的曲庫" })).toBeVisible();
+    expect(new URL(page.url()).hash, "no song is opened").toBe("");
+  });
+}
 
 test("cancelling the delete confirmation keeps the song", async ({ page }, testInfo) => {
   expectKnownIssue(testInfo, "delete-song");
