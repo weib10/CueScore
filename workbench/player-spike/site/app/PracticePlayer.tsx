@@ -353,6 +353,7 @@ export function PracticePlayer({
   const drawerRef = useRef<HTMLElement>(null);
   const scoreMenuButtonRef = useRef<HTMLButtonElement>(null);
   const scoreMenuPanelRef = useRef<HTMLDivElement>(null);
+  const tempoPanelRef = useRef<HTMLDivElement>(null);
   const tempoButtonRef = useRef<HTMLButtonElement>(null);
 
   const allVideoIds = useMemo(() => orderedYouTubeVideoIds(youtubeLibrary), [youtubeLibrary]);
@@ -482,6 +483,28 @@ export function PracticePlayer({
       window.visualViewport?.removeEventListener("resize", fit);
     };
   }, [popover]);
+  // What does not fit between the bar and the edge of the screen can be scrolled to. The phone's bar is at the bottom.
+  const tempoOpensUpwards = layoutMode === "mobile";
+  useLayoutEffect(() => {
+    const panel = tempoPanelRef.current;
+    const bar = panel?.closest<HTMLElement>(".topbar");
+    if (popover !== "tempo" || !panel || !bar) return;
+    const fit = () => {
+      const top = window.visualViewport?.offsetTop ?? 0;
+      const bottom = top + (window.visualViewport?.height ?? window.innerHeight);
+      const edge = bar.getBoundingClientRect();
+      const room = tempoOpensUpwards ? edge.top - top : bottom - edge.bottom;
+      panel.style.maxHeight = `${Math.max(0, room - 16)}px`;
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(bar);
+    window.visualViewport?.addEventListener("resize", fit);
+    fit();
+    return () => {
+      observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", fit);
+    };
+  }, [popover, tempoOpensUpwards]);
   // Desktop only: the collapsible right column and the keyboard shortcut help.
   const column = useColumnCollapse(layoutMode);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1630,7 +1653,7 @@ export function PracticePlayer({
           onToggleTempo={() => togglePopover("tempo")}
           tempoPopover={popover === "tempo" && (
             <TempoPopover
-              id={`${idPrefix}-tempo`} playbackBpm={playbackBpm} songTempo={songTempo}
+              id={`${idPrefix}-tempo`} panelRef={tempoPanelRef} playbackBpm={playbackBpm} songTempo={songTempo}
               onChangeBpm={changeBpm} onClose={closePopover}
             />
           )}

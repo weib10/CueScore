@@ -422,6 +422,54 @@ test.describe("the iPad and phone player", () => {
     await expect(page.locator(".bar-measure")).toHaveText(measure!);
   });
 
+  for (const [width, height] of [[568, 320], [667, 375], [736, 330], [844, 390]]) {
+    test(`the whole tempo panel fits a phone held sideways at ${width}×${height}`, async ({ page }, testInfo) => {
+      test.skip(!isPhoneProject(testInfo), "a phone's window");
+      await page.setViewportSize({ width, height });
+      await openSong(page, songWithPages(3)); // its printed tempo is the longest wording the panel has
+      const original = await barBpm(page);
+      await tempoButton(page).click();
+      const panel = tempoPanel(page);
+      await expect(panel.locator(".tempo-panel-value b")).toHaveText(String(original));
+      const parts = {
+        value: panel.locator(".tempo-panel-value"),
+        "−5": panel.getByRole("button", { name: "BPM 減五", exact: true }),
+        "+5": panel.getByRole("button", { name: "BPM 加五", exact: true }),
+        "50%": panel.getByRole("button", { name: /^50%/ }),
+        "100%": panel.getByRole("button", { name: /^100%/ }),
+        reset: panel.getByRole("button", { name: /原速/ }),
+        done: panel.getByRole("button", { name: "完成", exact: true }),
+      };
+      const barBox = (await bar(page).boundingBox())!;
+      for (const [name, part] of Object.entries(parts)) {
+        await expect(part, `${name} is wholly on the screen`).toBeInViewport({ ratio: 1 });
+        const box = (await part.boundingBox())!;
+        expect(box.y + box.height <= barBox.y || box.y >= barBox.y + barBox.height, `${name} is clear of the bar`).toBe(true);
+      }
+      expect(await panel.evaluate((element) => element.scrollHeight - element.clientHeight), "nothing to scroll to").toBeLessThanOrEqual(0);
+      expect(await smallButtonsIn(panel), "tempo panel buttons under 44×44").toEqual([]);
+      await parts["−5"].click();
+      await expect(parts.value.locator("b")).toHaveText(String(original - 5));
+      await parts.reset.click();
+      await expect(parts.value.locator("b")).toHaveText(String(original));
+      await parts.done.click();
+      await expect(panel).toHaveCount(0);
+    });
+  }
+
+  test("a screen too short for the tempo panel lets it scroll to 完成", async ({ page }, testInfo) => {
+    test.skip(!isPhoneProject(testInfo), "a phone's window");
+    await openSong(page, songWithPages(3));
+    await page.setViewportSize({ width: 568, height: 230 }); // no room is left for the score itself
+    await tempoButton(page).click();
+    await expect(tempoPanel(page).locator(".tempo-panel-value")).toBeInViewport({ ratio: 1 });
+    const done = tempoPanel(page).getByRole("button", { name: "完成", exact: true });
+    await done.scrollIntoViewIfNeeded();
+    await expect(done).toBeInViewport({ ratio: 1 });
+    await done.click();
+    await expect(tempoPanel(page)).toHaveCount(0);
+  });
+
   test("opening the drawer closes an open popover", async ({ page }) => {
     await openSong(page, songWithPages(3));
     await tempoButton(page).click();

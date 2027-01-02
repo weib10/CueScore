@@ -144,7 +144,10 @@
   top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 24px));
   overflow-y: auto; overscroll-behavior: contain; align-content: start; grid-auto-rows: max-content;
 }
-.tempo-panel { top: calc(100% + 8px); left: 50%; width: 248px; transform: translateX(-50%); }
+.tempo-panel {
+  top: calc(100% + 8px); left: 50%; width: 248px; transform: translateX(-50%);
+  overflow-y: auto; overscroll-behavior: contain; align-content: start; grid-auto-rows: max-content;
+}
 .tempo-panel-steps { display: grid; grid-template-columns: 64px minmax(0, 1fr) 64px; align-items: center; gap: 8px; }
 .tempo-panel-steps button {
   min-height: 48px; border: 1px solid var(--line); border-radius: 12px; background: var(--dark-control, #f5f6f2);
@@ -320,6 +323,14 @@
 }
 .practice-app[data-layout="mobile"] .tempo-panel {
   top: auto; bottom: calc(100% + 8px); left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
+}
+/* A phone held sideways has little height beside the bar: the panel goes wide, two by two, instead of tall. */
+@media (max-height: 430px) {
+  .practice-app:not([data-layout="desktop"]) .bar-bpm { position: static; }
+  .practice-app:not([data-layout="desktop"]) .tempo-panel {
+    left: auto; right: max(8px, env(safe-area-inset-right)); transform: none;
+    width: min(480px, calc(100vw - 16px)); grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center;
+  }
 }
 .practice-app[data-layout="mobile"] .score-header {
   justify-content: flex-start; padding-top: max(6px, env(safe-area-inset-top)); padding-bottom: 6px;
